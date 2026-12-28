@@ -346,6 +346,14 @@ As of M1, all in the opt-in ASIO backend:
 
 - 48 kHz WAV files: on the development machine ASIO4ALL is configured at 44.1 kHz and there is no resampling yet, so 48 kHz files fall back to WASAPI.
 
+As of M3a, in plugin hosting:
+
+- Plugin-added latency is not included in the displayed latency figure.
+
+- Plugin crashes take TrackRust down until M3b adds out-of-process scanning.
+
+- Airwindows effect selection is limited to its default until M3b adds plugin editor windows.
+
 What to Carry Over from TrackNest
 
 DSP algorithms (filters, dynamics processors, time stretching)
