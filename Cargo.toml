@@ -1,0 +1,48 @@
+[workspace]
+members = ["crates/*"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+# Highest minimum among the pinned dependencies (egui/eframe).
+rust-version = "1.95"
+license = "GPL-3.0-only"
+repository = "https://github.com/grogas7/TrackRust"
+
+# Exact pins: upgrades are deliberate, and Cargo.lock is committed.
+[workspace.dependencies]
+# Lock-free communication (UI <-> engine)
+rtrb = "=0.4.1"
+triple_buffer = "=9.0.1"
+
+# Serialization
+serde = "=1.0.230"
+serde_derive = "=1.0.230"
+ron = "=0.12.3"
+
+# Audio and MIDI I/O
+cpal = "=0.18.2"
+midir = "=0.11.2"
+wmidi = "=4.0.11"
+
+# UI
+egui = "=0.38.1"
+eframe = "=0.38.1"
+
+# Plugin hosting (used from M3)
+clack-host = "=0.2.0"
+truce-rack = "=1.1.5"
+
+[package]
+name = "trackrust"
+description = "A digital audio workstation written from scratch in Rust"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+eframe.workspace = true

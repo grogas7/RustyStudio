@@ -1,0 +1,17 @@
+[package]
+name = "trackrust-core"
+description = "TrackRust audio graph, DSP, plugin hosting and session model"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+rtrb.workspace = true
+triple_buffer.workspace = true
+serde.workspace = true
+serde_derive.workspace = true
+clack-host.workspace = true
+truce-rack.workspace = true
