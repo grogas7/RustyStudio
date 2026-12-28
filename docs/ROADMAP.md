@@ -336,6 +336,16 @@ Platform differences (ASIO, CoreAudio)	M1/M8	Run CI on Windows + macOS from day 
 
 Architectural baggage from TrackNest	Misguided porting	Carry over DSP algorithms and test scenarios, not code
 
+Known Limitations
+
+As of M1, all in the opt-in ASIO backend:
+
+- Locks in cpal: cpal's ASIO path takes two brief locks per audio callback. TrackRust's own callback code takes none.
+
+- Driver reset requests: ASIO4ALL's reset requests are ignored. Changes made in the driver's control panel during playback may need a restart to take effect.
+
+- 48 kHz WAV files: on the development machine ASIO4ALL is configured at 44.1 kHz and there is no resampling yet, so 48 kHz files fall back to WASAPI.
+
 What to Carry Over from TrackNest
 
 DSP algorithms (filters, dynamics processors, time stretching)
