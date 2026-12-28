@@ -6,3 +6,5 @@ LIBCLANG_PATH = { value = "third_party/libclang", relative = true }
 # Visual Studio's headers ask for a newer Clang than the libclang package offers. That
 # is safe to skip here: bindgen only reads declarations with it.
 BINDGEN_EXTRA_CLANG_ARGS = "-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH"
+# CLAP plugins for development, searched in addition to the system's plugin folders.
+CLAP_PATH = { value = "third_party/clap", relative = true }

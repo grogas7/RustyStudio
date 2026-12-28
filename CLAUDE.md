@@ -19,6 +19,12 @@ in `trackrust-core/src/message.rs`:
 - The **audio callback** drains its commands first, renders, then writes `Telemetry`
   (`triple_buffer`).
 
+A CLAP plugin (`trackrust-core/src/plugin`) is split the same way. `PluginSlot` stays on
+the control thread, which is CLAP's "main thread": it creates, restarts and destroys the
+plugin. `PluginProcessor` is lent to the audio callback and always comes back to be shut
+down. Ownership moves through `rtrb` queues, as do parameter changes. The UI may use only
+`PluginDescriptor`, `ParamInfo` and `SkippedPlugin`.
+
 **Read `docs/ROADMAP.md` before starting each milestone.** It defines the scope
 and acceptance criteria.
 
@@ -57,6 +63,7 @@ takes none.
 cargo build --workspace
 cargo test --workspace                    # includes the real-time safety test
 cargo test -p trackrust-io -- --ignored   # needs an audio output device
+cargo test -p trackrust-core -- --ignored # runs every installed CLAP plugin
 cargo run                                 # WASAPI on Windows
 cargo run -- --headless                   # latency measurement without a window
 cargo run --features asio                 # ASIO, after scripts/setup-asio.ps1

@@ -1,21 +1,29 @@
-//! Chooses the device and source for a [`PlaybackEngine`] and switches between them.
+//! Chooses the device, source and plugin for a [`PlaybackEngine`] and switches between
+//! them.
 
 use std::path::Path;
 use std::time::Duration;
 
 use trackrust_core::message::{BackendKind, DeviceInfo, RtCommand, SourceInfo, TelemetryWriter};
 
+use trackrust_core::plugin::{ParamInfo, PluginDescriptor, PluginProcessor, PluginSlot};
+
 use super::backend::open_backend;
+use super::engine::BLOCK_FRAMES;
 use super::{AudioBackend, AudioCallback, AudioError, PlaybackEngine, Source};
 
 type OpenBackend = dyn Fn(BackendKind) -> Result<Box<dyn AudioBackend>, AudioError>;
 
-/// A playback engine together with its current backend and source.
+/// A playback engine together with its current backend, source and plugin.
+///
+/// Stays on one thread, as plugins and some audio devices require.
 pub struct Player {
     engine: PlaybackEngine,
     /// `None` until a device has been opened.
     backend: Option<BackendKind>,
     source: Source,
+    /// The control half of the engine's plugin.
+    plugin: Option<PluginSlot>,
     open_backend: Box<OpenBackend>,
 }
 
@@ -30,6 +38,7 @@ impl Player {
             engine: PlaybackEngine::new(Box::new(NoDevice), Vec::new(), telemetry),
             backend: None,
             source: Source::TestTone,
+            plugin: None,
             open_backend,
         }
     }
@@ -84,6 +93,59 @@ impl Player {
         self.switch(backend, self.source.clone(), true)
     }
 
+    /// Loads a plugin and puts it into the signal path in place of the current one, which
+    /// is kept if this fails.
+    pub fn load_plugin(&mut self, descriptor: &PluginDescriptor) -> Result<(), AudioError> {
+        if self.backend.is_none() {
+            return Err(AudioError::DeviceNotFound);
+        }
+        let sample_rate = self.engine.device_info().sample_rate;
+        let (slot, processor) = PluginSlot::new(descriptor, sample_rate, BLOCK_FRAMES)?;
+        self.install_plugin(slot, processor)
+    }
+
+    fn install_plugin(
+        &mut self,
+        slot: PluginSlot,
+        processor: Box<PluginProcessor>,
+    ) -> Result<(), AudioError> {
+        let old_processor = self.engine.set_plugin(Some(processor))?;
+        let old_slot = self.plugin.replace(slot);
+        if let (Some(slot), Some(processor)) = (old_slot, old_processor) {
+            slot.close(processor);
+        }
+        Ok(())
+    }
+
+    /// Takes the plugin out of the signal path and shuts it down.
+    pub fn unload_plugin(&mut self) -> Result<(), AudioError> {
+        let processor = self.engine.set_plugin(None)?;
+        if let (Some(slot), Some(processor)) = (self.plugin.take(), processor) {
+            slot.close(processor);
+        }
+        Ok(())
+    }
+
+    pub fn set_plugin_param(&mut self, param_id: u32, value: f64) -> Result<(), AudioError> {
+        match &mut self.plugin {
+            Some(plugin) => Ok(plugin.set_param(param_id, value)?),
+            // Unloaded in the meantime.
+            None => Ok(()),
+        }
+    }
+
+    /// The loaded plugin and its parameters.
+    pub fn plugin_info(&mut self) -> Option<(PluginDescriptor, Vec<ParamInfo>)> {
+        let plugin = self.plugin.as_mut()?;
+        Some((plugin.descriptor().clone(), plugin.params()))
+    }
+
+    /// Lets the plugin do its work on this thread. To be called regularly. Returns whether
+    /// its parameters may have changed.
+    pub fn update_plugin(&mut self) -> bool {
+        self.plugin.as_mut().is_some_and(PluginSlot::update)
+    }
+
     pub fn engine(&self) -> &PlaybackEngine {
         &self.engine
     }
@@ -104,6 +166,9 @@ impl Player {
     /// Reopens the stream with another backend, source or both. `resume` keeps the
     /// position and play state, otherwise playback is paused at the start. On failure
     /// the previous stream is restored.
+    ///
+    /// The plugin moves along. If it cannot run at the new sample rate, that is an error
+    /// too.
     fn switch(
         &mut self,
         backend: BackendKind,
@@ -131,7 +196,10 @@ impl Player {
                 };
                 let (old_device, old_samples) =
                     self.engine.replace(device, samples, position, playing);
-                match self.engine.start() {
+                let started = self
+                    .fit_plugin(sample_rate)
+                    .and_then(|()| self.engine.start());
+                match started {
                     Ok(()) => {
                         self.backend = Some(backend);
                         self.source = source;
@@ -140,6 +208,8 @@ impl Player {
                     Err(error) => {
                         self.engine
                             .replace(old_device, old_samples, old_position, old_playing);
+                        // It ran at this rate before. If it fails now, play without it.
+                        let _ = self.fit_plugin(old_rate);
                         error
                     }
                 }
@@ -152,6 +222,31 @@ impl Player {
             self.engine.send(RtCommand::Pause)?;
         }
         Err(error)
+    }
+
+    /// Restarts the plugin if it runs at another sample rate. The stream has to be closed.
+    /// A plugin that fails to restart is removed.
+    fn fit_plugin(&mut self, sample_rate: u32) -> Result<(), AudioError> {
+        let Some(mut slot) = self
+            .plugin
+            .take_if(|slot| slot.sample_rate() != sample_rate)
+        else {
+            return Ok(());
+        };
+        if let Some(processor) = self.engine.set_plugin(None)? {
+            let processor = slot.set_sample_rate(processor, sample_rate)?;
+            self.engine.set_plugin(Some(processor))?;
+            self.plugin = Some(slot);
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Player {
+    fn drop(&mut self) {
+        // The plugin has to be shut down before the engine drops its audio half.
+        let _ = self.engine.stop();
+        let _ = self.unload_plugin();
     }
 }
 
@@ -199,6 +294,7 @@ mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
     use trackrust_core::message::{TelemetryReader, telemetry_channel};
+    use trackrust_core::plugin::test_plugin::{self, GAIN_ID};
 
     /// The audio callback of whichever [`FakeDevice`] is running.
     type Running = Arc<Mutex<Option<AudioCallback>>>;
@@ -322,6 +418,58 @@ mod tests {
         // A bad file changes nothing.
         assert!(player.load(Path::new("missing.wav"), |_, _| {}).is_err());
         assert_eq!(player.source_info().peaks, [0.5]);
+    }
+
+    #[test]
+    fn the_plugin_follows_the_sample_rate() {
+        let (mut player, running, mut telemetry) = player(&[8_000, 16_000, 1]);
+        let (slot, processor) = test_plugin::slot::<2>(8_000, BLOCK_FRAMES);
+        player.install_plugin(slot, processor).unwrap();
+        player.set_plugin_param(GAIN_ID, 0.5).unwrap();
+        run_callback(&running);
+        assert_eq!(telemetry.read().params.values(), [0.5]);
+
+        let source = player.source.clone();
+        player.switch(BackendKind::Wasapi, source, true).unwrap();
+        run_callback(&running);
+        let now = *telemetry.read();
+        assert_eq!(now.sample_rate, 16_000);
+        assert_eq!(now.params.values(), [0.5]);
+        assert_eq!(player.plugin.as_ref().unwrap().sample_rate(), 16_000);
+
+        // The third device fails to start, so the plugin returns to the previous rate.
+        let source = player.source.clone();
+        assert!(player.switch(BackendKind::Wasapi, source, true).is_err());
+        assert_eq!(player.plugin.as_ref().unwrap().sample_rate(), 16_000);
+        run_callback(&running);
+        assert!(telemetry.read().loaded_plugin.is_some());
+
+        let (descriptor, params) = player.plugin_info().unwrap();
+        assert_eq!(
+            (descriptor.name.as_str(), params[0].current),
+            ("Test Gain", 0.5)
+        );
+    }
+
+    #[test]
+    fn a_plugin_that_cannot_be_loaded_changes_nothing() {
+        let (mut player, running, mut telemetry) = player(&[8_000]);
+        let (slot, processor) = test_plugin::slot::<2>(8_000, BLOCK_FRAMES);
+        player.install_plugin(slot, processor).unwrap();
+        let mut descriptor = test_plugin::descriptor::<2>();
+        descriptor.path = "missing.clap".into();
+        assert!(matches!(
+            player.load_plugin(&descriptor),
+            Err(AudioError::PluginError(_))
+        ));
+        run_callback(&running);
+        assert!(telemetry.read().loaded_plugin.is_some());
+
+        // Changing a parameter of an unloaded plugin is harmless.
+        player.engine_mut().stop().unwrap();
+        player.unload_plugin().unwrap();
+        assert_eq!(player.set_plugin_param(GAIN_ID, 1.0), Ok(()));
+        assert!(player.plugin_info().is_none());
     }
 
     #[test]

@@ -66,23 +66,6 @@ impl AudioBackend for AsioBackend {
     }
 }
 
-/// Handles all pending messages for windows that a driver created on this thread.
-pub(super) fn handle_window_messages() {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage,
-    };
-
-    // SAFETY: `message` is valid for writes, and the other functions only read a
-    // message that `PeekMessageW` has filled in.
-    unsafe {
-        let mut message: MSG = std::mem::zeroed();
-        while PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
-            TranslateMessage(&message);
-            DispatchMessageW(&message);
-        }
-    }
-}
-
 /// The driver's current sample rate and native format, on the first output pair.
 fn output_config(device: &cpal::Device) -> Result<SupportedStreamConfig, AudioError> {
     let default = device

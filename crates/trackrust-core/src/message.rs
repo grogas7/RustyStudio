@@ -9,10 +9,13 @@
 //!                          triple_buffer
 //! ```
 
+use std::fmt;
 use std::path::PathBuf;
 
+use crate::plugin::{ParamInfo, PluginDescriptor, SkippedPlugin};
+
 /// A request from the UI to the control thread.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum AudioCommand {
     Play,
     Pause,
@@ -24,6 +27,14 @@ pub enum AudioCommand {
     SetBufferSize(u32),
     SetBackend(BackendKind),
     LoadSource(PathBuf),
+    ScanPlugins,
+    /// Replaces the plugin that the source plays through.
+    LoadPlugin(PluginDescriptor),
+    UnloadPlugin,
+    SetPluginParam {
+        param_id: u32,
+        value: f64,
+    },
 }
 
 impl AudioCommand {
@@ -36,7 +47,14 @@ impl AudioCommand {
             Self::Stop => Some(RtCommand::Stop),
             Self::SetLoop(looping) => Some(RtCommand::SetLoop(*looping)),
             Self::Seek(frame) => Some(RtCommand::Seek(*frame)),
-            Self::SetBufferSize(_) | Self::SetBackend(_) | Self::LoadSource(_) => None,
+            Self::SetBufferSize(_)
+            | Self::SetBackend(_)
+            | Self::LoadSource(_)
+            | Self::ScanPlugins
+            | Self::LoadPlugin(_)
+            | Self::UnloadPlugin => None,
+            // Goes to the audio thread too, but through the plugin slot's own queue.
+            Self::SetPluginParam { .. } => None,
         }
     }
 }
@@ -92,6 +110,82 @@ pub struct Telemetry {
     pub sample_rate: u32,
     /// The largest absolute sample value in the latest buffer.
     pub peak: f32,
+    pub loaded_plugin: Option<PluginName>,
+    /// Current values of the loaded plugin's parameters.
+    pub params: ParamSnapshot,
+}
+
+/// A plugin's name, cut off if it is very long. Stored inline because telemetry is
+/// written on the audio thread, where a `String` would have to be allocated.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct PluginName {
+    bytes: [u8; Self::CAPACITY],
+    len: usize,
+}
+
+impl PluginName {
+    const CAPACITY: usize = 64;
+
+    pub fn new(name: &str) -> Self {
+        let len = name.floor_char_boundary(Self::CAPACITY);
+        let mut bytes = [0; Self::CAPACITY];
+        bytes[..len].copy_from_slice(&name.as_bytes()[..len]);
+        Self { bytes, len }
+    }
+
+    pub fn as_str(&self) -> &str {
+        str::from_utf8(&self.bytes[..self.len]).unwrap_or_default()
+    }
+}
+
+impl fmt::Debug for PluginName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.as_str().fmt(f)
+    }
+}
+
+/// The values of a plugin's first [`CAPACITY`](Self::CAPACITY) parameters, in the order
+/// of [`AudioEvent::PluginLoaded`]. Fixed in size so that the audio thread can write it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ParamSnapshot {
+    values: [f64; Self::CAPACITY],
+    len: usize,
+}
+
+impl ParamSnapshot {
+    pub const CAPACITY: usize = 64;
+
+    /// Takes as many of `values` as fit.
+    pub fn new(values: impl IntoIterator<Item = f64>) -> Self {
+        let mut snapshot = Self::default();
+        for (slot, value) in snapshot.values.iter_mut().zip(values) {
+            *slot = value;
+            snapshot.len += 1;
+        }
+        snapshot
+    }
+
+    pub fn values(&self) -> &[f64] {
+        self.values.get(..self.len).unwrap_or_default()
+    }
+
+    /// Updates one value. Ignores an index that is out of range.
+    pub fn set(&mut self, index: usize, value: f64) {
+        if index < self.len
+            && let Some(slot) = self.values.get_mut(index)
+        {
+            *slot = value;
+        }
+    }
+}
+
+impl Default for ParamSnapshot {
+    fn default() -> Self {
+        Self {
+            values: [0.0; Self::CAPACITY],
+            len: 0,
+        }
+    }
 }
 
 /// Something the control thread tells the UI about.
@@ -104,6 +198,17 @@ pub enum AudioEvent {
     },
     /// A new source is ready to play. Sent once per load.
     SourceLoaded(SourceInfo),
+    /// The result of a plugin scan.
+    PluginsScanned {
+        plugins: Vec<PluginDescriptor>,
+        skipped: Vec<SkippedPlugin>,
+    },
+    /// A plugin is in use. Sent again if its parameters change.
+    PluginLoaded {
+        descriptor: PluginDescriptor,
+        params: Vec<ParamInfo>,
+    },
+    PluginUnloaded,
     /// A command failed. Playback continues as before if it can.
     Error(String),
 }
@@ -179,6 +284,12 @@ mod tests {
             AudioCommand::Seek(48_000),
             AudioCommand::SetBufferSize(256),
             AudioCommand::LoadSource("a.wav".into()),
+            AudioCommand::ScanPlugins,
+            AudioCommand::UnloadPlugin,
+            AudioCommand::SetPluginParam {
+                param_id: 3,
+                value: 0.5,
+            },
         ];
         commands.extend(
             BackendKind::ALL
@@ -221,9 +332,30 @@ mod tests {
             AudioCommand::SetBufferSize(256),
             AudioCommand::SetBackend(BackendKind::Wasapi),
             AudioCommand::LoadSource("a.wav".into()),
+            AudioCommand::ScanPlugins,
+            AudioCommand::UnloadPlugin,
         ] {
             assert_eq!(command.real_time(), None);
         }
+    }
+
+    #[test]
+    fn plugin_names_are_cut_at_a_character() {
+        assert_eq!(PluginName::new("Gain").as_str(), "Gain");
+        let long = "\u{e9}".repeat(40) + "x";
+        assert_eq!(PluginName::new(&long).as_str(), "\u{e9}".repeat(32));
+        let odd = format!("x{}", "\u{e9}".repeat(40));
+        assert_eq!(PluginName::new(&odd).as_str().len(), 63);
+    }
+
+    #[test]
+    fn param_snapshots_hold_a_limited_number_of_values() {
+        let mut snapshot = ParamSnapshot::new([1.0, 2.0]);
+        snapshot.set(1, 3.0);
+        snapshot.set(2, 9.0);
+        assert_eq!(snapshot.values(), [1.0, 3.0]);
+        let full = ParamSnapshot::new((0..100).map(f64::from));
+        assert_eq!(full.values().len(), ParamSnapshot::CAPACITY);
     }
 
     #[test]

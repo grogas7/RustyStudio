@@ -11,6 +11,8 @@ publish = false
 [features]
 # Makes `BackendKind::Asio` available.
 asio = []
+# Exposes `plugin::test_plugin` to the tests of other crates.
+test-plugin = ["dep:clack-plugin", "clack-host/clack-plugin", "clack-extensions/clack-plugin"]
 
 [dependencies]
 crossbeam-channel.workspace = true
@@ -19,4 +21,10 @@ triple_buffer.workspace = true
 serde.workspace = true
 serde_derive.workspace = true
 clack-host.workspace = true
+clack-extensions.workspace = true
+clack-plugin = { workspace = true, optional = true }
 truce-rack.workspace = true
+
+[dev-dependencies]
+# Lets this crate's own tests use the test plugin.
+trackrust-core = { path = ".", features = ["test-plugin"] }

@@ -28,6 +28,10 @@ pub(crate) fn show(ui: &mut Ui, view: &ViewState, commands: &mut Vec<AudioComman
         ui.label(RichText::new(position).monospace().size(18.0));
         ui.separator();
         ui.label(format!("Latency: {:.2} ms", telemetry.latency_ms));
+        if let Some(plugin) = &telemetry.loaded_plugin {
+            ui.separator();
+            ui.label(format!("Plugin: {}", plugin.as_str()));
+        }
     });
 }
 

@@ -3,22 +3,25 @@
 use std::io;
 use std::path::{Path, PathBuf};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use trackrust_core::message::{
     AudioCommand, AudioEvent, BackendKind, CommandReceiver, EventSender, TelemetryWriter,
 };
 
+use trackrust_core::plugin;
+
 use super::{AudioError, Player, Source};
 
-/// How often to handle window messages. Commands do not wait for this.
-#[cfg(all(windows, feature = "asio"))]
-const MESSAGE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(10);
+/// How often to let plugins and drivers do their work on the control thread. Commands do
+/// not wait for this.
+const UPDATE_INTERVAL: Duration = Duration::from_millis(10);
 
 /// Starts the control thread. It opens `initial`, or a test tone if there is none or it
 /// cannot be played, and then handles commands until every sender is gone.
 ///
-/// The thread opens the audio device itself because streams and ASIO drivers are tied
-/// to the thread that created them.
+/// The thread opens the audio device and loads plugins itself because those are tied to
+/// the thread that created them. For plugins, this is the "main thread" of CLAP.
 pub fn spawn_control_thread(
     initial: Option<PathBuf>,
     commands: CommandReceiver,
@@ -33,29 +36,33 @@ pub fn spawn_control_thread(
                 events,
             };
             control.open(initial.as_deref());
-            while let Some(command) = next_command(&commands) {
-                control.handle(command);
+            loop {
+                match commands.recv_timeout(UPDATE_INTERVAL) {
+                    Ok(command) => control.handle(command),
+                    Err(error) if error.is_timeout() => {}
+                    Err(_) => break,
+                }
+                control.update();
             }
         })
 }
 
-/// Waits for the next command. Returns `None` once every sender is gone.
-#[cfg(not(all(windows, feature = "asio")))]
-fn next_command(commands: &CommandReceiver) -> Option<AudioCommand> {
-    commands.recv().ok()
-}
+/// Handles all pending messages for windows that ASIO drivers or plugins created on this
+/// thread, such as ASIO4ALL's control panel. Those freeze unless the thread does so, and
+/// many plugins rely on it for timers as well.
+#[cfg(windows)]
+fn handle_window_messages() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage,
+    };
 
-/// Waits for the next command while handling Windows messages. ASIO drivers may create
-/// windows on this thread, such as ASIO4ALL's control panel. Those freeze
-/// unless the thread handles their messages.
-#[cfg(all(windows, feature = "asio"))]
-fn next_command(commands: &CommandReceiver) -> Option<AudioCommand> {
-    loop {
-        super::asio::handle_window_messages();
-        match commands.recv_timeout(MESSAGE_INTERVAL) {
-            Ok(command) => return Some(command),
-            Err(error) if error.is_timeout() => {}
-            Err(_) => return None,
+    // SAFETY: `message` is valid for writes, and the other functions only read a
+    // message that `PeekMessageW` has filled in.
+    unsafe {
+        let mut message: MSG = std::mem::zeroed();
+        while PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
         }
     }
 }
@@ -86,6 +93,15 @@ impl Control {
         Ok(())
     }
 
+    /// Regular work that no command asks for.
+    fn update(&mut self) {
+        #[cfg(windows)]
+        handle_window_messages();
+        if self.player.update_plugin() {
+            self.announce_plugin();
+        }
+    }
+
     fn handle(&mut self, command: AudioCommand) {
         let result = match command {
             AudioCommand::SetBufferSize(frames) => {
@@ -98,6 +114,8 @@ impl Control {
                 self.announce_device();
                 // The test tone's length depends on the sample rate.
                 self.announce_source();
+                // A plugin that does not support the new sample rate is removed.
+                self.announce_plugin();
                 result
             }
             AudioCommand::LoadSource(path) => {
@@ -105,7 +123,29 @@ impl Control {
                 let result = self.player.load(&path, report);
                 self.announce_device();
                 self.announce_source();
+                self.announce_plugin();
                 result
+            }
+            AudioCommand::ScanPlugins => {
+                let report = plugin::scan();
+                self.emit(AudioEvent::PluginsScanned {
+                    plugins: report.plugins,
+                    skipped: report.skipped,
+                });
+                Ok(())
+            }
+            AudioCommand::LoadPlugin(descriptor) => {
+                let result = self.player.load_plugin(&descriptor);
+                self.announce_plugin();
+                result
+            }
+            AudioCommand::UnloadPlugin => {
+                let result = self.player.unload_plugin();
+                self.announce_plugin();
+                result
+            }
+            AudioCommand::SetPluginParam { param_id, value } => {
+                self.player.set_plugin_param(param_id, value)
             }
             other => match other.real_time() {
                 Some(command) => self.player.engine_mut().send(command),
@@ -130,6 +170,14 @@ impl Control {
         if self.player.backend().is_some() {
             self.emit(AudioEvent::SourceLoaded(self.player.source_info()));
         }
+    }
+
+    fn announce_plugin(&mut self) {
+        let event = match self.player.plugin_info() {
+            Some((descriptor, params)) => AudioEvent::PluginLoaded { descriptor, params },
+            None => AudioEvent::PluginUnloaded,
+        };
+        self.emit(event);
     }
 
     fn report(&self, error: &AudioError) {

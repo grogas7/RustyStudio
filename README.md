@@ -4,8 +4,9 @@
 
 TrackRust is a digital audio workstation (DAW) written from scratch in Rust,
 with a real-time-safe audio engine and an [egui](https://github.com/emilk/egui)
-interface. It is in early development: so far it plays a single WAV file, with a
-transport bar, device settings and a waveform view.
+interface. It is in early development: so far it plays a single WAV file, optionally
+through a CLAP effect plugin, with a transport bar, device settings, a waveform view
+and a slider for each plugin parameter.
 
 See the [roadmap](docs/ROADMAP.md) for the planned milestones.
 
@@ -19,6 +20,13 @@ cargo run                             # opens the window with a test tone
 cargo run -- file.wav                 # opens a WAV at the device sample rate
 cargo run -- --headless [file.wav]    # measures latency without a window
 ```
+
+### Plugins
+
+Press Scan to list the CLAP plugins in the system's plugin folders and in the folders
+named by the `CLAP_PATH` environment variable. `cargo run` adds `third_party/clap`, which
+is git-ignored, so plugins for testing can go there. Only plugins with one mono or stereo
+input and output are supported so far, and plugin windows are not shown yet.
 
 ### ASIO (Windows, optional)
 

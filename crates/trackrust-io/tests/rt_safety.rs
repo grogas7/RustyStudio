@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use assert_no_alloc::{AllocDisabler, assert_no_alloc};
 use trackrust_core::message::{RtCommand, telemetry_channel};
+use trackrust_core::plugin::test_plugin::{self, GAIN_ID};
 use trackrust_io::audio::{
     AudioBackend, AudioCallback, AudioError, DeviceInfo, PlaybackEngine, render, render_converted,
 };
@@ -123,4 +124,71 @@ fn engine_callback_does_not_allocate() {
     let telemetry = *telemetry.read();
     assert_eq!((telemetry.position, telemetry.peak), (1_000, 0.25));
     assert!(!telemetry.playing && !telemetry.looping);
+}
+
+/// Uses the test plugin that is compiled into the tests, so that no installed plugin is
+/// needed. It shares this allocator. A real plugin brings its own, which this could not
+/// observe anyway.
+#[test]
+fn plugin_processor_does_not_allocate() {
+    let (mut slot, mut processor) = test_plugin::slot::<2>(48_000, FRAMES);
+    let input = [0.5_f32; FRAMES];
+    let mut out = [0.0_f32; FRAMES * 2];
+
+    for call in 0..CALLS {
+        // More changes than fit into one block.
+        for step in 0..200 {
+            let value = if call == CALLS - 1 {
+                0.5
+            } else {
+                f64::from(step) / 200.0
+            };
+            slot.set_param(GAIN_ID, value).unwrap();
+        }
+        assert_no_alloc(|| {
+            processor.process(&input, &mut out);
+            processor.process(&input, &mut out);
+        });
+    }
+
+    assert_eq!(out[..2], [0.25, 0.125]);
+    slot.close(processor);
+}
+
+#[test]
+fn engine_callback_with_plugin_does_not_allocate() {
+    let captured = Arc::new(Mutex::new(None));
+    let backend = CapturingBackend(Arc::clone(&captured));
+    let (writer, mut telemetry) = telemetry_channel();
+    let mut engine = PlaybackEngine::new(Box::new(backend), vec![0.25; 1_000], writer);
+    engine.start().unwrap();
+    let mut callback = captured.lock().unwrap().take().expect("engine started");
+    let mut out = [0.0_f32; FRAMES * 2];
+    engine.send(RtCommand::SetLoop(true)).unwrap();
+    engine.send(RtCommand::Play).unwrap();
+
+    // Taking a plugin into use and playing through it.
+    let (mut slot, processor) = test_plugin::slot::<2>(48_000, FRAMES);
+    engine.set_plugin(Some(processor)).unwrap();
+    slot.set_param(GAIN_ID, 2.0).unwrap();
+    assert_no_alloc(|| {
+        for _ in 0..CALLS {
+            callback(&mut out);
+        }
+    });
+    assert_eq!(out[..2], [0.5, 0.25]);
+    assert_eq!(telemetry.read().params.values(), [2.0]);
+
+    // Giving it back.
+    let audio = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(20));
+        assert_no_alloc(|| callback(&mut out));
+        // Keeps the callback, and with it the stream, alive.
+        (callback, out)
+    });
+    let processor = engine.set_plugin(None).unwrap().expect("plugin returned");
+    let (_callback, out) = audio.join().unwrap();
+    assert_eq!(out[..2], [0.25, 0.25]);
+    assert!(telemetry.read().loaded_plugin.is_none());
+    slot.close(processor);
 }

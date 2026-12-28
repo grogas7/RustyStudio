@@ -39,8 +39,10 @@ egui = "=0.38.1"
 eframe = "=0.38.1"
 rfd = "=0.18.0"
 
-# Plugin hosting (used from M3)
+# Plugin hosting (clack-plugin only for the test plugin, truce-rack from M3b)
 clack-host = "=0.2.0"
+clack-extensions = { version = "=0.2.0", features = ["audio-ports", "clack-host", "params"] }
+clack-plugin = "=0.2.0"
 truce-rack = "=1.1.5"
 
 [package]

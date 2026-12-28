@@ -11,6 +11,8 @@ mod wav;
 
 use std::fmt;
 
+use trackrust_core::plugin::PluginError;
+
 #[cfg(all(windows, feature = "asio"))]
 pub use asio::AsioBackend;
 pub use backend::{AudioBackend, AudioCallback, CpalBackend, render_converted};
@@ -29,11 +31,17 @@ pub enum AudioError {
     /// The output stream could not be built, started or kept running.
     StreamError(String),
     /// The device does not support the requested buffer size.
-    BufferSizeNotSupported { frames: u32 },
+    BufferSizeNotSupported {
+        frames: u32,
+    },
     /// The WAV file could not be read or decoded.
     WavDecodeError(String),
     /// The WAV file's sample rate differs from the device's.
-    SampleRateMismatch { file: u32, device: u32 },
+    SampleRateMismatch {
+        file: u32,
+        device: u32,
+    },
+    PluginError(PluginError),
 }
 
 impl fmt::Display for AudioError {
@@ -49,8 +57,15 @@ impl fmt::Display for AudioError {
                 f,
                 "the WAV is {file} Hz but the device runs at {device} Hz (resampling is not supported yet)"
             ),
+            Self::PluginError(error) => error.fmt(f),
         }
     }
 }
 
 impl std::error::Error for AudioError {}
+
+impl From<PluginError> for AudioError {
+    fn from(error: PluginError) -> Self {
+        Self::PluginError(error)
+    }
+}

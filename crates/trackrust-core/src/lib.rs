@@ -5,3 +5,4 @@
 //! playback engine.
 
 pub mod message;
+pub mod plugin;

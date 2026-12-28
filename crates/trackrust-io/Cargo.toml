@@ -10,10 +10,11 @@ publish = false
 
 [features]
 # Low-latency ASIO output on Windows. Needs the ASIO SDK and libclang, see README.md.
-asio = ["cpal/asio", "trackrust-core/asio", "dep:windows-sys"]
+asio = ["cpal/asio", "trackrust-core/asio"]
 
 [dependencies]
 trackrust-core.workspace = true
+rtrb.workspace = true
 cpal.workspace = true
 midir.workspace = true
 wmidi.workspace = true
@@ -24,8 +25,8 @@ hound.workspace = true
 
 [target.'cfg(windows)'.dependencies.windows-sys]
 workspace = true
-optional = true
 features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"]
 
 [dev-dependencies]
+trackrust-core = { workspace = true, features = ["test-plugin"] }
 assert_no_alloc = "1"
