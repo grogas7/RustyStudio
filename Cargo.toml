@@ -10,12 +10,15 @@ rust-version = "1.95"
 license = "GPL-3.0-only"
 repository = "https://github.com/grogas7/TrackRust"
 
-# Exact pins (hound excepted): upgrades are deliberate, and Cargo.lock is committed.
+# Exact pins (hound and crossbeam-channel excepted): upgrades are deliberate, and Cargo.lock is committed.
 [workspace.dependencies]
 # Workspace crates
+trackrust-core = { path = "crates/trackrust-core" }
 trackrust-io = { path = "crates/trackrust-io" }
+trackrust-ui = { path = "crates/trackrust-ui" }
 
-# Lock-free communication (UI <-> engine)
+# Communication (UI <-> control thread <-> audio callback)
+crossbeam-channel = "0.5"
 rtrb = "=0.4.1"
 triple_buffer = "=9.0.1"
 
@@ -28,11 +31,13 @@ ron = "=0.12.3"
 cpal = "=0.18.2"
 midir = "=0.11.2"
 wmidi = "=4.0.11"
+windows-sys = "=0.61.2"
 hound = "3.5"
 
 # UI
 egui = "=0.38.1"
 eframe = "=0.38.1"
+rfd = "=0.18.0"
 
 # Plugin hosting (used from M3)
 clack-host = "=0.2.0"
@@ -53,4 +58,7 @@ publish = false
 asio = ["trackrust-io/asio"]
 
 [dependencies]
+trackrust-core.workspace = true
 trackrust-io.workspace = true
+trackrust-ui.workspace = true
+eframe.workspace = true

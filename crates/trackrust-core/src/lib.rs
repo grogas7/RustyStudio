@@ -1,1 +1,7 @@
 //! Audio graph, DSP, plugin hosting and session model.
+//!
+//! Also defines the [messages](message) that the UI, the control thread and the audio
+//! callback exchange. The UI depends on this crate only, so it cannot reach the
+//! playback engine.
+
+pub mod message;

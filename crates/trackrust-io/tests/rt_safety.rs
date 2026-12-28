@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use assert_no_alloc::{AllocDisabler, assert_no_alloc};
+use trackrust_core::message::{RtCommand, telemetry_channel};
 use trackrust_io::audio::{
     AudioBackend, AudioCallback, AudioError, DeviceInfo, PlaybackEngine, render, render_converted,
 };
@@ -87,30 +88,39 @@ impl AudioBackend for CapturingBackend {
     }
 }
 
-/// Covers what surrounds `render` in the real callback: seeking and channel mapping.
+/// Covers the complete callback of the engine: draining every kind of command from the
+/// rtrb queue, rendering to all channels and writing telemetry to the triple buffer.
 #[test]
 fn engine_callback_does_not_allocate() {
     let captured = Arc::new(Mutex::new(None));
     let backend = CapturingBackend(Arc::clone(&captured));
-    let mut engine = PlaybackEngine::new(Box::new(backend), vec![0.25; 1_000]);
+    let (writer, mut telemetry) = telemetry_channel();
+    let mut engine = PlaybackEngine::new(Box::new(backend), vec![0.25; 1_000], writer);
     engine.start().unwrap();
     let mut callback = captured.lock().unwrap().take().expect("engine started");
     let mut out = [0.0_f32; FRAMES * 2];
+    let mut failed_sends = 0;
 
     assert_no_alloc(|| {
-        for call in 0..CALLS {
-            engine.set_looping(call % 2 == 0);
-            engine.seek(call * 10);
-            if call % 10 == 0 {
-                engine.pause();
-            } else {
-                engine.play();
+        for call in 0..CALLS as u64 {
+            for command in [
+                RtCommand::Pause,
+                RtCommand::Stop,
+                RtCommand::SetLoop(call % 2 == 0),
+                RtCommand::Seek(call * 10),
+                RtCommand::Play,
+            ] {
+                failed_sends += usize::from(engine.send(command).is_err());
             }
             callback(&mut out);
         }
     });
 
-    // The last call played 10 samples from frame 990, then ran past the end.
+    assert_eq!(failed_sends, 0);
+    // The last call played 10 frames from frame 990, then reached the end.
     assert_eq!(out[..20], [0.25; 20]);
     assert_eq!(out[20..], [0.0; FRAMES * 2 - 20]);
+    let telemetry = *telemetry.read();
+    assert_eq!((telemetry.position, telemetry.peak), (1_000, 0.25));
+    assert!(!telemetry.playing && !telemetry.looping);
 }

@@ -16,21 +16,6 @@ pub struct WavData {
     pub channels: u16,
 }
 
-impl WavData {
-    /// Fails with [`AudioError::SampleRateMismatch`] unless the file matches the
-    /// device sample rate. Playing it anyway would change its pitch.
-    pub fn check_sample_rate(&self, device: u32) -> Result<(), AudioError> {
-        if self.sample_rate == device {
-            Ok(())
-        } else {
-            Err(AudioError::SampleRateMismatch {
-                file: self.sample_rate,
-                device,
-            })
-        }
-    }
-}
-
 /// Loads an integer or float WAV file and downmixes it to mono.
 pub fn load_wav(path: &Path) -> Result<WavData, AudioError> {
     let decode_error =
@@ -129,20 +114,6 @@ mod tests {
         let samples = [0.5_f32, -0.25];
         let float = TempWav::new("float32", spec(1, 32, SampleFormat::Float), &samples);
         assert_eq!(load_wav(&float.0).unwrap().samples, samples);
-    }
-
-    #[test]
-    fn reports_sample_rate_mismatch() {
-        let wav = TempWav::new("rate", spec(1, 16, SampleFormat::Int), &[0_i16]);
-        let data = load_wav(&wav.0).unwrap();
-        assert_eq!(data.check_sample_rate(44_100), Ok(()));
-        assert_eq!(
-            data.check_sample_rate(48_000),
-            Err(AudioError::SampleRateMismatch {
-                file: 44_100,
-                device: 48_000
-            })
-        );
     }
 
     #[test]

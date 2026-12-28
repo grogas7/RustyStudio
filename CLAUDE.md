@@ -4,9 +4,20 @@ TrackRust is a GPLv3 digital audio workstation written from scratch in Rust,
 independent of JUCE and Tracktion. It is a Cargo workspace: `trackrust-core`
 (audio graph, DSP, plugin hosting, session model), `trackrust-io` (cpal audio,
 midir/wmidi MIDI, file read/write), `trackrust-ui` (egui/eframe shell, timeline,
-mixer), and the root binary `src/main.rs`, which wires the layers together. The
-UI and the engine are strictly separated and communicate only through lock-free
-channels (`rtrb`, `triple_buffer`).
+mixer), and the root binary `src/main.rs`, which wires the layers together.
+
+## Threads and messages
+
+The UI and the engine are strictly separated. All messages and channels are defined
+in `trackrust-core/src/message.rs`:
+
+- The **UI** sends `AudioCommand`s to the control thread (crossbeam) and displays
+  `Telemetry` and `AudioEvent`s. `trackrust-ui` must never depend on `trackrust-io`.
+- The **control thread** (`trackrust-io/src/audio/control.rs`) owns the
+  `PlaybackEngine`. It loads files and rebuilds streams itself, and forwards the rest
+  to the audio callback as `RtCommand`s (`rtrb`).
+- The **audio callback** drains its commands first, renders, then writes `Telemetry`
+  (`triple_buffer`).
 
 **Read `docs/ROADMAP.md` before starting each milestone.** It defines the scope
 and acceptance criteria.
@@ -27,6 +38,10 @@ code and plugin `process()` calls:
 - **No panics.** No `unwrap`, `expect`, `panic!`, or indexing that can go out of
   bounds. Handle every failure, falling back to silence.
 
+Known exception: cpal's ASIO host takes two brief locks of its own around every
+callback. They are only contended while a stream is opened or closed. Our own code
+takes none.
+
 ## Working method
 
 - Work on one milestone at a time, in roadmap order. Each is a vertical slice
@@ -40,9 +55,10 @@ code and plugin `process()` calls:
 
 ```sh
 cargo build --workspace
-cargo test -p trackrust-io                # includes the real-time safety test
+cargo test --workspace                    # includes the real-time safety test
 cargo test -p trackrust-io -- --ignored   # needs an audio output device
 cargo run                                 # WASAPI on Windows
+cargo run -- --headless                   # latency measurement without a window
 cargo run --features asio                 # ASIO, after scripts/setup-asio.ps1
 ```
 

@@ -10,7 +10,9 @@ use cpal::{
     BufferSize, ErrorKind, FromSample, SampleFormat, SizedSample, StreamConfig, SupportedBufferSize,
 };
 
-use super::{AudioError, DeviceInfo};
+use trackrust_core::message::{BackendKind, DeviceInfo};
+
+use super::AudioError;
 
 /// Fills an interleaved output buffer. Runs on the audio thread, so it must not
 /// allocate, lock, perform I/O or panic.
@@ -31,6 +33,15 @@ pub trait AudioBackend {
     fn reported_latency(&self) -> Duration;
 
     fn device_info(&self) -> DeviceInfo;
+}
+
+/// Opens the default device of a backend.
+pub(super) fn open_backend(kind: BackendKind) -> Result<Box<dyn AudioBackend>, AudioError> {
+    match kind {
+        BackendKind::Wasapi => Ok(Box::new(CpalBackend::new()?)),
+        #[cfg(all(windows, feature = "asio"))]
+        BackendKind::Asio => Ok(Box::new(super::AsioBackend::new()?)),
+    }
 }
 
 const PREFERRED_BUFFER_FRAMES: u32 = 256;

@@ -1,9 +1,12 @@
-//! Audio output: device backends, the playback engine and WAV loading.
+//! Audio output: device backends, the playback engine, its control thread and sources.
 
 #[cfg(all(windows, feature = "asio"))]
 mod asio;
 mod backend;
+mod control;
 mod engine;
+mod player;
+mod source;
 mod wav;
 
 use std::fmt;
@@ -11,7 +14,11 @@ use std::fmt;
 #[cfg(all(windows, feature = "asio"))]
 pub use asio::AsioBackend;
 pub use backend::{AudioBackend, AudioCallback, CpalBackend, render_converted};
+pub use control::spawn_control_thread;
 pub use engine::{PlaybackEngine, render};
+pub use player::Player;
+pub use source::Source;
+pub use trackrust_core::message::DeviceInfo;
 pub use wav::{WavData, load_wav};
 
 /// Everything that can go wrong in the audio output layer.
@@ -47,15 +54,3 @@ impl fmt::Display for AudioError {
 }
 
 impl std::error::Error for AudioError {}
-
-/// A description of the output device and how it is currently configured.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DeviceInfo {
-    pub name: String,
-    pub sample_rate: u32,
-    pub channels: u16,
-    /// Frames per callback. Zero if the host does not reveal it until a stream
-    /// has been started.
-    pub buffer_size: u32,
-    pub backend_name: String,
-}

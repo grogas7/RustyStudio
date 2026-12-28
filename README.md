@@ -4,8 +4,8 @@
 
 TrackRust is a digital audio workstation (DAW) written from scratch in Rust,
 with a real-time-safe audio engine and an [egui](https://github.com/emilk/egui)
-interface. It is in early development: so far it plays a WAV file or a test tone
-and reports the output latency.
+interface. It is in early development: so far it plays a single WAV file, with a
+transport bar, device settings and a waveform view.
 
 See the [roadmap](docs/ROADMAP.md) for the planned milestones.
 
@@ -15,8 +15,9 @@ Requires Rust 1.95 or newer.
 
 ```sh
 cargo build --workspace
-cargo run                  # plays a 2-second test tone
-cargo run -- file.wav      # plays a WAV at the device sample rate
+cargo run                             # opens the window with a test tone
+cargo run -- file.wav                 # opens a WAV at the device sample rate
+cargo run -- --headless [file.wav]    # measures latency without a window
 ```
 
 ### ASIO (Windows, optional)
