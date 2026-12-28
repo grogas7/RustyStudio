@@ -1,0 +1,366 @@
+TrackRust — Roadmap
+
+Target version: 0.1
+
+License: GPLv3
+
+Foundation: Rust from scratch; independent of JUCE/Tracktion
+
+
+
+Principles
+
+Real-time safety comes first: No allocation, locking, I/O, or panics in the audio callback.
+
+
+
+UI and engine are strictly separated: Communication happens only through lock-free channels (rtrb, triple\_buffer).
+
+
+
+Every milestone is a vertical slice: It produces a working, testable output at the end and forms the basis for the next one.
+
+
+
+Early validation: Risky parts (audio output, plugin hosting) are proven early; polish is left for the end.
+
+
+
+Architectural Layers
+
+Layer	Crate	Responsibility
+
+Core	trackrust-core	Audio graph, DSP, plugin hosting, session model
+
+I/O	trackrust-io	cpal (audio), midir/wmidi (MIDI), file read/write
+
+UI	trackrust-ui	egui/eframe-based shell, timeline, mixer
+
+Binary	src/main.rs	Application entry point, wires the layers together
+
+Milestones
+
+M0 — Foundation and License
+
+Depends on: none
+
+Goal: A compiling workspace, an empty egui window, a clear license.
+
+Scope:
+
+
+
+Workspace layout (core, io, ui, main)
+
+
+
+LICENSE (GPLv3), README.md, CLAUDE.md, docs/ROADMAP.md
+
+
+
+Core dependencies and version pinning
+
+
+
+Minimal main.rs that opens an empty window
+
+Acceptance criteria: cargo build --workspace and cargo run succeed without errors; the window opens.
+
+
+
+M1 — Audio Output and Latency Measurement
+
+Depends on: M0
+
+Goal: Play a WAV via cpal; log the reported latency.
+
+Scope:
+
+
+
+AudioBackend trait (start, stop, set\_buffer\_size, reported\_latency)
+
+
+
+Platform backends: Windows ASIO, Linux JACK/PipeWire, macOS CoreAudio
+
+
+
+PlaybackEngine — allocation-free playback inside the callback
+
+
+
+Latency logging
+
+
+
+Real-time safety test (no allocation/locking in the callback)
+
+Acceptance criteria: The test tone plays; reported latency is under 10 ms.
+
+
+
+M2 — Minimal UI Shell
+
+Depends on: M1
+
+Goal: Transport bar, device settings, single-track view; UI↔engine over lock-free channels.
+
+Scope:
+
+
+
+AudioCommand
+
+&#x20;/ TelemetryEvent enums
+
+
+
+UI→engine and engine→UI channels via rtrb
+
+
+
+egui: transport bar (play/stop/loop/position), device settings, waveform
+
+
+
+Commands flow from UI to engine; direct access is forbidden
+
+Acceptance criteria: Playback can be started and stopped from the UI; buffer size changes are reflected in latency.
+
+
+
+M3 — Plugin Hosting
+
+Depends on: M2
+
+Goal: Load a CLAP and VST3 plugin, process audio through it, change its parameters.
+
+Scope:
+
+
+
+CLAP host via clack-host
+
+
+
+VST3 backend via truce-rack
+
+
+
+Plugin scanning in a separate process (out-of-process) — a crashing plugin does not take down the DAW
+
+
+
+PluginSlot (add/remove/parameters)
+
+
+
+Plugin process() runs in the audio callback; parameter updates arrive via lock-free channel
+
+
+
+egui: plugin browser, parameter controls, editor window (if possible)
+
+Acceptance criteria: A known CLAP/VST3 plugin loads, processes audio, and its parameters can be changed from the UI; latency stays within target.
+
+
+
+M4 — Timeline and Editing
+
+Depends on: M3
+
+Goal: A working editing view and undo/redo.
+
+Scope:
+
+
+
+Arrangement model: Track, Clip, TimeSelection
+
+
+
+egui timeline canvas: ruler, grid, waveform
+
+
+
+Select, drag, trim, split (S), copy/paste
+
+
+
+Undo/redo stack via an EditCommand enum (serializable with serde)
+
+
+
+Auto-scroll during dragging
+
+Acceptance criteria: Multiple clips can be imported and edited; undo/redo works.
+
+
+
+M5 — Mixer, Routing, Automation, MIDI
+
+Depends on: M4
+
+Goal: Multi-track mix, sends/returns, automation, MIDI recording and piano roll.
+
+Scope:
+
+
+
+MixerState: volume, pan, mute, solo; master and send/return buses
+
+
+
+Audio graph: node/edge model, topological evaluation, allocation-free
+
+
+
+AutomationLane / AutomationPoint; sampling in the audio thread
+
+
+
+MIDI I/O via midir + wmidi; MidiClip recording
+
+
+
+egui: piano roll (note editing), mixer panel (channel strips, VU meters)
+
+Acceptance criteria: A multi-track mix can be built with automation and MIDI.
+
+
+
+M6 — Project File and Session Management
+
+Depends on: M5
+
+Goal: Save/open projects, autosave, crash recovery.
+
+Scope:
+
+
+
+Project model (serde), .trackrust extension, ron format, version field
+
+
+
+Logic for reading older versions
+
+
+
+Autosave (backup every N seconds) and post-crash recovery prompt
+
+
+
+File menu: New, Open, Save, Save As
+
+
+
+Test verifying plugin states are saved with and loaded from the project
+
+Acceptance criteria: A project saved and reopened after an app restart comes back in the same state.
+
+
+
+M7 — Built-in Instruments (optional)
+
+Depends on: M5
+
+Goal: Turn TrackRust into a full production tool.
+
+Scope:
+
+
+
+Instrument trait (note\_on, note\_off, process)
+
+
+
+Subtractive synth: oscillator, ADSR, low-pass filter
+
+
+
+Sampler: load WAV, pitch-shift by MIDI note
+
+
+
+Attach to tracks via InstrumentSlot
+
+
+
+egui instrument parameter panel
+
+Acceptance criteria: A MIDI clip can be played through a built-in instrument.
+
+
+
+M8 — Polish, Stability, Packaging (0.1.0)
+
+Depends on: M6 (M7 optional)
+
+Goal: Release-ready 0.1.0.
+
+Scope:
+
+
+
+TrackRustError (Result-based; no panics in the audio thread)
+
+
+
+Callback audit via cargo flamegraph; zero-allocation verification with CountingAllocator
+
+
+
+GitHub Actions: Windows .msi, macOS .dmg/.zip
+
+
+
+Release tagging, release notes, user guide, known issues
+
+Acceptance criteria: Windows and macOS packages work; no allocation in the audio thread.
+
+
+
+Risk Register
+
+Risk	Impact	Mitigation
+
+clack / truce-rack maturity level	M3 may slip	Prove M3 as a vertical slice with one known plugin, then expand
+
+Audio graph complexity	M5 may bloat	Use a linear chain until M5; add routing in the mixer
+
+egui timeline performance	Stutter in M4	Consider a wgpu-based custom draw layer as an option for thousands of clips
+
+Platform differences (ASIO, CoreAudio)	M1/M8	Run CI on Windows + macOS from day one
+
+Architectural baggage from TrackNest	Misguided porting	Carry over DSP algorithms and test scenarios, not code
+
+What to Carry Over from TrackNest
+
+DSP algorithms (filters, dynamics processors, time stretching)
+
+
+
+Product requirements and UX decisions
+
+
+
+Manual test checklists → inspiration for acceptance criteria
+
+
+
+Known issues
+
+&#x20;list → guidance on which bugs not to repeat
+
+
+
+Working Method
+
+Before moving to each milestone, we review its scope and acceptance criteria and I generate the Claude Code prompts based on the code state at that point. We don't move to the next milestone until the current one meets its acceptance criteria.
+
+
+
+
+
