@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use assert_no_alloc::{AllocDisabler, assert_no_alloc};
 use trackrust_io::audio::{
-    AudioBackend, AudioCallback, AudioError, DeviceInfo, PlaybackEngine, render,
+    AudioBackend, AudioCallback, AudioError, DeviceInfo, PlaybackEngine, render, render_converted,
 };
 
 #[global_allocator]
@@ -36,6 +36,27 @@ fn render_does_not_allocate() {
 
     assert_eq!(out, [0.25; FRAMES]);
     assert_eq!(playhead.load(Ordering::Relaxed), CALLS * FRAMES % 1_000);
+}
+
+/// Covers devices that do not take `f32`, which includes most ASIO drivers.
+#[test]
+fn sample_conversion_does_not_allocate() {
+    let source = vec![0.25_f32; 1_000];
+    let playhead = AtomicUsize::new(0);
+    let looping = AtomicBool::new(true);
+    let playing = AtomicBool::new(true);
+    // Smaller than the output, so that every buffer takes several blocks.
+    let mut scratch = [0.0_f32; 200];
+    let mut out = [0_i32; FRAMES];
+
+    assert_no_alloc(|| {
+        for _ in 0..CALLS {
+            let render = |block: &mut [f32]| render(&source, &playhead, &looping, &playing, block);
+            render_converted(render, &mut scratch, &mut out);
+        }
+    });
+
+    assert_eq!(out, [i32::MAX / 4 + 1; FRAMES]);
 }
 
 /// Hands the engine's callback to the test instead of an audio device.

@@ -69,6 +69,11 @@ impl PlaybackEngine {
             .store(frame.min(self.source.len()), Ordering::Relaxed);
     }
 
+    /// The next frame of the source to be rendered.
+    pub fn position(&self) -> usize {
+        self.playhead.load(Ordering::Relaxed)
+    }
+
     /// See [`AudioBackend::set_buffer_size`].
     pub fn set_buffer_size(&mut self, frames: u32) -> Result<(), AudioError> {
         self.device.set_buffer_size(frames)

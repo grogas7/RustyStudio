@@ -40,8 +40,14 @@ code and plugin `process()` calls:
 
 ```sh
 cargo build --workspace
-cargo run
+cargo test -p trackrust-io                # includes the real-time safety test
+cargo test -p trackrust-io -- --ignored   # needs an audio output device
+cargo run                                 # WASAPI on Windows
+cargo run --features asio                 # ASIO, after scripts/setup-asio.ps1
 ```
+
+The `asio` feature is opt-in and must stay out of the default features. Never commit
+anything under `third_party/`.
 
 Dependencies are pinned to exact versions in `[workspace.dependencies]` in the
 root `Cargo.toml`; member crates reference them with `<name>.workspace = true`.

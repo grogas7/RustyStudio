@@ -6,7 +6,9 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{BufferSize, ErrorKind, SampleFormat, StreamConfig, SupportedBufferSize};
+use cpal::{
+    BufferSize, ErrorKind, FromSample, SampleFormat, SizedSample, StreamConfig, SupportedBufferSize,
+};
 
 use super::{AudioError, DeviceInfo};
 
@@ -33,19 +35,22 @@ pub trait AudioBackend {
 
 const PREFERRED_BUFFER_FRAMES: u32 = 256;
 
+/// Size of the preallocated buffer used to convert to formats other than `f32`.
+const CONVERSION_FRAMES: usize = 1024;
+
 /// How long to wait for a closed stream to hand its callback back.
 const CALLBACK_RETURN_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Plays through the default output device of the platform's default host:
-/// WASAPI on Windows, CoreAudio on macOS, ALSA on Linux.
+/// WASAPI (shared mode) on Windows, CoreAudio on macOS, ALSA on Linux.
 ///
-/// ASIO is deliberately not enabled: cpal's `asio` feature needs the proprietary
-/// Steinberg ASIO SDK. It is deferred to a later milestone.
+/// For lower latency on Windows, see `AsioBackend` behind the `asio` feature.
 pub struct CpalBackend {
     device: cpal::Device,
     name: String,
     backend_name: String,
     supported_buffer: SupportedBufferSize,
+    sample_format: SampleFormat,
     config: StreamConfig,
     /// The buffer size in effect: what the running stream negotiated, or the best
     /// estimate before the first start.
@@ -60,7 +65,18 @@ impl CpalBackend {
         let device = host
             .default_output_device()
             .ok_or(AudioError::DeviceNotFound)?;
-        let supported = f32_output_config(&device)?;
+        let supported = device
+            .default_output_config()
+            .map_err(|e| stream_error(&e))?;
+        Ok(Self::with_device(&host, device, supported))
+    }
+
+    /// Wraps a device of any cpal host, using the given configuration.
+    pub(super) fn with_device(
+        host: &cpal::Host,
+        device: cpal::Device,
+        supported: cpal::SupportedStreamConfig,
+    ) -> Self {
         let supported_buffer = *supported.buffer_size();
         let name = device
             .description()
@@ -70,15 +86,16 @@ impl CpalBackend {
         let mut config = supported.config();
         config.buffer_size = buffer_size;
 
-        Ok(Self {
+        Self {
             device,
             name,
             backend_name: host.id().name().to_owned(),
             supported_buffer,
+            sample_format: supported.sample_format(),
             config,
             buffer_frames,
             running: None,
-        })
+        }
     }
 
     /// Builds and starts a stream with `buffer_size`. On failure the callback is
@@ -93,27 +110,27 @@ impl CpalBackend {
             ..self.config
         };
         let (return_to, returned) = mpsc::channel();
-        let mut callback = ReturnOnDrop {
+        let failure = Arc::new(AtomicU8::new(FAILURE_NONE));
+        let callback = ReturnOnDrop {
             callback: Some(callback),
             return_to,
+            failure: Arc::clone(&failure),
         };
-        let failure = Arc::new(AtomicU8::new(FAILURE_NONE));
-        let failure_flag = Arc::clone(&failure);
+        let device = &self.device;
+        let flag = Arc::clone(&failure);
 
-        let result = self
-            .device
-            .build_output_stream(
-                config,
-                move |out: &mut [f32], _: &cpal::OutputCallbackInfo| callback.call(out),
-                // May run on the audio thread, so it only sets a flag.
-                move |error: cpal::Error| {
-                    if let Some(code) = failure_code(error.kind()) {
-                        failure_flag.store(code, Ordering::Relaxed);
-                    }
-                },
-                None,
-            )
-            .and_then(|stream| stream.play().map(|()| stream));
+        let result = match self.sample_format {
+            SampleFormat::F32 => build_f32(device, config, callback, flag),
+            SampleFormat::I16 => build_converted::<i16>(device, config, callback, flag),
+            SampleFormat::I24 => build_converted::<cpal::I24>(device, config, callback, flag),
+            SampleFormat::I32 => build_converted::<i32>(device, config, callback, flag),
+            SampleFormat::F64 => build_converted::<f64>(device, config, callback, flag),
+            other => Err(cpal::Error::with_message(
+                ErrorKind::UnsupportedConfig,
+                format!("sample format {other} is not supported"),
+            )),
+        }
+        .and_then(|stream| stream.play().map(|()| stream));
 
         match result {
             Ok(stream) => {
@@ -208,6 +225,69 @@ impl AudioBackend for CpalBackend {
     }
 }
 
+/// Builds a stream for a device that takes `f32` samples directly.
+fn build_f32(
+    device: &cpal::Device,
+    config: StreamConfig,
+    mut callback: ReturnOnDrop,
+    failure: Arc<AtomicU8>,
+) -> Result<cpal::Stream, cpal::Error> {
+    device.build_output_stream(
+        config,
+        move |out: &mut [f32], _: &cpal::OutputCallbackInfo| callback.call(out),
+        flag_failure(failure),
+        None,
+    )
+}
+
+/// Builds a stream for a device that needs another sample format.
+fn build_converted<T: SizedSample + FromSample<f32> + 'static>(
+    device: &cpal::Device,
+    config: StreamConfig,
+    mut callback: ReturnOnDrop,
+    failure: Arc<AtomicU8>,
+) -> Result<cpal::Stream, cpal::Error> {
+    // Whole frames, so that a buffer is never split in the middle of one.
+    let mut scratch = vec![0.0; CONVERSION_FRAMES * usize::from(config.channels)];
+    device.build_output_stream(
+        config,
+        move |out: &mut [T], _: &cpal::OutputCallbackInfo| {
+            render_converted(|block| callback.call(block), &mut scratch, out);
+        },
+        flag_failure(failure),
+        None,
+    )
+}
+
+/// Fills `out` by rendering `f32` blocks into `scratch` and converting them.
+///
+/// Runs on the audio thread: it does not allocate, lock, perform I/O or panic.
+pub fn render_converted<T: FromSample<f32>>(
+    mut render: impl FnMut(&mut [f32]),
+    scratch: &mut [f32],
+    out: &mut [T],
+) {
+    for block in out.chunks_mut(scratch.len().max(1)) {
+        // At most `scratch.len()`, so this only fails for an empty scratch buffer.
+        let Some(rendered) = scratch.get_mut(..block.len()) else {
+            return;
+        };
+        render(rendered);
+        for (sample, value) in block.iter_mut().zip(rendered) {
+            *sample = T::from_sample_(*value);
+        }
+    }
+}
+
+/// An error callback. It may run on the audio thread, so it only sets a flag.
+fn flag_failure(failure: Arc<AtomicU8>) -> impl FnMut(cpal::Error) + Send + 'static {
+    move |error| {
+        if let Some(code) = failure_code(error.kind()) {
+            failure.store(code, Ordering::Relaxed);
+        }
+    }
+}
+
 struct RunningStream {
     stream: cpal::Stream,
     returned: mpsc::Receiver<AudioCallback>,
@@ -230,10 +310,14 @@ impl RunningStream {
 struct ReturnOnDrop {
     callback: Option<AudioCallback>,
     return_to: mpsc::Sender<AudioCallback>,
+    failure: Arc<AtomicU8>,
 }
 
 impl ReturnOnDrop {
     fn call(&mut self, out: &mut [f32]) {
+        // Still being called, so an earlier error did not end the stream. ASIO4ALL,
+        // for one, asks for a reset right after every start but plays on without it.
+        self.failure.store(FAILURE_NONE, Ordering::Relaxed);
         match &mut self.callback {
             Some(callback) => callback(out),
             None => out.fill(0.0),
@@ -264,30 +348,11 @@ fn failure_code(kind: ErrorKind) -> Option<u8> {
     }
 }
 
-fn stream_error(error: &cpal::Error) -> AudioError {
+pub(super) fn stream_error(error: &cpal::Error) -> AudioError {
     match error.kind() {
         ErrorKind::DeviceNotAvailable => AudioError::DeviceNotFound,
         _ => AudioError::StreamError(error.to_string()),
     }
-}
-
-/// The device's default configuration, or its `f32` equivalent if the default uses
-/// another sample format.
-fn f32_output_config(device: &cpal::Device) -> Result<cpal::SupportedStreamConfig, AudioError> {
-    let default = device
-        .default_output_config()
-        .map_err(|e| stream_error(&e))?;
-    if default.sample_format() == SampleFormat::F32 {
-        return Ok(default);
-    }
-    device
-        .supported_output_configs()
-        .map_err(|e| stream_error(&e))?
-        .filter(|range| {
-            range.sample_format() == SampleFormat::F32 && range.channels() == default.channels()
-        })
-        .find_map(|range| range.try_with_sample_rate(default.sample_rate()))
-        .ok_or_else(|| AudioError::StreamError("the device does not accept f32 samples".into()))
 }
 
 /// Picks the preferred buffer size, or the device default if it is unsupported,
@@ -327,8 +392,9 @@ fn buffer_duration(frames: u32, sample_rate: u32) -> Duration {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+    use std::time::Instant;
 
     const WASAPI_SHARED: SupportedBufferSize = SupportedBufferSize::Range { min: 480, max: 480 };
 
@@ -364,6 +430,7 @@ mod tests {
         let guard = ReturnOnDrop {
             callback: Some(Box::new(|out| out.fill(0.5))),
             return_to,
+            failure: Arc::new(AtomicU8::new(FAILURE_NONE)),
         };
         drop(guard);
         let mut out = [0.0; 4];
@@ -371,13 +438,46 @@ mod tests {
         assert_eq!(out, [0.5; 4]);
     }
 
+    #[test]
+    fn only_errors_that_end_the_stream_count_as_failures() {
+        let failure = Arc::new(AtomicU8::new(FAILURE_NONE));
+        let mut on_error = flag_failure(Arc::clone(&failure));
+        let mut callback = ReturnOnDrop {
+            callback: Some(Box::new(|out| out.fill(0.0))),
+            return_to: mpsc::channel().0,
+            failure: Arc::clone(&failure),
+        };
+
+        on_error(cpal::Error::new(ErrorKind::StreamInvalidated));
+        assert_eq!(failure.load(Ordering::Relaxed), FAILURE_OTHER);
+        callback.call(&mut [0.0; 4]);
+        assert_eq!(failure.load(Ordering::Relaxed), FAILURE_NONE);
+    }
+
+    #[test]
+    fn converts_across_several_blocks() {
+        let mut next = 0.0;
+        let render = |block: &mut [f32]| {
+            for sample in block {
+                *sample = next;
+                next += 0.25;
+            }
+        };
+        let mut out = [0_i16; 4];
+        render_converted(render, &mut [0.0; 2], &mut out);
+        assert_eq!(out, [0, 8_192, 16_384, 24_576]);
+    }
+
     /// Run with `cargo test -p trackrust-io -- --ignored`. Plays silence.
     #[test]
     #[ignore = "needs an audio output device"]
     fn real_device_survives_rebuilds_and_restarts() {
+        exercise_device(&mut CpalBackend::new().unwrap());
+    }
+
+    pub(in crate::audio) fn exercise_device(backend: &mut dyn AudioBackend) {
         use std::sync::atomic::AtomicUsize;
 
-        let mut backend = CpalBackend::new().unwrap();
         let calls = Arc::new(AtomicUsize::new(0));
         let make_callback = || -> AudioCallback {
             let calls = Arc::clone(&calls);
@@ -387,9 +487,14 @@ mod tests {
             })
         };
         let assert_running = || {
-            let before = calls.load(Ordering::Relaxed);
-            std::thread::sleep(Duration::from_millis(200));
-            assert!(calls.load(Ordering::Relaxed) > before, "no callbacks");
+            // Several calls, so that the stream keeps running rather than starting
+            // once. Drivers may take a few hundred milliseconds to begin.
+            let target = calls.load(Ordering::Relaxed) + 20;
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while calls.load(Ordering::Relaxed) < target {
+                assert!(Instant::now() < deadline, "no callbacks");
+                std::thread::sleep(Duration::from_millis(10));
+            }
         };
 
         backend.start(make_callback()).unwrap();

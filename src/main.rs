@@ -6,9 +6,13 @@
 use std::f32::consts::TAU;
 use std::path::Path;
 use std::process::ExitCode;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use trackrust_io::audio::{AudioBackend, AudioError, CpalBackend, PlaybackEngine, load_wav};
+#[cfg(all(windows, feature = "asio"))]
+use trackrust_io::audio::AsioBackend;
+use trackrust_io::audio::{
+    AudioBackend, AudioError, CpalBackend, PlaybackEngine, WavData, load_wav,
+};
 
 const TONE_HZ: f32 = 440.0;
 const TONE_SECONDS: u32 = 2;
@@ -19,6 +23,16 @@ const SMALL_BUFFER_FRAMES: u32 = 128;
 
 /// Extra time for the last samples to leave the device's own buffer.
 const DRAIN_TIME: Duration = Duration::from_millis(100);
+
+/// Drivers may take a few hundred milliseconds to begin playing.
+const START_TIMEOUT: Duration = Duration::from_secs(3);
+const POLL_INTERVAL: Duration = Duration::from_millis(10);
+
+/// The length of the source being played.
+struct Length {
+    frames: usize,
+    duration: Duration,
+}
 
 fn main() -> ExitCode {
     match run() {
@@ -31,21 +45,11 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), AudioError> {
-    let device = CpalBackend::new()?;
-    let sample_rate = device.device_info().sample_rate;
-
-    let source = match std::env::args_os().nth(1) {
-        Some(path) => {
-            let wav = load_wav(Path::new(&path))?;
-            wav.check_sample_rate(sample_rate)?;
-            wav.samples
-        }
-        None => test_tone(sample_rate),
+    let wav = match std::env::args_os().nth(1) {
+        Some(path) => Some(load_wav(Path::new(&path))?),
+        None => None,
     };
-    let duration = Duration::from_secs_f64(source.len() as f64 / f64::from(sample_rate));
-
-    let mut engine = PlaybackEngine::new(Box::new(device), source);
-    engine.start()?;
+    let (mut engine, length) = open_engine(wav.as_ref())?;
     print_latency(&engine);
 
     if engine.reported_latency() > LATENCY_TARGET {
@@ -60,10 +64,50 @@ fn run() -> Result<(), AudioError> {
     }
 
     engine.play();
-    std::thread::sleep(duration + DRAIN_TIME);
+    let deadline = Instant::now() + length.duration + START_TIMEOUT;
+    while engine.position() < length.frames {
+        if Instant::now() > deadline {
+            engine.stop()?;
+            return Err(AudioError::StreamError("playback stalled".into()));
+        }
+        std::thread::sleep(POLL_INTERVAL);
+    }
+    std::thread::sleep(DRAIN_TIME);
     engine.stop()?;
     println!("playback complete");
     Ok(())
+}
+
+/// Starts an engine on the best available device and returns it with the length of
+/// its source. With the `asio` feature that is ASIO, falling back to WASAPI.
+fn open_engine(wav: Option<&WavData>) -> Result<(PlaybackEngine, Length), AudioError> {
+    #[cfg(all(windows, feature = "asio"))]
+    match AsioBackend::new().and_then(|device| start_engine(Box::new(device), wav)) {
+        Ok(started) => return Ok(started),
+        Err(error) => println!("Not using ASIO, falling back to WASAPI: {error}"),
+    }
+    start_engine(Box::new(CpalBackend::new()?), wav)
+}
+
+fn start_engine(
+    device: Box<dyn AudioBackend>,
+    wav: Option<&WavData>,
+) -> Result<(PlaybackEngine, Length), AudioError> {
+    let sample_rate = device.device_info().sample_rate;
+    let source = match wav {
+        Some(wav) => {
+            wav.check_sample_rate(sample_rate)?;
+            wav.samples.clone()
+        }
+        None => test_tone(sample_rate),
+    };
+    let length = Length {
+        frames: source.len(),
+        duration: Duration::from_secs_f64(source.len() as f64 / f64::from(sample_rate)),
+    };
+    let mut engine = PlaybackEngine::new(device, source);
+    engine.start()?;
+    Ok((engine, length))
 }
 
 fn print_latency(engine: &PlaybackEngine) {

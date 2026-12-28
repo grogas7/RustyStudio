@@ -1,12 +1,16 @@
 //! Audio output: device backends, the playback engine and WAV loading.
 
+#[cfg(all(windows, feature = "asio"))]
+mod asio;
 mod backend;
 mod engine;
 mod wav;
 
 use std::fmt;
 
-pub use backend::{AudioBackend, AudioCallback, CpalBackend};
+#[cfg(all(windows, feature = "asio"))]
+pub use asio::AsioBackend;
+pub use backend::{AudioBackend, AudioCallback, CpalBackend, render_converted};
 pub use engine::{PlaybackEngine, render};
 pub use wav::{WavData, load_wav};
 
