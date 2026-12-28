@@ -148,7 +148,7 @@ VST3 backend via truce-rack
 
 
 
-Plugin scanning in a separate process (out-of-process) — a crashing plugin does not take down the DAW
+Plugin scanning in a separate process (out-of-process) — this protects the scan step only; a loaded plugin still runs in-process, so a crash during playback still takes TrackRust down
 
 
 
@@ -334,6 +334,8 @@ egui timeline performance	Stutter in M4	Consider a wgpu-based custom draw layer 
 
 Platform differences (ASIO, CoreAudio)	M1/M8	Run CI on Windows + macOS from day one
 
+Loaded plugin crashes	TrackRust goes down with the plugin	Accepted for 0.1: full plugin isolation (running loaded plugins out-of-process) is not planned and would be a separate milestone if ever pursued
+
 Architectural baggage from TrackNest	Misguided porting	Carry over DSP algorithms and test scenarios, not code
 
 Known Limitations
@@ -350,7 +352,7 @@ As of M3a, in plugin hosting:
 
 - Plugin-added latency is not included in the displayed latency figure.
 
-- Plugin crashes take TrackRust down until M3b adds out-of-process scanning.
+- Plugin crashes take TrackRust down. M3b's out-of-process scanning will prevent this during scans, but not for a loaded plugin.
 
 - Airwindows effect selection is limited to its default until M3b adds plugin editor windows.
 
