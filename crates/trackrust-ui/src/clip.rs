@@ -5,7 +5,8 @@ use egui::{Rangef, StrokeKind};
 use trackrust_core::arrangement::{Clip, PEAK_FRAMES, beats_to_seconds};
 
 use crate::editor::Edge;
-use crate::theme;
+use crate::settings::Settings;
+use crate::theme::colors;
 use crate::timeline::Scale;
 
 const TITLE_HEIGHT: f32 = 14.0;
@@ -15,14 +16,30 @@ const CORNER: u8 = 4;
 const EDGE_WIDTH: f32 = 7.0;
 
 /// How a clip looks, apart from its colour.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Look {
+    pub waveform: bool,
+    pub name: bool,
     pub selected: bool,
     pub hovered: bool,
     /// The edge that the pointer is on or is dragging.
     pub edge: Option<Edge>,
     /// From 0 to 1.
     pub opacity: f32,
+}
+
+impl Look {
+    /// A clip that nothing is being done to.
+    pub fn new(settings: &Settings) -> Self {
+        Self {
+            waveform: settings.show_waveforms,
+            name: settings.show_clip_names,
+            selected: false,
+            hovered: false,
+            edge: None,
+            opacity: 1.0,
+        }
+    }
 }
 
 /// Where a clip is on the screen. Always wide enough to be seen, no matter how short it is.
@@ -61,7 +78,7 @@ pub(crate) fn paint(
     }
     let mut painter = painter.with_clip_rect(lane.intersect(painter.clip_rect()));
     painter.multiply_opacity(look.opacity);
-    let tint = |amount| theme::LANE.lerp_to_gamma(color, amount);
+    let tint = |amount| colors().lane.lerp_to_gamma(color, amount);
     let lit = look.selected || look.hovered;
     painter.rect(
         rect,
@@ -77,19 +94,49 @@ pub(crate) fn paint(
         ..CornerRadius::ZERO
     };
     painter.rect_filled(title, corners, tint(if lit { 0.5 } else { 0.38 }));
-    painter
-        .with_clip_rect(title.shrink2(vec2(3.0, 0.0)).intersect(painter.clip_rect()))
-        .text(
-            // Stays in view while the beginning of the clip is not.
-            pos2(visible.left() + 5.0, title.center().y),
-            Align2::LEFT_CENTER,
-            clip.name(),
-            FontId::proportional(11.0),
-            theme::TEXT,
-        );
+    if look.name {
+        painter
+            .with_clip_rect(title.shrink2(vec2(3.0, 0.0)).intersect(painter.clip_rect()))
+            .text(
+                // Stays in view while the beginning of the clip is not.
+                pos2(visible.left() + 5.0, title.center().y),
+                Align2::LEFT_CENTER,
+                clip.name(),
+                FontId::proportional(11.0),
+                colors().text,
+            );
+    }
+    if look.waveform {
+        let area = Rect::from_min_max(title.left_bottom(), rect.max).shrink2(vec2(1.0, 2.0));
+        let visible = visible.x_range().shrink(1.0);
+        paint_waveform(&painter, area, visible, scale, bpm, clip, tint(0.85));
+    }
 
-    let area = Rect::from_min_max(title.left_bottom(), rect.max).shrink2(vec2(1.0, 2.0));
-    let columns = Rangef::new(visible.left() + 1.0, visible.right() - 1.0);
+    if look.selected {
+        let outline = Stroke::new(2.0, colors().accent);
+        let corners = CornerRadius::same(CORNER);
+        painter.rect_stroke(rect, corners, outline, StrokeKind::Inside);
+    }
+    if let Some(edge) = look.edge {
+        let x = match edge {
+            Edge::Left => rect.left()..=rect.left() + 4.0,
+            Edge::Right => rect.right() - 4.0..=rect.right(),
+        };
+        let handle = Rect::from_x_y_ranges(x, rect.y_range());
+        painter.rect_filled(handle, 2.0, colors().playhead);
+    }
+}
+
+/// Draws the columns that are in view.
+fn paint_waveform(
+    painter: &Painter,
+    area: Rect,
+    columns: Rangef,
+    scale: &Scale,
+    bpm: f64,
+    clip: &Clip,
+    color: Color32,
+) {
     let entries_per_beat =
         beats_to_seconds(1.0, bpm) * f64::from(clip.sample_rate) / PEAK_FRAMES as f64;
     let offset = clip.offset_samples as f64 / PEAK_FRAMES as f64;
@@ -104,25 +151,11 @@ pub(crate) fn paint(
             // Keeps silence visible as a line.
             let (top, bottom) = (y(high), y(low).max(y(high) + 1.0));
             let bar = Rect::from_min_max(pos2(x, top), pos2(x + 1.0, bottom));
-            waveform.add_colored_rect(bar, tint(0.85));
+            waveform.add_colored_rect(bar, color);
         }
         x += 1.0;
     }
     painter.add(Shape::mesh(waveform));
-
-    if look.selected {
-        let outline = Stroke::new(2.0, theme::ACCENT);
-        let corners = CornerRadius::same(CORNER);
-        painter.rect_stroke(rect, corners, outline, StrokeKind::Inside);
-    }
-    if let Some(edge) = look.edge {
-        let x = match edge {
-            Edge::Left => rect.left()..=rect.left() + 4.0,
-            Edge::Right => rect.right() - 4.0..=rect.right(),
-        };
-        let handle = Rect::from_x_y_ranges(x, rect.y_range());
-        painter.rect_filled(handle, 2.0, theme::PLAYHEAD);
-    }
 }
 
 /// The lowest and highest value of the peaks from one position to another. In between two

@@ -1,18 +1,28 @@
 //! The application window.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use egui::{CentralPanel, Color32, Frame, Margin, Panel, Ui, Window};
+use egui::{CentralPanel, Color32, Context, Frame, Margin, Panel, Ui, ViewportCommand, Window};
 use trackrust_core::arrangement::{Arrangement, samples_to_beats};
 use trackrust_core::message::{
     AudioCommand, AudioEvent, BackendKind, CommandSender, DeviceInfo, EventReceiver, Telemetry,
     TelemetryReader,
 };
-use trackrust_core::plugin::{EditorState, ParamInfo, PluginDescriptor, SkippedPlugin};
+use trackrust_core::plugin::{
+    EditorState, ParamInfo, PluginDescriptor, SkippedPlugin, plugin_folders,
+};
 
+use crate::action::{Action, pressed_keys};
+use crate::browser::{self, Browser};
+use crate::left_panel::{self, LeftPanel};
+use crate::settings::{Settings, TrackColors};
+use crate::settings_page::{self, Category};
+use crate::shell::{self, Shell, Tab};
+use crate::theme::{self, colors};
 use crate::timeline::{self, Timeline};
-use crate::{device_panel, plugin_panel, theme, toolbar, transport};
+use crate::{device_panel, plugin_panel, toolbar, transport};
 
 /// How often to look for telemetry and events while nothing is moving.
 const IDLE_REFRESH: Duration = Duration::from_millis(100);
@@ -20,18 +30,24 @@ const IDLE_REFRESH: Duration = Duration::from_millis(100);
 /// How long to look for the result of a command all the time, so that it shows at once.
 const RESPONSE_TIME: Duration = Duration::from_millis(250);
 
-const TOOLBAR_HEIGHT: f32 = 36.0;
+const TOOLBAR_HEIGHT: f32 = 32.0;
 
 pub struct TrackRustApp {
     commands: CommandSender,
     events: EventReceiver,
     telemetry: TelemetryReader,
     view: ViewState,
+    shell: Shell,
+    left_panel: LeftPanel,
+    browser: Browser,
+    settings_category: Category,
+    /// The settings that the look of egui has been adjusted to.
+    applied_settings: Settings,
+    /// Keeps its place and goes on working while another tab is open.
     timeline: Timeline,
     /// Imported files go to this track, and the plugin window belongs to it.
     selected_track: Option<u64>,
     show_plugins: bool,
-    show_device: bool,
     last_command: Option<Instant>,
 }
 
@@ -50,6 +66,10 @@ pub(crate) struct ViewState {
     pub scan: Option<(usize, usize)>,
     /// The plugin of each track that has one.
     pub track_plugins: BTreeMap<u64, LoadedPlugin>,
+    /// Where a scan looks for plugins.
+    pub plugin_folders: Vec<PathBuf>,
+    pub settings: Settings,
+    pub track_colors: TrackColors,
     pub error: Option<String>,
 }
 
@@ -66,18 +86,25 @@ impl TrackRustApp {
             commands,
             events,
             telemetry,
-            view: ViewState::default(),
+            view: ViewState {
+                plugin_folders: plugin_folders(),
+                ..ViewState::default()
+            },
+            shell: Shell::default(),
+            left_panel: LeftPanel::default(),
+            browser: Browser::default(),
+            settings_category: Category::default(),
+            applied_settings: Settings::default(),
             timeline: Timeline::default(),
             selected_track: None,
             show_plugins: false,
-            show_device: false,
             last_command: None,
         }
     }
 
     /// Applies the look of the application. To be called once, before the first frame.
-    pub fn set_up(ctx: &egui::Context) {
-        theme::apply(ctx);
+    pub fn set_up(ctx: &Context) {
+        theme::apply(ctx, Settings::default().color_scheme);
         // These keys zoom the timeline, not the text.
         ctx.options_mut(|options| options.zoom_with_keyboard = false);
     }
@@ -85,13 +112,18 @@ impl TrackRustApp {
     fn receive(&mut self) {
         for event in self.events.try_iter() {
             if let AudioEvent::ArrangementChanged(new) = &event {
-                let editor = &mut self.timeline.editor;
-                editor.arrangement_changed(&self.view.arrangement, new);
+                let old = &self.view.arrangement;
+                self.timeline.editor.arrangement_changed(old, new);
+                let last = new.clips.last();
+                if let Some(clip) = last.filter(|clip| old.clip(clip.id).is_none()) {
+                    self.browser.file_imported(&clip.source_path);
+                }
             }
             self.view.apply(event);
         }
         self.view.telemetry = *self.telemetry.read();
         self.view.update_params();
+        self.view.update_track_colors();
 
         // There is always a selected track, if there are any.
         let tracks = &self.view.arrangement.tracks;
@@ -128,19 +160,233 @@ impl TrackRustApp {
         }
     }
 
-    /// Asks for a WAV file to put on the selected track at the playhead. The window waits for
-    /// the dialog, but audio plays on.
-    fn import_wav(&self, frame: &eframe::Frame) -> Option<AudioCommand> {
-        let track_id = self.selected_track?;
-        let path = rfd::FileDialog::new()
-            .set_parent(frame)
-            .add_filter("WAV audio", &["wav"])
-            .pick_file()?;
+    /// Puts a WAV file on the selected track at the playhead.
+    fn import(&self, path: PathBuf) -> Option<AudioCommand> {
         Some(AudioCommand::ImportClip {
-            track_id,
+            track_id: self.selected_track?,
             path,
             start_beat: self.view.playhead(),
         })
+    }
+
+    /// Carries out an action, or returns it if it takes a dialog.
+    fn perform(
+        &mut self,
+        ctx: &Context,
+        action: Action,
+        commands: &mut Vec<AudioCommand>,
+    ) -> Option<Action> {
+        self.shell.perform(&action);
+        let editor = &mut self.timeline.editor;
+        match action {
+            Action::Quit => ctx.send_viewport_cmd(ViewportCommand::Close),
+            Action::PlayPause => commands.push(if self.view.telemetry.playing {
+                AudioCommand::Pause
+            } else {
+                AudioCommand::Play
+            }),
+            Action::Undo => commands.push(AudioCommand::Undo),
+            Action::Redo => commands.push(AudioCommand::Redo),
+            Action::SelectAllClips => editor.select_all(&self.view.arrangement),
+            Action::ClearSelection => editor.clear_selection(),
+            Action::Zoom(zoom) => {
+                let playhead = self.view.playhead();
+                self.timeline.zoom(zoom, &self.view.arrangement, playhead);
+            }
+            Action::JumpToStart => commands.push(self.timeline.jump(&self.view, false)),
+            Action::JumpToEnd => commands.push(self.timeline.jump(&self.view, true)),
+            Action::AddTrack => commands.push(AudioCommand::AddTrack),
+            Action::SelectTrack(track_id) => self.select_track(track_id),
+            Action::ImportFile(path) => commands.extend(self.import(path)),
+            Action::ScanPlugins => commands.push(AudioCommand::ScanPlugins),
+            Action::LoadPlugin(plugin) => commands.extend(
+                self.selected_track
+                    .map(|track_id| AudioCommand::SetTrackPlugin { track_id, plugin }),
+            ),
+            Action::ImportWav => return Some(action),
+            // Only change the window.
+            Action::ShowAbout | Action::OpenTab(_) | Action::CloseEdit | Action::Toggle(_) => {}
+        }
+        None
+    }
+
+    /// Shows the whole window and carries out what the user does. Returns whether the user
+    /// wants to choose a WAV file, which takes the actual window.
+    fn show(&mut self, ui: &mut Ui) -> bool {
+        self.receive();
+        self.apply_settings(ui.ctx());
+        let mut commands = Vec::new();
+        let mut actions = pressed_keys(ui, &self.shell);
+
+        let has_selection = self.timeline.editor.has_selection(&self.view.arrangement);
+        let bar = Frame::new()
+            .fill(colors().shell)
+            .inner_margin(Margin::symmetric(4, 0));
+        Panel::top("menus")
+            .exact_size(shell::MENU_HEIGHT)
+            .show_separator_line(false)
+            .frame(bar)
+            .show(ui, |ui| {
+                let (shell, view) = (&self.shell, &self.view);
+                shell::show_menus(ui, shell, view, has_selection, &mut actions);
+            });
+        Panel::top("tabs")
+            .exact_size(shell::TABS_HEIGHT)
+            .frame(bar.inner_margin(Margin::symmetric(2, 0)))
+            .show(ui, |ui| {
+                shell::show_tabs(ui, &self.shell, &self.view, &mut actions);
+            });
+        if self.shell.tab == Tab::Edit {
+            Panel::bottom("transport")
+                .exact_size(transport::HEIGHT)
+                .frame(bar.fill(colors().panel))
+                .show(ui, |ui| {
+                    let selection = self.timeline.editor.time_selection;
+                    transport::show(ui, &self.view, selection, &mut commands);
+                });
+        }
+        self.show_error(ui);
+        match self.shell.tab {
+            Tab::Edit => self.show_edit(ui, has_selection, &mut actions, &mut commands),
+            Tab::Settings => {
+                let category = &mut self.settings_category;
+                settings_page::show(ui, category, &mut self.view, &self.browser, &mut commands);
+            }
+            Tab::Welcome | Tab::Projects => {
+                CentralPanel::default().show(ui, |ui| match self.shell.tab {
+                    Tab::Welcome => shell::show_welcome(ui, &mut actions),
+                    _ => shell::show_projects(ui),
+                });
+            }
+        }
+        self.show_windows(ui, &mut commands);
+
+        let mut choose_file = false;
+        for action in actions {
+            if self.perform(ui.ctx(), action, &mut commands).is_some() {
+                choose_file = true;
+            }
+        }
+        self.send(commands);
+        let waiting = self
+            .last_command
+            .is_some_and(|sent| sent.elapsed() < RESPONSE_TIME);
+        if self.view.telemetry.playing || waiting {
+            ui.ctx().request_repaint();
+        } else {
+            ui.ctx().request_repaint_after(IDLE_REFRESH);
+        }
+        choose_file
+    }
+
+    /// Adjusts the look of egui to the settings if they have changed. Everything else reads
+    /// them when it is drawn.
+    fn apply_settings(&mut self, ctx: &Context) {
+        let settings = &self.view.settings;
+        if self.applied_settings.color_scheme != settings.color_scheme {
+            theme::apply(ctx, settings.color_scheme);
+        }
+        if self.applied_settings.display_scale != settings.display_scale {
+            ctx.set_zoom_factor(settings.display_scale as f32 / 100.0);
+        }
+        self.applied_settings = settings.clone();
+    }
+
+    fn show_error(&mut self, ui: &mut Ui) {
+        let mut dismissed = false;
+        if let Some(error) = &self.view.error {
+            let frame = Frame::new()
+                .fill(colors().error_fill)
+                .inner_margin(Margin::symmetric(8, 4));
+            Panel::bottom("error").frame(frame).show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    dismissed = ui.small_button("Dismiss").clicked();
+                    ui.colored_label(colors().error_text, error);
+                });
+            });
+        }
+        if dismissed {
+            self.view.error = None;
+        }
+    }
+
+    /// The tab of the edit: the timeline with the panels next to it.
+    fn show_edit(
+        &mut self,
+        ui: &mut Ui,
+        has_selection: bool,
+        actions: &mut Vec<Action>,
+        commands: &mut Vec<AudioCommand>,
+    ) {
+        let side = Frame::new().fill(colors().shell);
+        if self.shell.left {
+            Panel::left("left panel")
+                .exact_size(left_panel::WIDTH)
+                .resizable(false)
+                .frame(side)
+                .show(ui, |ui| {
+                    self.left_panel.show(
+                        ui,
+                        &self.shell,
+                        &self.view,
+                        self.browser.audio_folder(),
+                        has_selection,
+                        actions,
+                    );
+                });
+        }
+        if self.shell.browser {
+            Panel::right("browser")
+                .exact_size(browser::WIDTH)
+                .resizable(false)
+                .frame(side.fill(colors().panel))
+                .show(ui, |ui| {
+                    let track = self.selected_track;
+                    self.browser
+                        .show(ui, &self.shell, &self.view, track, actions);
+                });
+        }
+        Panel::top("toolbar")
+            .exact_size(TOOLBAR_HEIGHT)
+            .frame(
+                side.fill(colors().panel)
+                    .inner_margin(Margin::symmetric(8, 0)),
+            )
+            .show(ui, |ui| {
+                toolbar::show(ui, &self.view, &mut self.timeline.follow, actions, commands);
+            });
+        let request = CentralPanel::default()
+            .frame(Frame::new())
+            .show(ui, |ui| {
+                self.timeline
+                    .show(ui, &self.view, self.selected_track, commands)
+            })
+            .inner;
+        match request {
+            Some(timeline::Request::SelectTrack(track_id)) => self.select_track(track_id),
+            Some(timeline::Request::ShowPlugins(track_id)) => {
+                self.select_track(track_id);
+                self.show_plugins = true;
+            }
+            None => {}
+        }
+    }
+
+    /// What floats above everything else.
+    fn show_windows(&mut self, ui: &mut Ui, commands: &mut Vec<AudioCommand>) {
+        if self.show_plugins && self.shell.tab == Tab::Edit {
+            self.show_plugins = self
+                .selected_track
+                .is_some_and(|track_id| plugin_panel::show(ui, &mut self.view, track_id, commands));
+        }
+        Window::new("Audio device")
+            .open(&mut self.shell.device)
+            .collapsible(false)
+            .resizable(false)
+            .show(ui.ctx(), |ui| device_panel::show(ui, &self.view, commands));
+        if self.shell.about {
+            self.shell.about = shell::show_about(ui);
+        }
     }
 }
 
@@ -153,6 +399,31 @@ impl ViewState {
             ..
         } = self.telemetry;
         samples_to_beats(position, self.arrangement.bpm, sample_rate)
+    }
+
+    /// The colour of the clips on a track.
+    pub fn clip_color(&self, track_id: u64) -> Color32 {
+        if self.settings.link_clip_colors {
+            self.track_colors.get(track_id)
+        } else {
+            colors().highlight
+        }
+    }
+
+    /// What is behind the clips on a track.
+    pub fn lane_color(&self, track_id: u64) -> Color32 {
+        let lane = colors().lane;
+        if self.settings.colored_lanes {
+            lane.lerp_to_gamma(self.track_colors.get(track_id), 0.12)
+        } else {
+            lane
+        }
+    }
+
+    fn update_track_colors(&mut self) {
+        let automatic = self.settings.auto_track_colors;
+        self.track_colors
+            .update(&self.arrangement.tracks, automatic);
     }
 
     /// Shows the parameter values that the audio thread reports. It only does so for the
@@ -197,6 +468,8 @@ impl ViewState {
                     track.solo = solo;
                 }
             }
+            AudioCommand::SetMasterGain(gain) => arrangement.master.set_gain(gain),
+            AudioCommand::SetLimiter(on) => arrangement.master.limiter = on,
             _ => {}
         }
     }
@@ -236,298 +509,19 @@ impl ViewState {
 
 impl eframe::App for TrackRustApp {
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
-        self.receive();
-        let mut commands = Vec::new();
-        let bar = |fill| {
-            Frame::new()
-                .fill(fill)
-                .inner_margin(Margin::symmetric(8, 0))
-        };
-
-        let toolbar_request = Panel::top("toolbar")
-            .exact_size(TOOLBAR_HEIGHT)
-            .frame(bar(theme::PANEL))
-            .show(ui, |ui| {
-                toolbar::show(ui, &self.view, &mut self.timeline.follow, &mut commands)
-            })
-            .inner;
-        Panel::bottom("transport")
-            .exact_size(transport::HEIGHT)
-            .frame(bar(theme::PANEL))
-            .show(ui, |ui| {
-                let selection = self.timeline.editor.time_selection;
-                transport::show(ui, &self.view, selection, &mut commands);
-            });
-        let mut dismissed = false;
-        if let Some(error) = &self.view.error {
-            let frame =
-                bar(Color32::from_rgb(0x4a, 0x1c, 0x22)).inner_margin(Margin::symmetric(8, 4));
-            Panel::bottom("error").frame(frame).show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    dismissed = ui.small_button("Dismiss").clicked();
-                    ui.colored_label(Color32::from_rgb(0xff, 0xb4, 0xb8), error);
-                });
-            });
-        }
-        if dismissed {
-            self.view.error = None;
-        }
-        let timeline_request = CentralPanel::default()
-            .frame(Frame::new())
-            .show(ui, |ui| {
-                self.timeline
-                    .show(ui, &self.view, self.selected_track, &mut commands)
-            })
-            .inner;
-
-        match timeline_request {
-            Some(timeline::Request::SelectTrack(track_id)) => self.select_track(track_id),
-            Some(timeline::Request::ShowPlugins(track_id)) => {
-                self.select_track(track_id);
-                self.show_plugins = true;
-            }
-            None => {}
-        }
-        match toolbar_request {
-            Some(toolbar::Request::ImportWav) => commands.extend(self.import_wav(frame)),
-            Some(toolbar::Request::Zoom(zoom)) => {
-                let playhead = self.view.playhead();
-                self.timeline.zoom(zoom, &self.view.arrangement, playhead);
-            }
-            Some(toolbar::Request::ToggleDeviceWindow) => self.show_device = !self.show_device,
-            None => {}
-        }
-        if self.show_plugins {
-            self.show_plugins = self.selected_track.is_some_and(|track_id| {
-                plugin_panel::show(ui, &mut self.view, track_id, &mut commands)
-            });
-        }
-        Window::new("Audio device")
-            .open(&mut self.show_device)
-            .collapsible(false)
-            .resizable(false)
-            .show(ui.ctx(), |ui| {
-                device_panel::show(ui, &self.view, &mut commands)
-            });
-
-        self.send(commands);
-        let waiting = self
-            .last_command
-            .is_some_and(|sent| sent.elapsed() < RESPONSE_TIME);
-        if self.view.telemetry.playing || waiting {
-            ui.ctx().request_repaint();
-        } else {
-            ui.ctx().request_repaint_after(IDLE_REFRESH);
+        if self.show(ui) {
+            // The window waits for the dialog, but audio plays on.
+            let path = rfd::FileDialog::new()
+                .set_parent(frame)
+                .add_filter("WAV audio", &["wav"])
+                .pick_file();
+            let command = path.and_then(|path| self.import(path));
+            self.send(command.into_iter().collect());
         }
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::Arc;
-    use trackrust_core::arrangement::Clip;
-    use trackrust_core::edit::EditCommand;
-    use trackrust_core::message::{
-        CommandReceiver, EventSender, ParamSnapshot, TelemetryWriter, command_channel,
-        event_channel, telemetry_channel,
-    };
-    use trackrust_core::plugin::PluginFormat;
-
-    fn app() -> (TrackRustApp, CommandReceiver, EventSender, TelemetryWriter) {
-        let (commands, receiver) = command_channel();
-        let (events, event_receiver) = event_channel();
-        let (writer, reader) = telemetry_channel();
-        let app = TrackRustApp::new(commands, event_receiver, reader);
-        (app, receiver, events, writer)
-    }
-
-    fn arrangement(tracks: &[u64]) -> Arrangement {
-        let mut arrangement = Arrangement::default();
-        for id in tracks {
-            arrangement.add_track(*id);
-        }
-        arrangement
-    }
-
-    #[test]
-    fn shows_the_latest_telemetry_and_events() {
-        let (mut app, _receiver, events, mut writer) = app();
-        writer.write(Telemetry {
-            position: 5,
-            ..Telemetry::default()
-        });
-        events.send(AudioEvent::Error("first".into())).unwrap();
-        events.send(AudioEvent::Error("second".into())).unwrap();
-        app.receive();
-        assert_eq!(app.view.telemetry.position, 5);
-        assert_eq!(app.view.error.as_deref(), Some("second"));
-
-        // A new command clears the error of an earlier one.
-        app.send(vec![AudioCommand::Play]);
-        assert_eq!(app.view.error, None);
-    }
-
-    #[test]
-    fn there_is_always_a_selected_track() {
-        let (mut app, receiver, events, _writer) = app();
-        app.receive();
-        assert_eq!(app.selected_track, None);
-        let changed = |tracks: &[u64]| {
-            let event = AudioEvent::ArrangementChanged(arrangement(tracks));
-            events.send(event).unwrap();
-        };
-        changed(&[1, 2, 3]);
-        app.receive();
-        assert_eq!(app.selected_track, Some(1));
-        app.select_track(3);
-        app.receive();
-        assert_eq!(app.selected_track, Some(3));
-        // It has been removed.
-        changed(&[2]);
-        app.receive();
-        assert_eq!(app.selected_track, Some(2));
-        changed(&[]);
-        app.receive();
-        assert_eq!(app.selected_track, None);
-        let sent: Vec<_> = receiver.try_iter().collect();
-        let select = |track_id| AudioCommand::SelectTrack { track_id };
-        assert_eq!(sent, [select(1), select(3), select(2)]);
-    }
-
-    #[test]
-    fn changes_show_at_once_but_the_control_thread_decides() {
-        let (mut app, receiver, events, _writer) = app();
-        app.view.arrangement = arrangement(&[1]);
-        let command = AudioCommand::SetTrackGain {
-            track_id: 1,
-            gain: 0.5,
-        };
-        let tempo = AudioCommand::Edit(EditCommand::SetBpm { bpm: 90.0 });
-        app.send(vec![command.clone(), tempo]);
-        assert_eq!(app.view.arrangement.tracks[0].gain, 0.5);
-        assert_eq!(app.view.arrangement.bpm, 90.0);
-        assert_eq!(receiver.try_recv(), Ok(command));
-
-        let confirmed = arrangement(&[1]);
-        events
-            .send(AudioEvent::ArrangementChanged(confirmed.clone()))
-            .unwrap();
-        app.receive();
-        assert_eq!(app.view.arrangement, confirmed);
-    }
-
-    #[test]
-    fn edits_show_at_once_unless_they_create_clips() {
-        let (mut app, _receiver, events, _writer) = app();
-        let mut state = arrangement(&[1, 2]);
-        state.clips.push(Clip {
-            id: 1,
-            track_id: 1,
-            start_beat: 0.0,
-            length_beats: 4.0,
-            source_path: "a.wav".into(),
-            source_id: 1,
-            source_samples: 96_000,
-            offset_samples: 0,
-            sample_rate: 48_000,
-            peak: Arc::default(),
-        });
-        let changed = |state: &Arrangement| {
-            events
-                .send(AudioEvent::ArrangementChanged(state.clone()))
-                .unwrap();
-        };
-        changed(&state);
-        app.receive();
-        assert!(app.timeline.editor.is_selected(1));
-
-        let edit = |command| vec![AudioCommand::Edit(command)];
-        app.send(edit(EditCommand::MoveClip {
-            clip_id: 1,
-            track_id: 2,
-            start_beat: 8.0,
-        }));
-        assert_eq!(app.view.arrangement.clips[0].start_beat, 8.0);
-        let split = EditCommand::SplitClip {
-            clip_id: 1,
-            at_beat: 9.0,
-        };
-        app.send(edit(split));
-        assert_eq!(app.view.arrangement.clips.len(), 1);
-        // The control thread does not agree, so nothing has changed.
-        changed(&state);
-        events
-            .send(AudioEvent::HistoryChanged {
-                can_undo: true,
-                can_redo: false,
-            })
-            .unwrap();
-        app.receive();
-        assert_eq!(app.view.arrangement, state);
-        assert!(app.view.can_undo && !app.view.can_redo);
-    }
-
-    #[test]
-    fn parameters_follow_the_audio_thread() {
-        let param = |id, current| ParamInfo {
-            id,
-            name: "p".into(),
-            min: 0.0,
-            max: 1.0,
-            default: 0.0,
-            current,
-            stepped: false,
-        };
-        let descriptor = PluginDescriptor {
-            format: PluginFormat::Clap,
-            id: "p".into(),
-            name: "P".into(),
-            vendor: String::new(),
-            version: String::new(),
-            path: "p.clap".into(),
-        };
-        let mut view = ViewState::default();
-        for track_id in [1, 2] {
-            view.apply(AudioEvent::PluginLoaded {
-                track_id,
-                descriptor: descriptor.clone(),
-                params: vec![param(1, 0.1), param(2, 0.2)],
-                editor: EditorState::Closed,
-            });
-        }
-        view.telemetry.params = ParamSnapshot::new([0.7]);
-        view.telemetry.plugin_track = Some(2);
-        view.update_params();
-        let current = |view: &ViewState, track| {
-            let params = &view.track_plugins[&track].params;
-            (params[0].current, params[1].current)
-        };
-        assert_eq!(current(&view, 1), (0.1, 0.2));
-        assert_eq!(current(&view, 2), (0.7, 0.2));
-
-        view.apply(AudioEvent::PluginUnloaded { track_id: 2 });
-        assert_eq!(view.track_plugins.len(), 1);
-    }
-
-    #[test]
-    fn scan_progress_ends_with_the_result() {
-        let mut view = ViewState::default();
-        view.apply(AudioEvent::PluginScanProgress { done: 1, total: 3 });
-        assert_eq!(view.scan, Some((1, 3)));
-        view.apply(AudioEvent::PluginsScanned {
-            plugins: Vec::new(),
-            skipped: Vec::new(),
-        });
-        assert_eq!(view.scan, None);
-        assert!(view.plugins.is_some());
-    }
-
-    #[test]
-    fn reports_a_stopped_control_thread() {
-        let (mut app, receiver, _events, _writer) = app();
-        drop(receiver);
-        app.send(vec![AudioCommand::Play]);
-        assert!(app.view.error.is_some());
-    }
-}
+mod tests;
+#[cfg(test)]
+mod window_tests;

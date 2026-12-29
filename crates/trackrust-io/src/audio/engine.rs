@@ -105,6 +105,7 @@ impl State {
         } = self.transport();
         let (bpm, track_count) = (snapshot.bpm(), snapshot.track_count());
         let levels = TrackLevels::new(snapshot.levels());
+        let master = *snapshot.master();
         let plugin = snapshot.selected_plugin();
         Telemetry {
             position,
@@ -117,6 +118,8 @@ impl State {
             bpm,
             track_count,
             levels,
+            master_levels: master.levels(),
+            gain_reduction_db: master.gain_reduction_db(),
             plugin_track: plugin.map(|(track, _)| track),
             loaded_plugin: plugin.map(|(_, plugin)| plugin.name()),
             params: plugin
@@ -585,6 +588,7 @@ mod tests {
             bpm: 120.0,
             track_count: 1,
             levels: TrackLevels::new([0.3]),
+            master_levels: [0.3, 0.0],
             ..Telemetry::default()
         };
         assert_eq!(*telemetry.read(), expected);

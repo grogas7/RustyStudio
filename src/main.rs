@@ -18,7 +18,9 @@ use trackrust_core::plugin::{SCAN_ARGUMENT, run_scanner};
 use trackrust_io::audio::spawn_control_thread;
 use trackrust_ui::TrackRustApp;
 
-const WINDOW_SIZE: [f32; 2] = [1280.0, 720.0];
+const WINDOW_SIZE: [f32; 2] = [1440.0, 800.0];
+/// Leaves some room for the timeline between the panels at its sides.
+const MIN_WINDOW_SIZE: [f32; 2] = [960.0, 480.0];
 
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1).peekable();
@@ -51,7 +53,9 @@ fn run_window(path: Option<PathBuf>) -> Result<(), Box<dyn Error>> {
 
     let app = TrackRustApp::new(command_sender, event_receiver, telemetry_reader);
     let options = eframe::NativeOptions {
-        viewport: eframe::egui::ViewportBuilder::default().with_inner_size(WINDOW_SIZE),
+        viewport: eframe::egui::ViewportBuilder::default()
+            .with_inner_size(WINDOW_SIZE)
+            .with_min_inner_size(MIN_WINDOW_SIZE),
         ..Default::default()
     };
     eframe::run_native(

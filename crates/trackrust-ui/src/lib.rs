@@ -3,23 +3,34 @@
 //! The UI sends [`AudioCommand`](trackrust_core::message::AudioCommand)s and displays
 //! the telemetry and events it receives. It has no access to the playback engine: this
 //! crate does not even depend on `trackrust-io`. Plugins are out of bounds as well: of
-//! `trackrust_core::plugin`, only the descriptions of plugins and parameters may be used.
+//! `trackrust_core::plugin`, only the descriptions of plugins, parameters and folders may be
+//! used.
 //!
-//! The window consists of a [toolbar](toolbar), the [timeline](timeline) with one row per
-//! track, and the [transport bar](transport). A track's gain, pan, mute, solo and plugin are
-//! at the right end of its row, see [`track_controls`]. The [`editor`] turns what the user
-//! does to clips into commands.
+//! The window has a menu bar and tabs, see [`shell`]. The most important tab is the edit. It
+//! consists of the [timeline](timeline) with one row per track and a [toolbar](toolbar) above
+//! it, the [panel on the left](left_panel), the [browser] on the right, and the
+//! [transport bar](transport). A track's gain, pan, mute, solo and plugin are at the right end
+//! of its row, see [`track_controls`]. The [`editor`] turns what the user does to clips into
+//! commands. Everything else that can be asked for, by menu, panel or key, is an
+//! [`Action`](action::Action), which the [`app`] carries out.
 
+mod action;
 mod app;
+mod browser;
 mod clip;
 mod device_panel;
 mod editor;
 mod icons;
+mod left_panel;
 mod plugin_panel;
+mod settings;
+mod settings_page;
+mod shell;
 mod theme;
 mod timeline;
 mod toolbar;
 mod track_controls;
 mod transport;
+mod widgets;
 
 pub use app::TrackRustApp;

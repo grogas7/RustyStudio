@@ -1,31 +1,25 @@
-//! The bar at the top: importing files, adding tracks, undo, snapping, zoom and the audio
-//! device.
+//! The bar above the timeline: importing files, adding tracks, undo, snapping and zoom.
 
-use egui::{Align, Button, Color32, ComboBox, Layout, Painter, Pos2, Role, Sense, Ui};
+use egui::{Button, Color32, ComboBox, Painter, Pos2, Role, Sense, Ui};
 use egui::{Stroke, StrokeKind, WidgetInfo, vec2};
 use trackrust_core::arrangement::SnapGrid;
 use trackrust_core::edit::EditCommand;
 use trackrust_core::message::AudioCommand;
 
+use crate::action::Action;
 use crate::app::ViewState;
+use crate::icons;
+use crate::theme::colors;
 use crate::timeline::Zoom;
-use crate::{icons, theme};
-
-/// What the toolbar asks for, apart from the commands.
-pub(crate) enum Request {
-    ImportWav,
-    Zoom(Zoom),
-    ToggleDeviceWindow,
-}
 
 /// `follow` is whether the timeline follows the playhead.
 pub(crate) fn show(
     ui: &mut Ui,
     view: &ViewState,
     follow: &mut bool,
+    actions: &mut Vec<Action>,
     commands: &mut Vec<AudioCommand>,
-) -> Option<Request> {
-    let mut request = None;
+) {
     ui.horizontal_centered(|ui| {
         let has_tracks = !view.arrangement.tracks.is_empty();
         if ui
@@ -33,17 +27,17 @@ pub(crate) fn show(
             .on_hover_text("Adds a WAV file to the selected track, at the playhead")
             .clicked()
         {
-            request = Some(Request::ImportWav);
+            actions.push(Action::ImportWav);
         }
         if ui.button("Add Track").clicked() {
-            commands.push(AudioCommand::AddTrack);
+            actions.push(Action::AddTrack);
         }
         ui.separator();
         if history_button(ui, "Undo", "Ctrl+Z", icons::undo, view.can_undo) {
-            commands.push(AudioCommand::Undo);
+            actions.push(Action::Undo);
         }
         if history_button(ui, "Redo", "Ctrl+Shift+Z", icons::redo, view.can_redo) {
-            commands.push(AudioCommand::Redo);
+            actions.push(Action::Redo);
         }
         ui.separator();
         show_snap(ui, view, commands);
@@ -67,31 +61,10 @@ pub(crate) fn show(
                 .on_hover_text(name)
                 .clicked()
             {
-                request = Some(Request::Zoom(zoom));
+                actions.push(Action::Zoom(zoom));
             }
         }
-
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let telemetry = &view.telemetry;
-            let text = match &view.device {
-                Some((backend, _)) => format!(
-                    "{}   {} Hz   {:.2} ms",
-                    backend.label(),
-                    telemetry.sample_rate,
-                    telemetry.latency_ms
-                ),
-                None => "No audio device".into(),
-            };
-            if ui
-                .button(text)
-                .on_hover_text("Audio device settings")
-                .clicked()
-            {
-                request = Some(Request::ToggleDeviceWindow);
-            }
-        });
     });
-    request
 }
 
 /// Whether edits snap to the grid, and to which one.
@@ -132,17 +105,17 @@ fn history_button(
     enabled: bool,
 ) -> bool {
     ui.add_enabled_ui(enabled, |ui| {
-        let size = vec2(30.0, ui.spacing().interact_size.y);
+        let size = vec2(28.0, ui.spacing().interact_size.y);
         let (rect, response) = ui.allocate_exact_size(size, Sense::click());
         response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, name));
         let stroke = if response.hovered() || response.has_focus() {
-            Stroke::new(1.0, theme::ACCENT)
+            Stroke::new(1.0, colors().accent)
         } else {
             Stroke::NONE
         };
         let painter = ui.painter();
-        painter.rect(rect, 4.0, theme::BUTTON, stroke, StrokeKind::Inside);
-        icon(painter, rect.center(), 7.0, theme::TEXT);
+        painter.rect(rect, 4.0, colors().button, stroke, StrokeKind::Inside);
+        icon(painter, rect.center(), 7.0, colors().text);
         response.on_hover_text(format!("{name} ({keys})")).clicked()
     })
     .inner

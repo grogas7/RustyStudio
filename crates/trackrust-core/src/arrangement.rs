@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use serde_derive::{Deserialize, Serialize};
 
+use crate::master::Master;
 use crate::plugin::PluginDescriptor;
 
 pub const DEFAULT_BPM: f64 = 120.0;
@@ -220,6 +221,7 @@ pub struct Arrangement {
     pub clips: Vec<Clip>,
     /// What to repeat while looping, or `None` for the whole arrangement.
     pub loop_range: Option<TimeSelection>,
+    pub master: Master,
     pub snap: Snap,
     /// See [`next_clip_id`](Self::next_clip_id).
     pub unused_clip_id: u64,
@@ -233,6 +235,7 @@ impl Default for Arrangement {
             tracks: Vec::new(),
             clips: Vec::new(),
             loop_range: None,
+            master: Master::default(),
             snap: Snap::default(),
             unused_clip_id: 1,
         }

@@ -12,6 +12,7 @@ use trackrust_core::arrangement::{
     Arrangement, Clip, DEFAULT_BPM, TimeSelection, samples_to_beats,
 };
 use trackrust_core::edit::{Clipboard, EditCommand};
+use trackrust_core::master::LIMITER_CEILING;
 use trackrust_core::message::{RtCommand, TelemetryReader, telemetry_channel};
 use trackrust_core::mixer::{ArrangementSnapshot, ClipSamples, Transport};
 use trackrust_core::plugin::test_plugin::{self, GAIN_ID};
@@ -103,6 +104,36 @@ fn rendering_does_not_allocate() {
     });
     assert!((100..=1_777).contains(&position));
     assert!(out.iter().any(|sample| *sample > 1.0));
+}
+
+/// The master gain, changing all the time, and the limiter at work. This includes new snapshots,
+/// which carry on with the state of the previous one.
+#[test]
+fn the_master_chain_does_not_allocate() {
+    let mut input = arrangement();
+    input.0.master.limiter = true;
+    input.0.set_loop_range(Some(TimeSelection {
+        start: 0.0,
+        end: samples_to_beats(1_000, input.0.bpm, RATE),
+    }));
+    let (mut engine, mut callback, mut telemetry) = playing(snapshot(&input));
+    engine.send(RtCommand::SetLoop(true)).unwrap();
+    let mut out = [0.0_f32; FRAMES * 2];
+    for call in 0..CALLS {
+        input.0.master.set_gain(1.0 + (call % 10) as f32 / 10.0);
+        engine.set_snapshot(snapshot(&input));
+        assert_no_alloc(|| {
+            callback(&mut out);
+            callback(&mut out);
+        });
+        assert!(out.iter().all(|sample| sample.abs() <= LIMITER_CEILING));
+        drop(engine.take_retired());
+        // Five tracks of 0.25 are 1.25 on the left. All of them are panned there.
+        let now = *telemetry.read();
+        assert!(now.gain_reduction_db > 2.0, "{}", now.gain_reduction_db);
+        let [left, right] = now.master_levels;
+        assert!((0.3..=LIMITER_CEILING).contains(&left) && right == 0.0);
+    }
 }
 
 /// Covers devices that do not take `f32`, which includes most ASIO drivers.

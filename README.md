@@ -6,7 +6,8 @@ TrackRust is a digital audio workstation (DAW) written from scratch in Rust,
 with a real-time-safe audio engine and an [egui](https://github.com/emilk/egui)
 interface. It is in early development: so far it arranges and edits WAV files on tracks in a
 zoomable timeline, with undo, and plays them with a gain, pan, mute, solo and one CLAP or VST3
-effect plugin per track. Projects cannot be saved yet.
+effect plugin per track, through a master gain and a limiter. Neither projects nor settings can
+be saved yet.
 
 See the [roadmap](docs/ROADMAP.md) for the planned milestones.
 
@@ -20,6 +21,22 @@ cargo run                             # opens the window with four empty tracks
 cargo run -- file.wav                 # puts a WAV file on the first track
 cargo run -- --headless [file.wav]    # measures latency without a window
 ```
+
+### Window
+
+The tab **Edit 1** has the timeline in the middle, a panel with common actions on the left, and
+the browser on the right. Both can be hidden in the View menu. Everything else is in the menus
+and in the other tabs. Entries that are greyed out wait for a later milestone.
+
+- The browser lists plugins, WAV files and tracks. Select a track, then double-click a plugin
+  to load it there, or a file to put it at the playhead. Plugins have to be scanned once per
+  session.
+- **Settings** has three colour schemes and options for clips and tracks. They last until you
+  quit. Playback goes on while another tab is open.
+- The **Master** row above the tracks has the gain, the levels and the limiter of the sum of
+  all tracks. The limiter keeps it from clipping, and is on at first. "GR" shows by how many
+  decibels it turns the sound down. It is a safety net, not a tool for mastering.
+- Drag or click the tempo in the **Tempo** row or in the transport bar to change it.
 
 ### Timeline
 
@@ -36,7 +53,7 @@ cargo run -- --headless [file.wav]    # measures latency without a window
   selected.
 - At the right end of each track are its plugin, pan, gain, level, mute and solo.
   Double-click pan or gain to reset it. Right-click the name of a track to remove it.
-- The button at the top right opens the settings of the audio device.
+- The button at the top right, next to the tabs, opens the settings of the audio device.
 
 | Key | Action |
 |---|---|
@@ -45,16 +62,22 @@ cargo run -- --headless [file.wav]    # measures latency without a window
 | Delete, Backspace | Delete the selected clips |
 | Ctrl+C, Ctrl+X, Ctrl+V | Copy, cut, and paste at the playhead on the selected track |
 | Ctrl+D | Duplicate the selected clips right after themselves |
+| Ctrl+A | Select all clips |
 | Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y | Undo, redo |
 | Escape | Cancel a drag, or select nothing |
+| T | Insert a new track |
+| W, End | Jump to the start or end of the selected clips, or of everything |
+| F5 | Zoom to fit |
+| B | Show or hide the browser |
+| Ctrl+Q | Quit |
 
 The same commands are in the menu of a clip. Right-click an empty lane to paste there. Undo
 covers clips, tracks, tempo, loop range and snapping, but not the settings at the right end of
-a track or plugins.
+a track or of the master, nor plugins.
 
 ### Plugins
 
-Click a track's plugin field and press Scan to list the CLAP and VST3 plugins in the system's plugin folders, and the CLAP
+Click a track's plugin field and press Scan, or scan in the browser, to list the CLAP and VST3 plugins in the system's plugin folders, and the CLAP
 plugins in the folders named by the `CLAP_PATH` environment variable. `cargo run` adds
 `third_party/clap`, which is git-ignored, so plugins for testing can go there. Only
 plugins with one mono or stereo main input and output are supported so far. VST3 plugins

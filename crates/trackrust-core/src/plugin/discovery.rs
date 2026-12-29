@@ -58,13 +58,26 @@ impl ScanReport {
 /// The CLAP and VST3 files in the platform's standard folders. The folders in the
 /// `CLAP_PATH` environment variable come first.
 pub fn find_plugin_files() -> Vec<PathBuf> {
-    let clap_path = std::env::var_os("CLAP_PATH");
-    let clap = PluginFormat::Clap;
-    let vst3 = PluginFormat::Vst3;
-    let clap_folders = search_folders(clap_path.as_deref(), standard_folders(clap));
-    let mut files = find_files(&clap_folders, clap);
-    files.extend(find_files(&standard_folders(vst3), vst3));
-    files
+    [PluginFormat::Clap, PluginFormat::Vst3]
+        .into_iter()
+        .flat_map(|format| find_files(&folders_of(format), format))
+        .collect()
+}
+
+/// The folders that are searched for plugins, whether they exist or not.
+pub fn plugin_folders() -> Vec<PathBuf> {
+    [PluginFormat::Clap, PluginFormat::Vst3]
+        .into_iter()
+        .flat_map(folders_of)
+        .collect()
+}
+
+fn folders_of(format: PluginFormat) -> Vec<PathBuf> {
+    let extra = match format {
+        PluginFormat::Clap => std::env::var_os("CLAP_PATH"),
+        PluginFormat::Vst3 => None,
+    };
+    search_folders(extra.as_deref(), standard_folders(format))
 }
 
 /// Loads a plugin file and looks at every plugin in it. A plugin that crashes takes this
@@ -138,10 +151,10 @@ pub(super) fn descriptors(entry: &PluginEntry, path: &Path) -> Vec<PluginDescrip
         .collect()
 }
 
-/// `CLAP_PATH` first, then the standard folders, without duplicates.
-fn search_folders(clap_path: Option<&OsStr>, standard: Vec<PathBuf>) -> Vec<PathBuf> {
+/// The extra folders first, then the standard ones, without duplicates.
+fn search_folders(extra: Option<&OsStr>, standard: Vec<PathBuf>) -> Vec<PathBuf> {
     let mut folders: Vec<PathBuf> = Vec::new();
-    let extra = clap_path.map(std::env::split_paths).into_iter().flatten();
+    let extra = extra.map(std::env::split_paths).into_iter().flatten();
     for folder in extra.chain(standard) {
         if !folder.as_os_str().is_empty() && !folders.contains(&folder) {
             folders.push(folder);

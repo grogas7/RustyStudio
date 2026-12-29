@@ -1,0 +1,302 @@
+//! The page with the settings. They last for the session, see [`Settings`].
+
+use egui::{
+    Align2, CentralPanel, Color32, ComboBox, FontId, Frame, Id, Margin, Panel, Rect, Role,
+    ScrollArea, Sense, Ui, UiBuilder, WidgetInfo, pos2, vec2,
+};
+use trackrust_core::message::AudioCommand;
+
+use crate::action::SHORTCUTS;
+use crate::app::ViewState;
+use crate::browser::Browser;
+use crate::device_panel;
+use crate::settings::{DISPLAY_SCALES, Settings};
+use crate::theme::{ColorScheme, colors};
+use crate::widgets::{Row, icon};
+
+const NAVIGATION_WIDTH: f32 = 192.0;
+const ROW_HEIGHT: f32 = 31.0;
+/// Where the fields begin.
+const FIELD_LEFT: f32 = 240.0;
+const FIELD_WIDTH: f32 = 176.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Category {
+    #[default]
+    Appearance,
+    AudioDevices,
+    FileLocations,
+    General,
+    KeyboardShortcuts,
+    Plugins,
+}
+
+impl Category {
+    const ALL: [Self; 6] = [
+        Self::Appearance,
+        Self::AudioDevices,
+        Self::FileLocations,
+        Self::General,
+        Self::KeyboardShortcuts,
+        Self::Plugins,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Appearance => "Appearance",
+            Self::AudioDevices => "Audio Devices",
+            Self::FileLocations => "File Locations",
+            Self::General => "General",
+            Self::KeyboardShortcuts => "Keyboard Shortcuts",
+            Self::Plugins => "Plugins",
+        }
+    }
+
+    fn icon(self) -> &'static str {
+        match self {
+            Self::Appearance => icon::LOOK,
+            Self::AudioDevices => icon::SPEAKER,
+            Self::FileLocations => icon::FOLDER,
+            Self::General => icon::SETTINGS,
+            Self::KeyboardShortcuts => icon::KEYS,
+            Self::Plugins => icon::PLUGIN,
+        }
+    }
+
+    fn description(self) -> &'static str {
+        match self {
+            Self::Appearance => {
+                "Set the overall look of TrackRust. Tweak the look of tracks and clips to your \
+                 preferences. These settings last until you quit."
+            }
+            Self::AudioDevices => "Choose how audio is played and how long the delay is.",
+            Self::FileLocations => "Where TrackRust looks for audio files.",
+            Self::General => "",
+            Self::KeyboardShortcuts => "The keys that work in the edit.",
+            Self::Plugins => "Where TrackRust looks for plugins.",
+        }
+    }
+}
+
+/// `category` is the one that is open.
+pub(crate) fn show(
+    ui: &mut Ui,
+    category: &mut Category,
+    view: &mut ViewState,
+    browser: &Browser,
+    commands: &mut Vec<AudioCommand>,
+) {
+    Panel::left("settings navigation")
+        .exact_size(NAVIGATION_WIDTH)
+        .resizable(false)
+        .show_separator_line(false)
+        .frame(Frame::new().fill(colors().shell))
+        .show(ui, |ui| show_navigation(ui, category));
+    let frame = Frame::new().fill(colors().panel).inner_margin(Margin {
+        left: 10,
+        right: 16,
+        top: 6,
+        bottom: 6,
+    });
+    CentralPanel::default().frame(frame).show(ui, |ui| {
+        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            match category {
+                Category::Appearance => show_appearance(ui, &mut view.settings),
+                Category::AudioDevices => {
+                    section(ui, "Audio Devices");
+                    ui.add_space(8.0);
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    device_panel::show(ui, view, commands);
+                }
+                Category::FileLocations => {
+                    section(ui, "File Locations");
+                    let folder = browser.audio_folder();
+                    let folder = folder.map(|folder| folder.display().to_string());
+                    text_row(ui, "WAV files", folder.as_deref().unwrap_or("None yet"));
+                }
+                Category::General => {}
+                Category::KeyboardShortcuts => {
+                    section(ui, "Keyboard Shortcuts");
+                    for (keys, effect) in SHORTCUTS {
+                        text_row(ui, effect, keys);
+                    }
+                }
+                Category::Plugins => {
+                    section(ui, "Plugin Folders");
+                    for folder in &view.plugin_folders {
+                        text_row(ui, &folder.display().to_string(), "");
+                    }
+                }
+            }
+        });
+    });
+}
+
+fn show_navigation(ui: &mut Ui, category: &mut Category) {
+    ui.spacing_mut().item_spacing.y = 0.0;
+    ui.add_space(8.0);
+    for option in Category::ALL {
+        let row = Row::new(option.name())
+            .icon(option.icon())
+            .size(ROW_HEIGHT, 14.0)
+            .active(*category == option);
+        if option == Category::General {
+            row.later("Not available yet").show(ui);
+        } else if row.show(ui).clicked() {
+            *category = option;
+        }
+    }
+    let frame = Frame::new().inner_margin(Margin::same(6));
+    Panel::bottom("settings description")
+        .frame(frame)
+        .show_separator_line(false)
+        .show(ui, |ui| {
+            ui.small(format!("{}:", category.name()));
+            ui.add_space(6.0);
+            ui.small(category.description());
+        });
+}
+
+fn show_appearance(ui: &mut Ui, settings: &mut Settings) {
+    section(ui, "Look and Feel");
+    let scheme = settings.color_scheme;
+    choice(ui, "Colour scheme", scheme.label(), |ui| {
+        for option in ColorScheme::ALL {
+            ui.selectable_value(&mut settings.color_scheme, option, option.label());
+        }
+    });
+    let scale = format!("{}%", settings.display_scale);
+    choice(ui, "Display scale", &scale, |ui| {
+        for option in DISPLAY_SCALES {
+            ui.selectable_value(&mut settings.display_scale, option, format!("{option}%"));
+        }
+    });
+    let font = line(ui);
+    label(ui, font, 6.0, "Font", colors().text);
+    label(ui, font, FIELD_LEFT + 8.0, "Default", colors().weak_text);
+
+    section(ui, "Clips");
+    check(ui, "Show waveforms", &mut settings.show_waveforms);
+    check(ui, "Show clip names", &mut settings.show_clip_names);
+    check_later(ui, "Show extra slip handles on clip headers");
+    let link = &mut settings.link_clip_colors;
+    check(ui, "Link clip colour to track colour", link);
+
+    section(ui, "Tracks");
+    let automatic = &mut settings.auto_track_colors;
+    check(ui, "Automatically assign colours to new tracks", automatic);
+    let lanes = &mut settings.colored_lanes;
+    check(ui, "Show coloured backgrounds on tracks", lanes);
+    check(ui, "Show track outputs", &mut settings.show_track_outputs);
+    let markers = &mut settings.loop_over_tracks;
+    check(ui, "Loop markers extend over tracks", markers);
+}
+
+/// A heading with a line below.
+fn section(ui: &mut Ui, title: &str) {
+    ui.add_space(8.0);
+    let size = vec2(ui.available_width(), 24.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(Role::Heading, true, title));
+    // Letters with some space in between.
+    let mut text = String::new();
+    for letter in title.to_uppercase().chars() {
+        text.push(letter);
+        text.push('\u{200a}');
+    }
+    let color = colors().heading;
+    let position = rect.left_center() + vec2(8.0, -2.0);
+    let font = FontId::proportional(11.5);
+    ui.painter()
+        .text(position, Align2::LEFT_CENTER, text, font, color);
+    ui.painter()
+        .hline(rect.x_range(), rect.bottom() - 1.0, (1.0, color));
+}
+
+/// A line of the page with a thin line below. Returns where it is.
+fn line(ui: &mut Ui) -> Rect {
+    let size = vec2(ui.available_width(), ROW_HEIGHT);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let stroke = (1.0, colors().separator.gamma_multiply(0.45));
+    ui.painter()
+        .hline(rect.x_range(), rect.bottom() - 0.5, stroke);
+    rect
+}
+
+fn label(ui: &Ui, rect: Rect, left: f32, text: &str, color: Color32) {
+    let position = pos2(rect.left() + left, rect.center().y);
+    let font = FontId::proportional(13.0);
+    ui.painter()
+        .text(position, Align2::LEFT_CENTER, text, font, color);
+}
+
+/// Something that can only be read.
+fn text_row(ui: &mut Ui, name: &str, value: &str) {
+    let rect = line(ui);
+    label(ui, rect, 6.0, name, colors().text);
+    let position = pos2(rect.right() - 8.0, rect.center().y);
+    let font = FontId::proportional(13.0);
+    let color = colors().weak_text;
+    ui.painter()
+        .text(position, Align2::RIGHT_CENTER, value, font, color);
+}
+
+fn choice(ui: &mut Ui, name: &str, current: &str, options: impl FnOnce(&mut Ui)) {
+    let rect = line(ui);
+    label(ui, rect, 6.0, name, colors().text);
+    let left = rect.left() + FIELD_LEFT;
+    let field = Rect::from_x_y_ranges(left..=left + FIELD_WIDTH, rect.y_range().shrink(5.0));
+    // Not a part of the layout, which the line takes care of.
+    let mut ui = ui.new_child(UiBuilder::new().max_rect(field));
+    ui.style_mut().visuals.widgets.inactive.weak_bg_fill = colors().display;
+    ComboBox::from_id_salt(name)
+        .selected_text(current)
+        .width(FIELD_WIDTH)
+        .show_ui(&mut ui, options)
+        .response
+        .accessible_name(name);
+}
+
+fn check(ui: &mut Ui, name: &str, on: &mut bool) {
+    let rect = line(ui);
+    let id = Id::unique("setting").with(name);
+    let response = ui.interact(rect, id, Sense::click());
+    response.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, *on, name));
+    if response.clicked() {
+        *on = !*on;
+    }
+    let color = if response.hovered() || response.has_focus() {
+        colors().strong_text
+    } else {
+        colors().text
+    };
+    paint_box(ui, rect, *on, 1.0);
+    label(ui, rect, 28.0, name, color);
+}
+
+fn check_later(ui: &mut Ui, name: &str) {
+    let rect = line(ui);
+    paint_box(ui, rect, false, 0.5);
+    label(ui, rect, 28.0, name, colors().weak_text);
+    ui.interact(rect, Id::unique("setting").with(name), Sense::hover())
+        .on_hover_text("Not available yet");
+}
+
+fn paint_box(ui: &Ui, row: Rect, on: bool, opacity: f32) {
+    let center = pos2(row.left() + 13.0, row.center().y);
+    let rect = Rect::from_center_size(center, vec2(14.0, 14.0));
+    let fill = if on { colors().check } else { colors().display };
+    ui.painter()
+        .rect_filled(rect, 1.0, fill.gamma_multiply(opacity));
+    if on {
+        let font = FontId::proportional(11.0);
+        ui.painter().text(
+            center,
+            Align2::CENTER_CENTER,
+            icon::CHECK,
+            font,
+            Color32::BLACK,
+        );
+    }
+}

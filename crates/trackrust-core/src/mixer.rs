@@ -1,5 +1,5 @@
 //! Renders an arrangement: every track's clips through its plugin, gain and pan, summed to
-//! stereo.
+//! stereo, and the sum through the [master](crate::master).
 //!
 //! # How changes reach the audio thread
 //!
@@ -20,8 +20,8 @@
 //! - Nobody keeps a second reference to a snapshot that has been sent. That is what allows
 //!   the audio thread to write to its buffers: `Arc::get_mut` succeeds without a lock.
 //! - What has to outlive a snapshot moves from the old to the new one when they are swapped,
-//!   see [`ArrangementSnapshot::take_over`]: plugins, which keep their sound, and the current
-//!   gains, which fade to the new ones. A plugin that the new snapshot does not want stays in
+//!   see [`ArrangementSnapshot::take_over`]: plugins, which keep their sound, the current
+//!   gains, which fade to the new ones, and the state of the limiter. A plugin that the new snapshot does not want stays in
 //!   the old one and so finds its way back to the control thread, which closes it.
 //!
 //! The queues are in `trackrust-io`, together with the audio device.
@@ -32,6 +32,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::arrangement::{Arrangement, Clip, DEFAULT_BPM, Track, beats_to_samples};
+use crate::master::{Master, MasterChain};
 use crate::plugin::PluginProcessor;
 
 /// The most frames that can be rendered at once, and the size of all buffers.
@@ -80,6 +81,7 @@ pub fn check_sample_rate(clips: &[Clip], device: u32) -> Result<(), SampleRateMi
 /// it gets there.
 pub struct ArrangementSnapshot {
     tracks: Vec<TrackState>,
+    master: MasterChain,
     /// The first sample to repeat, and the one after the last.
     loop_range: Option<(usize, usize)>,
     bpm: f64,
@@ -134,6 +136,7 @@ impl ArrangementSnapshot {
             .collect();
         Ok(Self {
             tracks,
+            master: MasterChain::new(arrangement.master, sample_rate),
             loop_range: arrangement
                 .effective_loop()
                 .map(|range| (to_samples(range.start), to_samples(range.end)))
@@ -148,6 +151,7 @@ impl ArrangementSnapshot {
     pub fn empty() -> Self {
         Self {
             tracks: Vec::new(),
+            master: MasterChain::new(Master::default(), 0),
             loop_range: None,
             bpm: DEFAULT_BPM,
             selected: None,
@@ -204,6 +208,7 @@ impl ArrangementSnapshot {
                 std::mem::swap(plugin.processor.get_mut(), old.processor.get_mut());
             }
         }
+        self.master.take_over(&previous.master);
         previous.stop_plugins();
     }
 
@@ -237,6 +242,7 @@ impl ArrangementSnapshot {
         for track in &mut self.tracks {
             track.render(segments, fall, master);
         }
+        self.master.process(master, fall);
         // Goes through the segments once more to see where they end.
         while segments.next().is_some() {}
         segments.position
@@ -253,6 +259,11 @@ impl ArrangementSnapshot {
     /// The current level of each track, after its gain and pan.
     pub fn levels(&self) -> impl Iterator<Item = f32> {
         self.tracks.iter().map(|track| track.level)
+    }
+
+    /// The master with its levels and what its limiter does.
+    pub fn master(&self) -> &MasterChain {
+        &self.master
     }
 
     /// The selected track and its plugin, if it has one.
@@ -475,6 +486,7 @@ mod tests {
     use super::*;
     use crate::arrangement::{TimeSelection, samples_to_beats};
     use crate::edit::EditCommand;
+    use crate::master::LIMITER_CEILING;
     use crate::undo::UndoStack;
 
     /// At this rate and 120 bpm, a beat is 4 samples.
@@ -741,6 +753,40 @@ mod tests {
         assert_eq!(mix(&input), 0.4);
         input.0.tracks[2].mute = true;
         assert_eq!(mix(&input), 0.0);
+    }
+
+    #[test]
+    fn the_master_comes_after_all_tracks() {
+        let mut input = arrangement(&[&[(0.0, &[0.8; 8])], &[(0.0, &[0.8; 8])]]);
+        input.0.master.gain = 0.5;
+        let mut quiet = snapshot(&input);
+        assert_eq!(left(&mut quiet, 0, false).0, [0.8; 4]);
+        let level = 0.8 * CENTRE;
+        assert!(
+            quiet
+                .master()
+                .levels()
+                .iter()
+                .all(|l| (l - level).abs() < 1e-6)
+        );
+
+        // Too loud in total, though no single track is.
+        input.0.master.gain = 1.0;
+        input.0.master.limiter = true;
+        let mut limited = snapshot(&input);
+        limited.take_over(&mut quiet);
+        let transport = Transport {
+            position: 0,
+            playing: true,
+            looping: false,
+        };
+        let mut out = [0.0; 16];
+        limited.render(transport, &mut out);
+        // The gain rises from that of the previous snapshot.
+        assert!(out[0] < 0.65 && out[14] == LIMITER_CEILING);
+        assert!(limited.master().gain_reduction_db() > 1.0);
+        // The level of the tracks is measured before.
+        assert!(limited.levels().all(|l| (l - level).abs() < 1e-6));
     }
 
     #[test]

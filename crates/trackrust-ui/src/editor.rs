@@ -80,6 +80,29 @@ impl Editor {
         clips.filter(|id| self.is_selected(*id)).collect()
     }
 
+    pub fn has_selection(&self, arrangement: &Arrangement) -> bool {
+        !self.selection(arrangement).is_empty()
+    }
+
+    pub fn select_all(&mut self, arrangement: &Arrangement) {
+        self.selected = arrangement.clips.iter().map(|clip| clip.id).collect();
+    }
+
+    pub fn clear_selection(&mut self) {
+        self.selected.clear();
+        self.time_selection = None;
+    }
+
+    /// From the start of the first to the end of the last selected clip.
+    pub fn selected_time(&self, arrangement: &Arrangement) -> Option<TimeSelection> {
+        let clips = arrangement.clips.iter();
+        clips
+            .filter(|clip| self.is_selected(clip.id))
+            .map(|clip| (clip.start_beat, clip.end_beat()))
+            .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
+            .map(|(start, end)| TimeSelection { start, end })
+    }
+
     /// Selects clips that are new, such as imported, pasted and duplicated ones and the
     /// second half of a split one, so that they can be edited right away.
     pub fn arrangement_changed(&mut self, old: &Arrangement, new: &Arrangement) {
@@ -350,10 +373,7 @@ impl Editor {
                     let paste = |track| self.paste(arrangement, track, playhead);
                     commands.extend(selected_track.and_then(paste));
                 }
-                (Key::Escape, ..) => {
-                    self.selected.clear();
-                    self.time_selection = None;
-                }
+                (Key::Escape, ..) => self.clear_selection(),
                 _ => {}
             }
         }

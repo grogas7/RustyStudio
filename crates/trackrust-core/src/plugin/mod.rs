@@ -23,7 +23,7 @@ use std::path::PathBuf;
 
 use serde_derive::{Deserialize, Serialize};
 
-pub use discovery::{ScanReport, find_plugin_files, scan_file};
+pub use discovery::{ScanReport, find_plugin_files, plugin_folders, scan_file};
 pub use scanner::{PluginScan, SCAN_ARGUMENT, run_scanner};
 pub use slot::{PluginProcessor, PluginSlot, shut_down};
 #[cfg(feature = "test-plugin")]

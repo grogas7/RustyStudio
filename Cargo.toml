@@ -34,8 +34,8 @@ wmidi = "=4.0.11"
 windows-sys = "=0.61.2"
 hound = "3.5"
 
-# UI
-egui = "=0.38.1"
+# UI. The fonts contain the icons of the panels.
+egui = { version = "=0.38.1", features = ["monochrome_emoji_fonts"] }
 eframe = "=0.38.1"
 rfd = "=0.18.0"
 

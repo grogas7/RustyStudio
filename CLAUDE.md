@@ -41,7 +41,17 @@ snapshot as after any other change. The audio thread knows nothing of edits or u
   audio stays as long as any clip refers to it, including those in the history and the clipboard.
 
 In the UI, `timeline.rs` finds out what the pointer is on, and `editor.rs` turns that into
-commands. One gesture is one command, so that it is one step to undo.
+commands. One gesture is one command, so that it is one step to undo. Everything else that the
+user can ask for, by menu, panel or key, is an `Action` (`action.rs`), which `app.rs` carries
+out. `app/window_tests.rs` tests the whole window without opening one.
+
+- **Settings** (`settings.rs`) only affect the UI and are not saved before M6.
+- **Colours** come from `theme::colors()`, never from constants, so that every colour scheme
+  works.
+
+The sum of all tracks goes through the `MasterChain` (`trackrust-core/src/master.rs`): gain,
+safety limiter and levels. It is a plain value inside the snapshot, whose state is carried over
+like the gains of tracks.
 
 A plugin (`trackrust-core/src/plugin`) is split between threads as well, and every track can
 have one. `PluginSlot` stays on the control thread, which is CLAP's "main thread" and VST3's
@@ -49,8 +59,8 @@ have one. `PluginSlot` stays on the control thread, which is CLAP's "main thread
 `PluginProcessor` is lent to the audio callback as part of a snapshot and always comes back
 to be shut down. Parameter changes go through a queue of their own. Both are enums over the
 two backends: `clap.rs` (clack-host) and `vst3/` (our own host on the bindings of the `vst3`
-crate). The UI may use only `PluginDescriptor`, `ParamInfo`, `EditorState` and
-`SkippedPlugin`.
+crate). The UI may use only `PluginDescriptor`, `ParamInfo`, `EditorState`, `SkippedPlugin`
+and `plugin_folders`.
 
 - **VST3 parameters** have to reach both halves of a plugin: the controller, and the audio
   processor through the queue. That includes edits made in the plugin's own editor.

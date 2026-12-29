@@ -59,6 +59,10 @@ pub enum AudioCommand {
         track_id: u64,
         solo: bool,
     },
+    /// How loud the sum of all tracks is. Not an edit, like the settings of a track.
+    SetMasterGain(f32),
+    /// Turns the limiter of the master on or off.
+    SetLimiter(bool),
     /// The track whose plugin parameters are part of the [`Telemetry`].
     SelectTrack {
         track_id: u64,
@@ -111,6 +115,8 @@ impl AudioCommand {
             | Self::SetTrackPan { .. }
             | Self::SetTrackMute { .. }
             | Self::SetTrackSolo { .. }
+            | Self::SetMasterGain(_)
+            | Self::SetLimiter(_)
             | Self::SelectTrack { .. }
             | Self::SetTrackPlugin { .. }
             | Self::ClearTrackPlugin { .. } => None,
@@ -174,6 +180,11 @@ pub struct Telemetry {
     pub bpm: f64,
     pub track_count: usize,
     pub levels: TrackLevels,
+    /// The levels of the left and right side of the master, after its limiter.
+    pub master_levels: [f32; 2],
+    /// By how much the limiter turns down the master at the moment. Zero if it has nothing to
+    /// do.
+    pub gain_reduction_db: f32,
     /// The track that `loaded_plugin` and `params` are about. `None` if the selected track
     /// has no plugin.
     pub plugin_track: Option<u64>,
@@ -390,6 +401,8 @@ mod tests {
                 track_id: 1,
                 gain: 0.5,
             },
+            AudioCommand::SetMasterGain(0.5),
+            AudioCommand::SetLimiter(true),
             AudioCommand::ScanPlugins,
             AudioCommand::ClearTrackPlugin { track_id: 1 },
             AudioCommand::SetPluginParam {

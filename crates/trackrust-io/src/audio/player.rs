@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use trackrust_core::arrangement::{Arrangement, Clip, Track, peaks, samples_to_beats};
 use trackrust_core::edit::EditCommand;
+use trackrust_core::master::Master;
 use trackrust_core::message::{BackendKind, DeviceInfo, RtCommand, TelemetryWriter};
 use trackrust_core::mixer::{
     ArrangementSnapshot, ClipSamples, MAX_BLOCK_FRAMES, SampleRateMismatch, check_sample_rate,
@@ -97,6 +98,8 @@ impl Player {
         for track_id in 1..=INITIAL_TRACKS {
             arrangement.add_track(track_id);
         }
+        // Several loud tracks should not clip unless the user wants them to.
+        arrangement.master.limiter = true;
         Self {
             engine: PlaybackEngine::new(Box::new(NoDevice), nothing, telemetry),
             backend: None,
@@ -253,6 +256,12 @@ impl Player {
             edit(track);
             self.changed();
         }
+    }
+
+    /// Changes the master. As with tracks, this cannot be undone.
+    pub fn edit_master(&mut self, edit: impl FnOnce(&mut Master)) {
+        edit(&mut self.arrangement.master);
+        self.changed();
     }
 
     /// Chooses the track whose plugin is part of the telemetry.
@@ -683,6 +692,7 @@ mod tests {
     use std::collections::BTreeSet;
     use std::sync::Mutex;
     use trackrust_core::edit::{Clipboard, EditError};
+    use trackrust_core::master::LIMITER_CEILING;
     use trackrust_core::message::{Telemetry, TelemetryReader, telemetry_channel};
     use trackrust_core::plugin::test_plugin::{self, GAIN_ID};
     #[cfg(windows)]
@@ -847,6 +857,38 @@ mod tests {
         fixture.edit(EditCommand::RemoveTrack { track_id: 2 });
         fixture.run();
         assert_eq!(fixture.run().peak, 0.0);
+    }
+
+    #[test]
+    fn loud_tracks_do_not_clip_unless_the_limiter_is_off() {
+        let mut fixture = player(&[8_000]);
+        for track_id in 1..=3 {
+            fixture.add_clip(track_id, 0.9, 8_000);
+        }
+        fixture.player.clear_history();
+        fixture.play();
+        fixture.settle();
+        let now = fixture.run();
+        let loud = 3.0 * centred(0.9);
+        assert_eq!(now.peak, LIMITER_CEILING);
+        assert_eq!(now.master_levels, [LIMITER_CEILING; 2]);
+        let expected = 20.0 * (loud / LIMITER_CEILING).log10();
+        assert!((now.gain_reduction_db - expected).abs() < 1e-3);
+
+        fixture.player.edit_master(|master| master.limiter = false);
+        fixture.settle();
+        // The limiter returns to normal within a few of its time constants.
+        for _ in 0..40 {
+            fixture.run();
+        }
+        let now = fixture.run();
+        assert!((now.peak - loud).abs() < 1e-3);
+        assert!(now.gain_reduction_db < 0.01);
+        fixture.player.edit_master(|master| master.set_gain(0.1));
+        fixture.settle();
+        assert!((fixture.run().peak - loud * 0.1).abs() < 1e-3);
+        // None of that can be undone.
+        assert_eq!(fixture.player.history(), (false, false));
     }
 
     /// Every edit, and undoing and redoing it, gives the audio thread a new snapshot.

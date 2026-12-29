@@ -6,6 +6,8 @@
 //! This is where the pointer meets the clips. What it does to them is up to the
 //! [editor](crate::editor).
 
+mod global_rows;
+
 use std::ops::Range;
 
 use egui::style::ScrollAnimation;
@@ -22,7 +24,8 @@ use trackrust_core::message::AudioCommand;
 
 use crate::app::ViewState;
 use crate::editor::{Editor, Place, split_at};
-use crate::{clip, theme, track_controls};
+use crate::theme::colors;
+use crate::{clip, track_controls};
 
 const RULER_HEIGHT: f32 = 26.0;
 const ROW_HEIGHT: f32 = 52.0;
@@ -118,6 +121,8 @@ impl Scale {
 /// The areas of the timeline on the screen.
 struct Areas {
     ruler: Rect,
+    /// The rows that are not tracks, see [`global_rows`].
+    globals: Rect,
     /// All rows, from the track names to the controls.
     rows: Rect,
     /// The part of the rows that shows clips.
@@ -132,9 +137,11 @@ impl Areas {
             (rect.right() - RIGHT_MARGIN - track_controls::WIDTH).max(rect.left() + HEADER_WIDTH),
         );
         let (ruler, rest) = rect.split_top_bottom_at_y(rect.top() + RULER_HEIGHT);
+        let (globals, rest) = rest.split_top_bottom_at_y(rest.top() + global_rows::HEIGHT);
         let (rows, scroll_bar) = rest.split_top_bottom_at_y(rest.bottom() - SCROLL_BAR_HEIGHT);
         Self {
             ruler: Rect::from_x_y_ranges(lanes, ruler.y_range()),
+            globals: globals.with_max_x(globals.right() - RIGHT_MARGIN),
             rows,
             lanes,
             scroll_bar: Rect::from_x_y_ranges(lanes, scroll_bar.y_range()).shrink2(vec2(0.0, 3.0)),
@@ -157,7 +164,7 @@ impl Timeline {
 
         let rect = ui.available_rect_before_wrap();
         let areas = Areas::new(rect);
-        ui.painter().rect_filled(rect, 0.0, theme::TIMELINE);
+        ui.painter().rect_filled(rect, 0.0, colors().timeline);
         self.width = areas.lanes.span();
         take_keyboard(ui, rect);
         self.handle_input(ui, &areas, playhead);
@@ -173,6 +180,10 @@ impl Timeline {
         paint_grid(&ui.painter_at(lanes), lanes, &scale, arrangement);
         let editor = &mut self.editor;
         let request = show_rows(ui, &areas, &scale, view, selected, editor, commands);
+        global_rows::show(ui, areas.globals, areas.lanes, &scale, view, commands);
+        if view.settings.loop_over_tracks {
+            paint_loop_over_tracks(ui, &areas, &scale, view);
+        }
         if let Some(beat) = show_ruler(ui, areas.ruler, &scale, view, editor) {
             let sample = beats_to_samples(beat, arrangement.bpm, telemetry.sample_rate);
             commands.push(AudioCommand::Seek(sample as u64));
@@ -198,6 +209,29 @@ impl Timeline {
                     (width / beats).clamp(MIN_PIXELS_PER_BEAT, MAX_PIXELS_PER_BEAT);
                 self.scroll = 0.0;
             }
+        }
+    }
+
+    /// Moves the playhead to the start of the selected clips, or to their end. Without any
+    /// selected, to that of the arrangement. Returns the command for it.
+    pub fn jump(&mut self, view: &ViewState, to_end: bool) -> AudioCommand {
+        let arrangement = &view.arrangement;
+        let beat = match (self.editor.selected_time(arrangement), to_end) {
+            (Some(selected), false) => selected.start,
+            (Some(selected), true) => selected.end,
+            (None, false) => 0.0,
+            (None, true) => arrangement.end_beat(),
+        };
+        self.reveal(beat);
+        let sample = beats_to_samples(beat, arrangement.bpm, view.telemetry.sample_rate);
+        AudioCommand::Seek(sample as u64)
+    }
+
+    /// Scrolls so that a beat is in view, if it is not.
+    fn reveal(&mut self, beat: f64) {
+        let visible = self.visible_beats();
+        if !(self.scroll..self.scroll + visible * 0.95).contains(&beat) {
+            self.scroll = (beat - visible / 2.0).max(0.0);
         }
     }
 
@@ -310,11 +344,11 @@ impl Timeline {
             vec2(width, rect.height()),
         );
         let color = if response.hovered() || response.dragged() {
-            theme::WEAK_TEXT
+            colors().weak_text
         } else {
-            theme::RAISED
+            colors().raised
         };
-        ui.painter().rect_filled(rect, 3.0, theme::BACKGROUND);
+        ui.painter().rect_filled(rect, 3.0, colors().background);
         ui.painter().rect_filled(thumb, 3.0, color);
     }
 }
@@ -370,9 +404,9 @@ fn paint_grid(painter: &Painter, rect: Rect, scale: &Scale, arrangement: &Arrang
     let step = grid_step(scale.pixels_per_beat, bar, 24.0);
     for beat in multiples(scale.beats(rect.x_range()), step) {
         let color = if is_multiple(beat, bar) {
-            theme::GRID_BAR
+            colors().grid_bar
         } else {
-            theme::GRID_BEAT
+            colors().grid_beat
         };
         painter.vline(scale.x(beat), rect.y_range(), Stroke::new(1.0, color));
     }
@@ -392,23 +426,18 @@ fn show_ruler(
     response.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
 
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 0.0, theme::BACKGROUND);
+    painter.rect_filled(rect, 0.0, colors().background);
     let range = scale.beats(rect.x_range());
 
     // While looping, this is what is repeated. If the loop is off, it shows the range faintly.
     let looping = view.telemetry.looping;
-    let loop_range = if looping {
-        arrangement.effective_loop()
-    } else {
-        arrangement.loop_range
-    };
-    if let Some(range) = loop_range {
+    if let Some(range) = visible_loop(view) {
         let x = scale.x(range.start)..=scale.x(range.end);
         let band = Rect::from_x_y_ranges(x, rect.y_range());
         let (tint, line) = if looping {
-            (theme::ACCENT_TINT, theme::ACCENT)
+            (colors().accent_tint, colors().accent)
         } else {
-            (theme::ACCENT_TINT.gamma_multiply(0.4), theme::RAISED)
+            (colors().accent_tint.gamma_multiply(0.4), colors().raised)
         };
         painter.rect_filled(band, 0.0, tint);
         painter.rect_filled(band.with_max_y(rect.top() + 4.0), 2.0, line);
@@ -424,7 +453,7 @@ fn show_ruler(
             4.0
         };
         let y = rect.bottom() - height..=rect.bottom();
-        painter.vline(scale.x(beat), y, Stroke::new(1.0, theme::WEAK_TEXT));
+        painter.vline(scale.x(beat), y, Stroke::new(1.0, colors().weak_text));
     }
     let label_step = grid_step(scale.pixels_per_beat, bar, 64.0).max(bar);
     // Starts one step earlier, in case a label reaches into view from the left.
@@ -435,7 +464,7 @@ fn show_ruler(
             Align2::LEFT_TOP,
             format!("Bar {}", (beat / bar).round() as u64 + 1),
             FontId::proportional(11.0),
-            theme::TEXT,
+            colors().text,
         );
     }
 
@@ -450,6 +479,31 @@ fn show_ruler(
     }
     response.on_hover_cursor(CursorIcon::PointingHand);
     None
+}
+
+/// The range of the loop, if there is anything to show.
+fn visible_loop(view: &ViewState) -> Option<TimeSelection> {
+    if view.telemetry.looping {
+        view.arrangement.effective_loop()
+    } else {
+        view.arrangement.loop_range
+    }
+}
+
+fn paint_loop_over_tracks(ui: &Ui, areas: &Areas, scale: &Scale, view: &ViewState) {
+    let Some(range) = visible_loop(view) else {
+        return;
+    };
+    let faint = if view.telemetry.looping { 0.35 } else { 0.15 };
+    let x = Rangef::new(scale.x(range.start), scale.x(range.end));
+    let area = Rect::from_x_y_ranges(areas.lanes, areas.globals.top()..=areas.rows.bottom());
+    let painter = ui.painter_at(area);
+    let band = Rect::from_x_y_ranges(x, area.y_range());
+    painter.rect_filled(band, 0.0, colors().accent_tint.gamma_multiply(faint));
+    for x in [x.min, x.max] {
+        let color = colors().accent.gamma_multiply(2.0 * faint);
+        painter.vline(x, area.y_range(), Stroke::new(1.0, color));
+    }
 }
 
 /// The modifier keys at the time of the last click. They may have been released again since
@@ -480,9 +534,9 @@ fn paint_time_selection(ui: &Ui, areas: &Areas, scale: &Scale, editor: &Editor) 
     let area = Rect::from_x_y_ranges(areas.lanes, areas.ruler.top()..=areas.rows.bottom());
     let painter = ui.painter_at(area);
     let selection = Rect::from_x_y_ranges(x, area.y_range());
-    painter.rect_filled(selection, 0.0, theme::SELECTION_TINT);
+    painter.rect_filled(selection, 0.0, colors().selection_tint);
     for x in [x.min, x.max] {
-        painter.vline(x, area.y_range(), Stroke::new(1.0, theme::WEAK_TEXT));
+        painter.vline(x, area.y_range(), Stroke::new(1.0, colors().weak_text));
     }
 }
 
@@ -492,7 +546,7 @@ fn paint_playhead(ui: &Ui, areas: &Areas, x: f32) {
     }
     let bottom = areas.rows.bottom();
     let painter = ui.painter();
-    let line = Stroke::new(1.5, theme::PLAYHEAD);
+    let line = Stroke::new(1.5, colors().playhead);
     painter.vline(x, areas.ruler.bottom() - 9.0..=bottom, line);
     let tip = pos2(x, areas.ruler.bottom() - 1.0);
     let marker = vec![
@@ -502,7 +556,7 @@ fn paint_playhead(ui: &Ui, areas: &Areas, x: f32) {
         tip,
         tip + vec2(-5.0, -4.0),
     ];
-    painter.add(Shape::convex_polygon(marker, theme::GREEN, Stroke::NONE));
+    painter.add(Shape::convex_polygon(marker, colors().green, Stroke::NONE));
 }
 
 fn show_rows(
@@ -600,8 +654,14 @@ fn show_drag(
     let painter = ui.painter_at(Rect::from_x_y_ranges(rows.lanes, visible.y_range()));
     if let Some(from) = editor.marquee() {
         let area = Rect::from_two_pos(rows.pos(from), pointer);
-        let stroke = Stroke::new(1.0, theme::ACCENT);
-        painter.rect(area, 0.0, theme::SELECTION_TINT, stroke, StrokeKind::Inside);
+        let stroke = Stroke::new(1.0, colors().accent);
+        painter.rect(
+            area,
+            0.0,
+            colors().selection_tint,
+            stroke,
+            StrokeKind::Inside,
+        );
     }
 
     let arrangement = &view.arrangement;
@@ -614,8 +674,9 @@ fn show_drag(
             hovered: true,
             edge: edge.map(|(_, edge)| edge),
             opacity: PREVIEW_OPACITY,
+            ..clip::Look::new(&view.settings)
         };
-        let color = theme::track_color(clip.track_id);
+        let color = view.clip_color(clip.track_id);
         let bpm = arrangement.bpm;
         clip::paint(
             &painter,
@@ -653,7 +714,7 @@ fn show_row(
 ) -> Option<Request> {
     let arrangement = &view.arrangement;
     let lanes = rows.lanes;
-    let color = theme::track_color(track.id);
+    let color = view.track_colors.get(track.id);
     let header = row.with_max_x(lanes.min);
     let lane = Rect::from_x_y_ranges(lanes, row.y_range());
     let controls = row.with_min_x(lanes.max);
@@ -671,12 +732,12 @@ fn show_row(
 
     let painter = ui.painter_at(row);
     let header_color = if selected {
-        theme::RAISED
+        colors().raised
     } else {
-        theme::PANEL
+        colors().header
     };
     painter.rect_filled(header, 0.0, header_color);
-    painter.rect_filled(lane, 0.0, theme::LANE);
+    painter.rect_filled(lane, 0.0, view.lane_color(track.id));
     paint_grid(
         &painter.with_clip_rect(lane),
         lane,
@@ -686,7 +747,7 @@ fn show_row(
     let mut touched = show_lane(ui, lane, rows, arrangement, track, editor, commands);
     for clip in &arrangement.clips {
         if clip.track_id == track.id {
-            touched |= show_clip(ui, lane, rows, arrangement, clip, editor, commands);
+            touched |= show_clip(ui, lane, rows, view, clip, editor, commands);
         }
     }
     painter.with_clip_rect(header.shrink2(vec2(2.0, 0.0))).text(
@@ -694,18 +755,19 @@ fn show_row(
         Align2::LEFT_TOP,
         &track.name,
         FontId::proportional(13.0),
-        theme::TEXT,
+        colors().text,
     );
     if selected {
         let outline = row.with_max_x(lanes.max);
-        let stroke = Stroke::new(1.0, theme::ACCENT);
+        let stroke = Stroke::new(1.0, colors().accent);
         painter.rect_stroke(outline, 0.0, stroke, StrokeKind::Inside);
     }
 
     let (controls, right_strip) = controls.split_left_right_at_x(controls.right() - COLOR_STRIP);
     let level = view.telemetry.levels.get(index);
     let audible = arrangement.is_audible(track);
-    let request = track_controls::show(ui, controls, track, audible, level, commands);
+    let output = view.settings.show_track_outputs;
+    let request = track_controls::show(ui, controls, track, audible, level, output, commands);
     let (left_strip, _) = header.split_left_right_at_x(header.left() + COLOR_STRIP);
     for strip in [left_strip, right_strip] {
         painter.rect_filled(strip, 1.0, color);
@@ -759,11 +821,12 @@ fn show_clip(
     ui: &Ui,
     lane: Rect,
     rows: &Rows,
-    arrangement: &Arrangement,
+    view: &ViewState,
     clip: &Clip,
     editor: &mut Editor,
     commands: &mut Vec<AudioCommand>,
 ) -> bool {
+    let arrangement = &view.arrangement;
     let rect = clip::rect(lane, &rows.scale, clip);
     let visible = rect.intersect(lane);
     if !visible.is_positive() {
@@ -808,9 +871,10 @@ fn show_clip(
         } else {
             1.0
         },
+        ..clip::Look::new(&view.settings)
     };
     let (scale, bpm) = (&rows.scale, arrangement.bpm);
-    let color = theme::track_color(clip.track_id);
+    let color = view.clip_color(clip.track_id);
     clip::paint(ui.painter(), lane, scale, bpm, clip, color, look);
 
     response.context_menu(|ui| clip_menu(ui, arrangement, clip, editor, commands));

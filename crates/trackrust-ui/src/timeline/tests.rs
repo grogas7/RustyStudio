@@ -93,6 +93,8 @@ const SCREEN: Rect = Rect {
     min: pos2(0.0, 0.0),
     max: pos2(1_200.0, 400.0),
 };
+/// Where the first track is.
+const TRACKS_TOP: f32 = RULER_HEIGHT + global_rows::HEIGHT;
 /// Where beat 0 is at first.
 const START: f32 = HEADER_WIDTH + START_MARGIN;
 /// The width of a beat at first.
@@ -105,7 +107,7 @@ const CTRL: Modifiers = Modifiers {
 
 /// The position of a beat, and the middle of a track's row. Both at the initial scroll.
 fn at(beat: f32, track: usize) -> (f32, f32) {
-    let row = RULER_HEIGHT + track as f32 * (ROW_HEIGHT + ROW_SPACING);
+    let row = TRACKS_TOP + track as f32 * (ROW_HEIGHT + ROW_SPACING);
     (START + beat * BEAT, row + ROW_HEIGHT / 2.0)
 }
 
@@ -373,10 +375,10 @@ fn the_wheel_scrolls_through_time_and_tracks() {
     screen.wheel(500.0, 100.0, 9.0, Modifiers::SHIFT);
     assert_eq!(screen.timeline.scroll, 0.0);
 
-    let first_row = RULER_HEIGHT + ROW_HEIGHT / 2.0;
+    let first_row = TRACKS_TOP + ROW_HEIGHT / 2.0;
     screen.click(500.0, first_row);
     assert!(matches!(screen.request, Some(Request::SelectTrack(1))));
-    screen.wheel(500.0, 100.0, -6.0, Modifiers::NONE);
+    screen.wheel(500.0, 200.0, -6.0, Modifiers::NONE);
     screen.click(500.0, first_row);
     assert!(matches!(screen.request, Some(Request::SelectTrack(2..))));
     assert_eq!(screen.timeline.scroll, 0.0);
@@ -385,7 +387,7 @@ fn the_wheel_scrolls_through_time_and_tracks() {
 #[test]
 fn track_controls_send_commands_for_their_track() {
     let mut screen = Screen::new(4);
-    let second_row = RULER_HEIGHT + ROW_HEIGHT + ROW_SPACING;
+    let second_row = TRACKS_TOP + ROW_HEIGHT + ROW_SPACING;
     let mute = second_row + ROW_HEIGHT * 0.25;
     let solo = second_row + ROW_HEIGHT * 0.75;
     screen.click(1_137.0, mute);
@@ -418,7 +420,7 @@ fn track_controls_send_commands_for_their_track() {
 #[test]
 fn a_right_click_offers_to_remove_the_track() {
     let mut screen = Screen::new(4);
-    let third_row = RULER_HEIGHT + 2.5 * (ROW_HEIGHT + ROW_SPACING);
+    let third_row = TRACKS_TOP + 2.5 * (ROW_HEIGHT + ROW_SPACING);
     screen.click_with(PointerButton::Secondary, 40.0, third_row);
     assert!(matches!(screen.request, Some(Request::SelectTrack(3))));
     screen.choose("Remove Track");

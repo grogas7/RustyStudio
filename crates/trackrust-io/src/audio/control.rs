@@ -204,6 +204,14 @@ impl Control {
                 self.player.edit_track(track_id, |track| track.solo = solo);
                 Ok(())
             }
+            AudioCommand::SetMasterGain(gain) => {
+                self.player.edit_master(|master| master.set_gain(gain));
+                Ok(())
+            }
+            AudioCommand::SetLimiter(on) => {
+                self.player.edit_master(|master| master.limiter = on);
+                Ok(())
+            }
             AudioCommand::SelectTrack { track_id } => {
                 self.player.select_track(track_id);
                 Ok(())

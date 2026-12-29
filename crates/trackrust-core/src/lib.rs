@@ -6,6 +6,7 @@
 
 pub mod arrangement;
 pub mod edit;
+pub mod master;
 pub mod message;
 pub mod mixer;
 pub mod plugin;

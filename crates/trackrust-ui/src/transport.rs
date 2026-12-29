@@ -10,7 +10,8 @@ use trackrust_core::message::AudioCommand;
 
 use crate::app::ViewState;
 use crate::editor::set_loop_range;
-use crate::{icons, theme};
+use crate::icons;
+use crate::theme::colors;
 
 pub(crate) const HEIGHT: f32 = 44.0;
 
@@ -32,18 +33,18 @@ pub(crate) fn show(
     let width = 4.0 * (BUTTON_WIDTH + spacing) + 12.0 + DISPLAY_WIDTH;
     ui.horizontal_centered(|ui| {
         ui.add_space(((ui.available_width() - width) / 2.0).max(0.0));
-        let playing = Some((telemetry.playing, theme::GREEN));
-        if button(ui, "Play", icons::play, theme::GREEN, playing) {
+        let playing = Some((telemetry.playing, colors().green));
+        if button(ui, "Play", icons::play, colors().green, playing) {
             commands.push(AudioCommand::Play);
         }
-        if button(ui, "Pause", icons::pause, theme::TEXT, None) {
+        if button(ui, "Pause", icons::pause, colors().text, None) {
             commands.push(AudioCommand::Pause);
         }
-        if button(ui, "Stop", icons::stop, theme::TEXT, None) {
+        if button(ui, "Stop", icons::stop, colors().text, None) {
             commands.push(AudioCommand::Stop);
         }
-        let looping = Some((telemetry.looping, theme::ACCENT));
-        if button(ui, "Loop", icons::repeat, theme::TEXT, looping) {
+        let looping = Some((telemetry.looping, colors().accent));
+        if button(ui, "Loop", icons::repeat, colors().text, looping) {
             let range = view.arrangement.loop_range;
             commands.extend(toggle_loop(telemetry.looping, range, selection));
         }
@@ -83,13 +84,13 @@ fn button(
         None => WidgetInfo::labeled(Role::Button, true, name),
     });
     let stroke = if response.hovered() || response.has_focus() {
-        Stroke::new(1.0, theme::ACCENT)
+        Stroke::new(1.0, colors().accent)
     } else {
         Stroke::NONE
     };
     let (fill, color) = match state {
         Some((true, fill)) => (fill, Color32::WHITE),
-        _ => (theme::BUTTON, color),
+        _ => (colors().button, color),
     };
     ui.painter()
         .rect(rect, 3.0, fill, stroke, StrokeKind::Inside);
@@ -103,7 +104,7 @@ fn display(ui: &mut Ui, view: &ViewState, commands: &mut Vec<AudioCommand>) {
     let telemetry = &view.telemetry;
     let size = vec2(DISPLAY_WIDTH, HEIGHT - 6.0);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    ui.painter().rect_filled(rect, 3.0, theme::DISPLAY);
+    ui.painter().rect_filled(rect, 3.0, colors().display);
     let (upper, lower) = rect
         .shrink2(vec2(10.0, 3.0))
         .split_top_bottom_at_fraction(0.5);
@@ -114,7 +115,7 @@ fn display(ui: &mut Ui, view: &ViewState, commands: &mut Vec<AudioCommand>) {
         Align2::LEFT_CENTER,
         "BPM",
         small.clone(),
-        theme::WEAK_TEXT,
+        colors().weak_text,
     );
     let mut bpm = arrangement.bpm;
     let field = Rect::from_min_size(upper.min + vec2(28.0, 0.0), vec2(58.0, upper.height()));
@@ -137,7 +138,7 @@ fn display(ui: &mut Ui, view: &ViewState, commands: &mut Vec<AudioCommand>) {
         Align2::LEFT_CENTER,
         format!("{count}/{note_value}"),
         small,
-        theme::TEXT,
+        colors().text,
     );
 
     let bars = format_bars(telemetry.position, telemetry.sample_rate, arrangement);
@@ -145,7 +146,7 @@ fn display(ui: &mut Ui, view: &ViewState, commands: &mut Vec<AudioCommand>) {
     let large = FontId::monospace(15.0);
     for (line, text, name) in [(upper, bars, "Position"), (lower, time, "Time")] {
         let anchor = Align2::RIGHT_CENTER;
-        let color = theme::PLAYHEAD;
+        let color = colors().playhead;
         let drawn = ui
             .painter()
             .text(line.right_center(), anchor, &text, large.clone(), color);
