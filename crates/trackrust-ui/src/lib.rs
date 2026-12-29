@@ -44,3 +44,12 @@ mod widgets;
 
 pub use app::TrackRustApp;
 pub use settings::Settings;
+
+/// Tells why the program cannot go on. For when there is no window that could do it.
+pub fn show_fatal_error(reason: &str) {
+    rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Error)
+        .set_title("TrackRust")
+        .set_description(format!("TrackRust has to close: {reason}"))
+        .show();
+}

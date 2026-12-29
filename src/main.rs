@@ -10,10 +10,13 @@
 //! trackrust --soak                 look for memory leaks, see `measure`
 //! ```
 
+// Without a console window, except in debug builds. See `attach_console`.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod headless;
 mod measure;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use trackrust_core::error::TrackRustError;
@@ -26,32 +29,36 @@ use trackrust_ui::{Settings, TrackRustApp};
 const WINDOW_SIZE: [f32; 2] = [1440.0, 800.0];
 /// Leaves some room for the timeline between the panels at its sides.
 const MIN_WINDOW_SIZE: [f32; 2] = [960.0, 480.0];
+const ICON: &[u8] = include_bytes!("../assets/icon.png");
 
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1).peekable();
-    let scan = args.next_if(|arg| arg == SCAN_ARGUMENT).is_some();
-    let headless = args.next_if(|arg| arg == "--headless").is_some();
-    let benchmark = args.next_if(|arg| arg == "--bench-callback").is_some();
-    let soak = args.next_if(|arg| arg == "--soak").is_some();
-    if benchmark || soak {
-        let args: Vec<_> = args.map(|arg| arg.to_string_lossy().into_owned()).collect();
-        return finish(if soak {
-            measure::run_soak(&args)
-        } else {
-            measure::run_benchmark(&args)
-        });
-    }
-    let path = args.next().map(PathBuf::from);
-
-    let result = if scan {
-        let path = path.as_deref().unwrap_or(Path::new(""));
-        run_scanner(path).map_err(Into::into)
-    } else if headless {
-        headless::run(path.as_deref()).map_err(Into::into)
-    } else {
-        run_window(path)
+    let mode = args.next_if(|arg| arg.to_string_lossy().starts_with("--"));
+    let args: Vec<_> = args.collect();
+    let path = args.first().map(PathBuf::from);
+    let Some(mode) = mode else {
+        let result = run_window(path);
+        if let Err(error) = &result {
+            // There may be no console that anybody could read.
+            trackrust_ui::show_fatal_error(&error.to_string());
+        }
+        return finish(result);
     };
-    finish(result)
+
+    attach_console();
+    let args = args.iter().map(|arg| arg.to_string_lossy().into_owned());
+    let options: Vec<String> = args.collect();
+    let mode = mode.to_string_lossy();
+    finish(match &*mode {
+        SCAN_ARGUMENT => run_scanner(&path.unwrap_or_default()).map_err(Into::into),
+        "--headless" => headless::run(path.as_deref()).map_err(Into::into),
+        "--bench-callback" => measure::run_benchmark(&options),
+        "--soak" => measure::run_soak(&options),
+        _ => {
+            eprintln!("error: unknown option {mode}");
+            return ExitCode::FAILURE;
+        }
+    })
 }
 
 fn finish(result: Result<(), TrackRustError>) -> ExitCode {
@@ -61,6 +68,17 @@ fn finish(result: Result<(), TrackRustError>) -> ExitCode {
             eprintln!("error: {error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// Lets a program without a console write to the one that it was started from, if there is one.
+/// Where the output is redirected to a file or another program, this changes nothing.
+fn attach_console() {
+    #[cfg(all(windows, not(debug_assertions)))]
+    // SAFETY: Takes a constant, and only fails if there is no console.
+    unsafe {
+        use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+        AttachConsole(ATTACH_PARENT_PROCESS);
     }
 }
 
@@ -95,10 +113,14 @@ fn run_window(path: Option<PathBuf>) -> Result<(), TrackRustError> {
     if let Some(problem) = problem {
         app.report(problem);
     }
+    let mut viewport = eframe::egui::ViewportBuilder::default()
+        .with_inner_size(WINDOW_SIZE)
+        .with_min_inner_size(MIN_WINDOW_SIZE);
+    if let Ok(icon) = eframe::icon_data::from_png_bytes(ICON) {
+        viewport = viewport.with_icon(icon);
+    }
     let options = eframe::NativeOptions {
-        viewport: eframe::egui::ViewportBuilder::default()
-            .with_inner_size(WINDOW_SIZE)
-            .with_min_inner_size(MIN_WINDOW_SIZE),
+        viewport,
         ..Default::default()
     };
     eframe::run_native(

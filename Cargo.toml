@@ -7,7 +7,10 @@ version = "0.1.0"
 edition = "2024"
 # Highest minimum among the pinned dependencies (egui/eframe).
 rust-version = "1.95"
-license = "GPL-3.0-only"
+# Builds with the feature `asio` contain code of the ASIO SDK, which is only available under
+# version 3, so that is what applies to them.
+license = "GPL-3.0-or-later"
+authors = ["grogas"]
 repository = "https://github.com/grogas7/TrackRust"
 
 # Exact pins (hound and crossbeam-channel excepted): upgrades are deliberate, and Cargo.lock is committed.
@@ -51,6 +54,9 @@ clack-plugin = "=0.2.0"
 vst3 = "=0.3.0"
 libloading = "=0.8.9"
 
+# The icon and the version of the Windows program.
+winresource = "=0.1.34"
+
 [package]
 name = "trackrust"
 description = "A digital audio workstation written from scratch in Rust"
@@ -58,7 +64,10 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+authors.workspace = true
 repository.workspace = true
+keywords = ["daw", "audio", "music", "clap", "vst3"]
+categories = ["multimedia::audio"]
 publish = false
 
 [features]
@@ -72,6 +81,13 @@ trackrust-ui.workspace = true
 eframe.workspace = true
 # Writes the files that --bench-callback and --soak play.
 hound.workspace = true
+
+[target.'cfg(windows)'.dependencies.windows-sys]
+workspace = true
+features = ["Win32_Foundation", "Win32_System_Console"]
+
+[build-dependencies]
+winresource.workspace = true
 
 [dev-dependencies]
 # For the VST3 plugin in examples/, which the tests scan.

@@ -468,6 +468,8 @@ fn the_menus_work_and_know_what_is_possible() {
 
     window.menu("Help", "About TrackRust");
     assert!(window.shows(env!("CARGO_PKG_REPOSITORY")));
+    assert!(window.shows(concat!("Version ", env!("CARGO_PKG_VERSION"))));
+    assert!(window.shows("egui and eframe: the window"));
     // Keys do nothing behind it.
     window.key(Modifiers::NONE, Key::T);
     assert!(window.carry_out().is_empty());

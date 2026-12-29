@@ -19,6 +19,16 @@ pub(crate) const TABS_HEIGHT: f32 = 25.0;
 
 const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 
+/// The most important parts of the program that others have made.
+const CREDITS: [&str; 6] = [
+    "egui and eframe: the window",
+    "cpal: audio devices",
+    "clack: CLAP plugins",
+    "vst3 (coupler-rs): VST3 plugins",
+    "ASIO SDK by Steinberg, under its GPLv3 option: ASIO devices, in builds for Windows",
+    "ASIO and VST are trademarks of Steinberg Media Technologies GmbH.",
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Tab {
     Welcome,
@@ -335,7 +345,7 @@ fn page_center(ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
 /// Shows who made this and under which terms. Returns whether it stays open.
 pub(crate) fn show_about(ui: &Ui) -> bool {
     let modal = Modal::new(Id::unique("about")).show(ui.ctx(), |ui| {
-        ui.set_width(360.0);
+        ui.set_width(400.0);
         ui.vertical_centered(|ui| {
             ui.label(
                 RichText::new("TrackRust")
@@ -346,12 +356,17 @@ pub(crate) fn show_about(ui: &Ui) -> bool {
             ui.add_space(8.0);
             ui.label(
                 "This program is free software: you can redistribute it and modify it under the \
-                 terms of the GNU General Public License, version 3. It comes with absolutely no \
-                 warranty.",
+                 terms of the GNU General Public License, version 3 or any later version. It comes \
+                 with absolutely no warranty.",
             );
             ui.add_space(8.0);
             ui.hyperlink(REPOSITORY);
-            ui.add_space(10.0);
+            ui.add_space(12.0);
+            ui.label(RichText::new("Made with").color(colors().heading));
+            for credit in CREDITS {
+                ui.weak(credit);
+            }
+            ui.add_space(12.0);
             ui.button("Close").clicked()
         })
         .inner
