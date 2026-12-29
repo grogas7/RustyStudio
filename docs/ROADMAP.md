@@ -428,7 +428,7 @@ As of M5c, in MIDI:
 
 - Quantization and loop or overdub recording are not supported. The loop is bypassed while recording, and moving the playhead or changing the tempo ends the recording.
 
-- Every edit during playback releases the notes that sound, because every new snapshot does. That includes the mixer: while any fader is being dragged, tracks with an instrument get quieter, by about 5 dB in a test with short notes, and notes that are held stop. Selecting a track has the same effect once.
+- Structural edits during playback release the notes that sound, but only on the affected tracks: clips and notes that are added, removed, moved, trimmed or split, and instruments. A change of tempo affects every track with clips, and disarming a track releases its notes as well. Parameter-only snapshot swaps preserve all voices: gain, pan, mute, solo, sends, buses, the master, plugin parameters and automation. Selecting a track does not touch the snapshot at all.
 
 - A note that begins before the playhead is not heard when playback starts in the middle of it.
 
