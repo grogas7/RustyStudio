@@ -240,6 +240,8 @@ Note: M5 covers MIDI recording and the piano roll. Audio input recording (input 
 
 M6 — Project File and Session Management
 
+Status: complete
+
 Depends on: M5
 
 Goal: Save/open projects, autosave, crash recovery.
@@ -384,15 +386,11 @@ As of M4b, in clip editing:
 
 As of M4c, in the application shell, settings and master:
 
-- Settings last for the session only; nothing is saved to disk until M6.
-
 - The limiter is a safety peak limiter without lookahead, not a mastering-grade limiter.
 
 - The plugin tree in the browser is empty until "Scan for plugins" is pressed, once per session.
 
 - The time signature is read-only 4/4.
-
-- File New, Open, Save and Save As are disabled until M6.
 
 - Step clips, folder tracks, macros and the panels for inputs and plugins are disabled placeholders.
 
@@ -466,7 +464,22 @@ Working Method
 
 Before moving to each milestone, we review its scope and acceptance criteria and I generate the Claude Code prompts based on the code state at that point. We don't move to the next milestone until the current one meets its acceptance criteria.
 
+As of M6, in projects and settings:
 
+- Plugins are found by their absolute path only. If one is missing, the project opens with an empty slot and a warning, and saving it like that loses the settings of the plugin and the automation of its parameters.
 
+- Audio files are only referred to. Their paths are relative to the folder of the project if they are in it or below it, and absolute otherwise. A missing file cannot be replaced: its clips stay, silent and with a red outline, and play again once the file is back and the project is opened again.
 
+- Undo does not clear the mark for unsaved changes, not even back to the state that was saved.
 
+- A project does not force the sample rate of the device. As there is no resampling yet, clips with another rate than the device are silent, with a warning, until the project is opened again with a device that fits.
+
+- Each plugin is silent for a few audio buffers while its state is saved, with a short fade. That can be heard during playback, also when autosaving.
+
+- The state of a plugin is what the plugin itself saves. Without a state of its own, only the values of its parameters are saved. Changes in a plugin's own window count as unsaved changes, but others that a plugin makes by itself do not.
+
+- Settings are for the whole application, not for each project.
+
+- The autosave interval is 120 seconds by default and can be changed in Settings. All projects that were never saved share a single autosaved copy.
+
+- There are no project templates, and no migration of older versions, because version 1 is the first one.
