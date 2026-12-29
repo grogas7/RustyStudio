@@ -1,3 +1,7 @@
 /target
 /third_party
 .claude/settings.local.json
+
+# Installers, which scripts/build-msi.ps1 and scripts/package-macos.sh create below target/.
+*.msi
+*.dmg

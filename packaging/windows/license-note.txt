@@ -1,0 +1,10 @@
+TrackRust is free software: you can redistribute it and modify it under the
+terms of the GNU General Public License, version 3 or any later version.
+
+This build for Windows contains code of the ASIO SDK by Steinberg Media
+Technologies GmbH, which is used under its GPLv3 option. As a whole, it is
+therefore distributed under version 3 of the license, which follows. ASIO and
+VST are trademarks of Steinberg Media Technologies GmbH.
+
+The source code is available at https://github.com/grogas7/TrackRust. What
+TrackRust contains of others is listed in THIRD-PARTY.txt.

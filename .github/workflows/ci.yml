@@ -1,0 +1,88 @@
+# Builds and tests every change on Windows and macOS.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# Only the latest state of a branch matters.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  test:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy --component rustfmt
+          rustup default stable
+          rustc --version
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}-
+            cargo-${{ runner.os }}-
+
+      - name: Check the formatting
+        run: cargo fmt --all -- --check
+
+      - name: Build
+        run: cargo build --workspace --locked
+
+      - name: Lint
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace --locked
+
+      # The check for allocations on the audio thread has to work with optimizations, too.
+      - name: Test real-time safety in release
+        run: cargo test --release --locked -p trackrust-io
+
+      # Downloads from Steinberg and PyPI, and compares the hashes.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: runner.os == 'Windows'
+        id: asio
+        with:
+          path: |
+            third_party/asio-sdk
+            third_party/libclang
+          key: asio-${{ hashFiles('scripts/setup-asio.ps1') }}
+
+      - name: Set up the ASIO SDK
+        if: runner.os == 'Windows' && steps.asio.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: scripts/setup-asio.ps1
+
+      - name: Build the release with ASIO
+        if: runner.os == 'Windows'
+        run: cargo build --release --locked --features asio
+
+      - name: Build the release
+        if: runner.os == 'macOS'
+        run: cargo build --release --locked
