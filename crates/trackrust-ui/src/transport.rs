@@ -4,10 +4,12 @@ use egui::{
     Align2, Color32, DragValue, FontId, Painter, Pos2, Rect, Role, Sense, Stroke, StrokeKind, Ui,
     WidgetInfo, vec2,
 };
-use trackrust_core::arrangement::{Arrangement, MAX_BPM, MIN_BPM, samples_to_beats};
+use trackrust_core::arrangement::{Arrangement, MAX_BPM, MIN_BPM, TimeSelection, samples_to_beats};
+use trackrust_core::edit::EditCommand;
 use trackrust_core::message::AudioCommand;
 
 use crate::app::ViewState;
+use crate::editor::set_loop_range;
 use crate::{icons, theme};
 
 pub(crate) const HEIGHT: f32 = 44.0;
@@ -18,7 +20,13 @@ const DISPLAY_WIDTH: f32 = 216.0;
 
 type Icon = fn(&Painter, Pos2, f32, Color32);
 
-pub(crate) fn show(ui: &mut Ui, view: &ViewState, commands: &mut Vec<AudioCommand>) {
+/// `selection` is the time that is selected in the timeline.
+pub(crate) fn show(
+    ui: &mut Ui,
+    view: &ViewState,
+    selection: Option<TimeSelection>,
+    commands: &mut Vec<AudioCommand>,
+) {
     let telemetry = &view.telemetry;
     let spacing = ui.spacing().item_spacing.x;
     let width = 4.0 * (BUTTON_WIDTH + spacing) + 12.0 + DISPLAY_WIDTH;
@@ -36,11 +44,27 @@ pub(crate) fn show(ui: &mut Ui, view: &ViewState, commands: &mut Vec<AudioComman
         }
         let looping = Some((telemetry.looping, theme::ACCENT));
         if button(ui, "Loop", icons::repeat, theme::TEXT, looping) {
-            commands.push(AudioCommand::SetLoop(!telemetry.looping));
+            let range = view.arrangement.loop_range;
+            commands.extend(toggle_loop(telemetry.looping, range, selection));
         }
         ui.add_space(12.0);
         display(ui, view, commands);
     });
+}
+
+/// Turning the loop on repeats the selected time, or everything if nothing is selected.
+/// Turning it off also forgets the range, but not the selection.
+fn toggle_loop(
+    looping: bool,
+    range: Option<TimeSelection>,
+    selection: Option<TimeSelection>,
+) -> impl Iterator<Item = AudioCommand> {
+    let change = if looping {
+        range.map(|_| AudioCommand::Edit(EditCommand::ClearLoopRange))
+    } else {
+        selection.map(set_loop_range)
+    };
+    change.into_iter().chain([AudioCommand::SetLoop(!looping)])
 }
 
 /// A button with an icon in `color`. If it can be on, `state` says whether it is, and which
@@ -105,7 +129,7 @@ fn display(ui: &mut Ui, view: &ViewState, commands: &mut Vec<AudioCommand>) {
         .accessible_name("Tempo")
         .on_hover_text("Drag or click to change the tempo");
     if response.changed() {
-        commands.push(AudioCommand::SetBpm(bpm));
+        commands.push(AudioCommand::Edit(EditCommand::SetBpm { bpm }));
     }
     let (count, note_value) = arrangement.time_sig;
     ui.painter().text(
@@ -154,6 +178,28 @@ fn format_time(samples: usize, sample_rate: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_loop_repeats_the_selected_time() {
+        let range = |start, end| Some(TimeSelection { start, end });
+        let toggle = |looping, range, selection| -> Vec<_> {
+            toggle_loop(looping, range, selection).collect()
+        };
+        let on = AudioCommand::SetLoop(true);
+        let off = AudioCommand::SetLoop(false);
+        let set = AudioCommand::Edit(EditCommand::SetLoopRange {
+            start: 1.0,
+            end: 3.0,
+        });
+        let clear = AudioCommand::Edit(EditCommand::ClearLoopRange);
+        assert_eq!(toggle(false, None, range(1.0, 3.0)), [set, on.clone()]);
+        assert_eq!(
+            toggle(true, range(1.0, 3.0), range(1.0, 3.0)),
+            [clear, off.clone()]
+        );
+        assert_eq!(toggle(false, None, None), [on]);
+        assert_eq!(toggle(true, None, range(1.0, 3.0)), [off]);
+    }
 
     #[test]
     fn formats_times() {

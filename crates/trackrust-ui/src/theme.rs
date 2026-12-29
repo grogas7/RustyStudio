@@ -21,6 +21,12 @@ pub(crate) const PLAYHEAD: Color32 = Color32::from_rgb(0xf4, 0xf2, 0xf8);
 
 pub(crate) const ACCENT: Color32 = Color32::from_rgb(0xa8, 0x55, 0xf7);
 const ACCENT_DARK: Color32 = Color32::from_rgb(0x7a, 0x3f, 0xb5);
+/// The accent colour as a veil over something else.
+pub(crate) const ACCENT_TINT: Color32 =
+    Color32::from_rgba_unmultiplied_const(0xa8, 0x55, 0xf7, 0x50);
+/// Over a selected stretch of time or area.
+pub(crate) const SELECTION_TINT: Color32 =
+    Color32::from_rgba_unmultiplied_const(0xff, 0xff, 0xff, 0x12);
 pub(crate) const GREEN: Color32 = Color32::from_rgb(0x2f, 0xbf, 0x5f);
 pub(crate) const FADER_FILL: Color32 = Color32::from_rgb(0x27, 0x46, 0x1f);
 pub(crate) const FADER_LINE: Color32 = Color32::from_rgb(0xc4, 0xf0, 0xa8);

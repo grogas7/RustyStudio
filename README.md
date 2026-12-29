@@ -4,9 +4,9 @@
 
 TrackRust is a digital audio workstation (DAW) written from scratch in Rust,
 with a real-time-safe audio engine and an [egui](https://github.com/emilk/egui)
-interface. It is in early development: so far it arranges WAV files on tracks in a zoomable
-timeline and plays them with a gain, pan, mute, solo and one CLAP or VST3 effect plugin per
-track. Clips cannot be edited yet, and projects cannot be saved.
+interface. It is in early development: so far it arranges and edits WAV files on tracks in a
+zoomable timeline, with undo, and plays them with a gain, pan, mute, solo and one CLAP or VST3
+effect plugin per track. Projects cannot be saved yet.
 
 See the [roadmap](docs/ROADMAP.md) for the planned milestones.
 
@@ -26,10 +26,31 @@ cargo run -- --headless [file.wav]    # measures latency without a window
 - **Import WAV** adds a file to the selected track, at the playhead. The file has to have
   the sample rate of the audio device, because there is no resampling yet.
 - Click the ruler to move the playhead. Zoom with Ctrl and the mouse wheel, with + and -, or
-  with the buttons, and scroll in time with Shift and the wheel.
+  with the buttons, and scroll in time with Shift and the wheel. With **Follow** on, the
+  timeline scrolls along with the playhead while playing.
+- Click clips to select them, with Ctrl or Shift for several, or drag a rectangle around them
+  in an empty lane. Drag them in time and to other tracks, and drag their edges to trim them.
+  The files themselves are never changed. Where clips overlap, all of them are heard.
+- With **Snap** on, all of this happens on the grid: bars, quarter notes or eighth notes.
+- Drag in the ruler to select time. The loop button repeats it, or everything if nothing is
+  selected.
 - At the right end of each track are its plugin, pan, gain, level, mute and solo.
-  Double-click pan or gain to reset it. Right-click a track to remove it.
+  Double-click pan or gain to reset it. Right-click the name of a track to remove it.
 - The button at the top right opens the settings of the audio device.
+
+| Key | Action |
+|---|---|
+| Space | Play or pause |
+| S | Split the clip under the pointer, or at the playhead if there is none |
+| Delete, Backspace | Delete the selected clips |
+| Ctrl+C, Ctrl+X, Ctrl+V | Copy, cut, and paste at the playhead on the selected track |
+| Ctrl+D | Duplicate the selected clips right after themselves |
+| Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y | Undo, redo |
+| Escape | Cancel a drag, or select nothing |
+
+The same commands are in the menu of a clip. Right-click an empty lane to paste there. Undo
+covers clips, tracks, tempo, loop range and snapping, but not the settings at the right end of
+a track or plugins.
 
 ### Plugins
 

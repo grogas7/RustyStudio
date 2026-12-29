@@ -1,6 +1,6 @@
 //! Icons that are drawn rather than taken from a font, which would not match in size.
 
-use std::f32::consts::FRAC_PI_4;
+use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
 
 use egui::{Color32, CornerRadius, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, pos2, vec2};
 
@@ -45,6 +45,31 @@ pub(crate) fn repeat(painter: &Painter, center: Pos2, radius: f32, color: Color3
         ];
         painter.add(Shape::convex_polygon(points, color, Stroke::NONE));
     }
+}
+
+/// An arrow that turns back to the left.
+pub(crate) fn undo(painter: &Painter, center: Pos2, radius: f32, color: Color32) {
+    turning_arrow(painter, center, radius, color, 1.0);
+}
+
+/// An arrow that turns to the right.
+pub(crate) fn redo(painter: &Painter, center: Pos2, radius: f32, color: Color32) {
+    turning_arrow(painter, center, radius, color, -1.0);
+}
+
+/// Points to the left if `side` is 1 and to the right if it is -1.
+fn turning_arrow(painter: &Painter, center: Pos2, radius: f32, color: Color32, side: f32) {
+    let at = |x: f32, y: f32| center + vec2(x * side, y) * radius;
+    // Along the top, and back around a half circle on the other side.
+    let mut line = vec![at(-0.5, -0.45)];
+    line.extend((-6..=6).map(|step| {
+        let angle = step as f32 / 6.0 * FRAC_PI_2;
+        at(0.3 + 0.6 * angle.cos(), 0.15 + 0.6 * angle.sin())
+    }));
+    line.push(at(-0.5, 0.75));
+    painter.add(Shape::line(line, Stroke::new(1.6, color)));
+    let head = vec![at(-1.0, -0.45), at(-0.35, -0.95), at(-0.35, 0.05)];
+    painter.add(Shape::convex_polygon(head, color, Stroke::NONE));
 }
 
 /// A loudspeaker, with sound waves if it is `on`.

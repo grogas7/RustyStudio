@@ -11,6 +11,7 @@ mod wav;
 
 use std::fmt;
 
+use trackrust_core::edit::EditError;
 use trackrust_core::mixer::SampleRateMismatch;
 use trackrust_core::plugin::PluginError;
 
@@ -39,6 +40,7 @@ pub enum AudioError {
     /// A clip's sample rate differs from the device's.
     SampleRateMismatch(SampleRateMismatch),
     TrackNotFound,
+    EditError(EditError),
     PluginError(PluginError),
 }
 
@@ -53,6 +55,7 @@ impl fmt::Display for AudioError {
             Self::WavDecodeError(reason) => write!(f, "could not load WAV: {reason}"),
             Self::SampleRateMismatch(error) => error.fmt(f),
             Self::TrackNotFound => write!(f, "the track does not exist"),
+            Self::EditError(error) => error.fmt(f),
             Self::PluginError(error) => error.fmt(f),
         }
     }
@@ -63,6 +66,12 @@ impl std::error::Error for AudioError {}
 impl From<SampleRateMismatch> for AudioError {
     fn from(error: SampleRateMismatch) -> Self {
         Self::SampleRateMismatch(error)
+    }
+}
+
+impl From<EditError> for AudioError {
+    fn from(error: EditError) -> Self {
+        Self::EditError(error)
     }
 }
 

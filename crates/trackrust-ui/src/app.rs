@@ -1,7 +1,7 @@
 //! The application window.
 
 use std::collections::BTreeMap;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use egui::{CentralPanel, Color32, Frame, Margin, Panel, Ui, Window};
 use trackrust_core::arrangement::{Arrangement, samples_to_beats};
@@ -17,6 +17,9 @@ use crate::{device_panel, plugin_panel, theme, toolbar, transport};
 /// How often to look for telemetry and events while nothing is moving.
 const IDLE_REFRESH: Duration = Duration::from_millis(100);
 
+/// How long to look for the result of a command all the time, so that it shows at once.
+const RESPONSE_TIME: Duration = Duration::from_millis(250);
+
 const TOOLBAR_HEIGHT: f32 = 36.0;
 
 pub struct TrackRustApp {
@@ -29,6 +32,7 @@ pub struct TrackRustApp {
     selected_track: Option<u64>,
     show_plugins: bool,
     show_device: bool,
+    last_command: Option<Instant>,
 }
 
 /// Everything the panels display.
@@ -38,6 +42,8 @@ pub(crate) struct ViewState {
     pub device: Option<(BackendKind, DeviceInfo)>,
     /// A copy of the control thread's arrangement.
     pub arrangement: Arrangement,
+    pub can_undo: bool,
+    pub can_redo: bool,
     /// The result of the last scan.
     pub plugins: Option<(Vec<PluginDescriptor>, Vec<SkippedPlugin>)>,
     /// The files that a running scan has finished, and all files.
@@ -65,6 +71,7 @@ impl TrackRustApp {
             selected_track: None,
             show_plugins: false,
             show_device: false,
+            last_command: None,
         }
     }
 
@@ -77,6 +84,10 @@ impl TrackRustApp {
 
     fn receive(&mut self) {
         for event in self.events.try_iter() {
+            if let AudioEvent::ArrangementChanged(new) = &event {
+                let editor = &mut self.timeline.editor;
+                editor.arrangement_changed(&self.view.arrangement, new);
+            }
             self.view.apply(event);
         }
         self.view.telemetry = *self.telemetry.read();
@@ -108,6 +119,7 @@ impl TrackRustApp {
             return;
         }
         self.view.error = None;
+        self.last_command = Some(Instant::now());
         for command in commands {
             self.view.preview(&command);
             if self.commands.send(command).is_err() {
@@ -155,11 +167,16 @@ impl ViewState {
         }
     }
 
-    /// Shows the effect of a command at once, so that sliders follow the pointer without a
-    /// delay. The control thread confirms it with an event.
+    /// Shows the effect of a command at once, so that sliders and clips follow the pointer
+    /// without a delay. The control thread confirms it with an event.
     fn preview(&mut self, command: &AudioCommand) {
         let arrangement = &mut self.arrangement;
         match *command {
+            // New clips have to wait for the control thread, which decides on their IDs. If
+            // the command fails here, it will fail there as well, and be reported.
+            AudioCommand::Edit(ref command) if !command.creates_clips() => {
+                let _ = command.apply(arrangement);
+            }
             AudioCommand::SetTrackGain { track_id, gain } => {
                 if let Some(track) = arrangement.track_mut(track_id) {
                     track.set_gain(gain);
@@ -180,7 +197,6 @@ impl ViewState {
                     track.solo = solo;
                 }
             }
-            AudioCommand::SetBpm(bpm) => arrangement.set_bpm(bpm),
             _ => {}
         }
     }
@@ -189,6 +205,9 @@ impl ViewState {
         match event {
             AudioEvent::DeviceOpened { backend, info } => self.device = Some((backend, info)),
             AudioEvent::ArrangementChanged(arrangement) => self.arrangement = arrangement,
+            AudioEvent::HistoryChanged { can_undo, can_redo } => {
+                (self.can_undo, self.can_redo) = (can_undo, can_redo);
+            }
             AudioEvent::PluginScanProgress { done, total } => self.scan = Some((done, total)),
             AudioEvent::PluginsScanned { plugins, skipped } => {
                 self.scan = None;
@@ -228,12 +247,17 @@ impl eframe::App for TrackRustApp {
         let toolbar_request = Panel::top("toolbar")
             .exact_size(TOOLBAR_HEIGHT)
             .frame(bar(theme::PANEL))
-            .show(ui, |ui| toolbar::show(ui, &self.view, &mut commands))
+            .show(ui, |ui| {
+                toolbar::show(ui, &self.view, &mut self.timeline.follow, &mut commands)
+            })
             .inner;
         Panel::bottom("transport")
             .exact_size(transport::HEIGHT)
             .frame(bar(theme::PANEL))
-            .show(ui, |ui| transport::show(ui, &self.view, &mut commands));
+            .show(ui, |ui| {
+                let selection = self.timeline.editor.time_selection;
+                transport::show(ui, &self.view, selection, &mut commands);
+            });
         let mut dismissed = false;
         if let Some(error) = &self.view.error {
             let frame =
@@ -287,7 +311,10 @@ impl eframe::App for TrackRustApp {
             });
 
         self.send(commands);
-        if self.view.telemetry.playing {
+        let waiting = self
+            .last_command
+            .is_some_and(|sent| sent.elapsed() < RESPONSE_TIME);
+        if self.view.telemetry.playing || waiting {
             ui.ctx().request_repaint();
         } else {
             ui.ctx().request_repaint_after(IDLE_REFRESH);
@@ -298,6 +325,9 @@ impl eframe::App for TrackRustApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
+    use trackrust_core::arrangement::Clip;
+    use trackrust_core::edit::EditCommand;
     use trackrust_core::message::{
         CommandReceiver, EventSender, ParamSnapshot, TelemetryWriter, command_channel,
         event_channel, telemetry_channel,
@@ -373,7 +403,8 @@ mod tests {
             track_id: 1,
             gain: 0.5,
         };
-        app.send(vec![command.clone(), AudioCommand::SetBpm(90.0)]);
+        let tempo = AudioCommand::Edit(EditCommand::SetBpm { bpm: 90.0 });
+        app.send(vec![command.clone(), tempo]);
         assert_eq!(app.view.arrangement.tracks[0].gain, 0.5);
         assert_eq!(app.view.arrangement.bpm, 90.0);
         assert_eq!(receiver.try_recv(), Ok(command));
@@ -384,6 +415,57 @@ mod tests {
             .unwrap();
         app.receive();
         assert_eq!(app.view.arrangement, confirmed);
+    }
+
+    #[test]
+    fn edits_show_at_once_unless_they_create_clips() {
+        let (mut app, _receiver, events, _writer) = app();
+        let mut state = arrangement(&[1, 2]);
+        state.clips.push(Clip {
+            id: 1,
+            track_id: 1,
+            start_beat: 0.0,
+            length_beats: 4.0,
+            source_path: "a.wav".into(),
+            source_id: 1,
+            source_samples: 96_000,
+            offset_samples: 0,
+            sample_rate: 48_000,
+            peak: Arc::default(),
+        });
+        let changed = |state: &Arrangement| {
+            events
+                .send(AudioEvent::ArrangementChanged(state.clone()))
+                .unwrap();
+        };
+        changed(&state);
+        app.receive();
+        assert!(app.timeline.editor.is_selected(1));
+
+        let edit = |command| vec![AudioCommand::Edit(command)];
+        app.send(edit(EditCommand::MoveClip {
+            clip_id: 1,
+            track_id: 2,
+            start_beat: 8.0,
+        }));
+        assert_eq!(app.view.arrangement.clips[0].start_beat, 8.0);
+        let split = EditCommand::SplitClip {
+            clip_id: 1,
+            at_beat: 9.0,
+        };
+        app.send(edit(split));
+        assert_eq!(app.view.arrangement.clips.len(), 1);
+        // The control thread does not agree, so nothing has changed.
+        changed(&state);
+        events
+            .send(AudioEvent::HistoryChanged {
+                can_undo: true,
+                can_redo: false,
+            })
+            .unwrap();
+        app.receive();
+        assert_eq!(app.view.arrangement, state);
+        assert!(app.view.can_undo && !app.view.can_redo);
     }
 
     #[test]

@@ -28,6 +28,21 @@ one that was sent. Read the documentation of the `mixer` module before changing 
 has a copy of the arrangement: it shows changes at once, but the control thread's
 `ArrangementChanged` event has the last word.
 
+Everything that edits the arrangement is an `EditCommand` (`trackrust-core/src/edit.rs`):
+serializable, and with an exact inverse. `Player` carries it out through its `UndoStack`
+(`trackrust-core/src/undo.rs`), which stores inverses rather than copies, and then sends a
+snapshot as after any other change. The audio thread knows nothing of edits or undo.
+
+- **Do not change clips or remove tracks past the history**, or its inverses no longer fit.
+  Track settings and plugins are not part of it.
+- **Clip IDs are never reused.** The UI shows edits at once by applying them to its copy, except
+  those that create clips, because the control thread gives out the IDs.
+- **The plugin of a removed track stays loaded** while undoing can restore the track. Imported
+  audio stays as long as any clip refers to it, including those in the history and the clipboard.
+
+In the UI, `timeline.rs` finds out what the pointer is on, and `editor.rs` turns that into
+commands. One gesture is one command, so that it is one step to undo.
+
 A plugin (`trackrust-core/src/plugin`) is split between threads as well, and every track can
 have one. `PluginSlot` stays on the control thread, which is CLAP's "main thread" and VST3's
 "UI thread": it creates, restarts and destroys the plugin and owns its editor window.

@@ -4,11 +4,45 @@ use egui::{Align2, Color32, CornerRadius, FontId, Mesh, Painter, Rect, Shape, St
 use egui::{Rangef, StrokeKind};
 use trackrust_core::arrangement::{Clip, PEAK_FRAMES, beats_to_seconds};
 
+use crate::editor::Edge;
 use crate::theme;
 use crate::timeline::Scale;
 
 const TITLE_HEIGHT: f32 = 14.0;
 const CORNER: u8 = 4;
+
+/// How close to an edge the pointer has to be to grab it.
+const EDGE_WIDTH: f32 = 7.0;
+
+/// How a clip looks, apart from its colour.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Look {
+    pub selected: bool,
+    pub hovered: bool,
+    /// The edge that the pointer is on or is dragging.
+    pub edge: Option<Edge>,
+    /// From 0 to 1.
+    pub opacity: f32,
+}
+
+/// Where a clip is on the screen. Always wide enough to be seen, no matter how short it is.
+pub(crate) fn rect(lane: Rect, scale: &Scale, clip: &Clip) -> Rect {
+    let left = scale.x(clip.start_beat);
+    let right = scale.x(clip.end_beat()).max(left + 2.0);
+    Rect::from_x_y_ranges(left..=right, lane.y_range().shrink(1.5))
+}
+
+/// The edge that can be grabbed at `x`. Leaves at least half of a narrow clip for moving it.
+pub(crate) fn edge_at(rect: Rect, x: f32) -> Option<Edge> {
+    let width = EDGE_WIDTH.min(rect.width() / 4.0);
+    if x < rect.left() + width {
+        Some(Edge::Left)
+    } else if x > rect.right() - width {
+        Some(Edge::Right)
+    } else {
+        None
+    }
+}
 
 /// Draws a clip into its lane, if it is in view.
 pub(crate) fn paint(
@@ -18,23 +52,22 @@ pub(crate) fn paint(
     bpm: f64,
     clip: &Clip,
     color: Color32,
+    look: Look,
 ) {
-    let rect = Rect::from_x_y_ranges(
-        // Always visible, no matter how short it is.
-        scale.x(clip.start_beat)..=scale.x(clip.end_beat()).max(scale.x(clip.start_beat) + 2.0),
-        lane.y_range().shrink(1.5),
-    );
+    let rect = rect(lane, scale, clip);
     let visible = rect.intersect(lane);
     if !visible.is_positive() {
         return;
     }
-    let painter = painter.with_clip_rect(lane.intersect(painter.clip_rect()));
+    let mut painter = painter.with_clip_rect(lane.intersect(painter.clip_rect()));
+    painter.multiply_opacity(look.opacity);
     let tint = |amount| theme::LANE.lerp_to_gamma(color, amount);
+    let lit = look.selected || look.hovered;
     painter.rect(
         rect,
         CornerRadius::same(CORNER),
-        tint(0.16),
-        Stroke::new(1.0, tint(0.55)),
+        tint(if lit { 0.24 } else { 0.16 }),
+        Stroke::new(1.0, tint(if lit { 0.8 } else { 0.55 })),
         StrokeKind::Inside,
     );
     let title = Rect::from_min_size(rect.min, vec2(rect.width(), TITLE_HEIGHT));
@@ -43,7 +76,7 @@ pub(crate) fn paint(
         ne: CORNER,
         ..CornerRadius::ZERO
     };
-    painter.rect_filled(title, corners, tint(0.38));
+    painter.rect_filled(title, corners, tint(if lit { 0.5 } else { 0.38 }));
     painter
         .with_clip_rect(title.shrink2(vec2(3.0, 0.0)).intersect(painter.clip_rect()))
         .text(
@@ -76,6 +109,20 @@ pub(crate) fn paint(
         x += 1.0;
     }
     painter.add(Shape::mesh(waveform));
+
+    if look.selected {
+        let outline = Stroke::new(2.0, theme::ACCENT);
+        let corners = CornerRadius::same(CORNER);
+        painter.rect_stroke(rect, corners, outline, StrokeKind::Inside);
+    }
+    if let Some(edge) = look.edge {
+        let x = match edge {
+            Edge::Left => rect.left()..=rect.left() + 4.0,
+            Edge::Right => rect.right() - 4.0..=rect.right(),
+        };
+        let handle = Rect::from_x_y_ranges(x, rect.y_range());
+        painter.rect_filled(handle, 2.0, theme::PLAYHEAD);
+    }
 }
 
 /// The lowest and highest value of the peaks from one position to another. In between two
@@ -102,6 +149,21 @@ fn column(peaks: &[(f32, f32)], from: f64, to: f64) -> Option<(f32, f32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edges_can_be_grabbed_and_so_can_the_middle() {
+        let rect = |width| Rect::from_min_size(pos2(100.0, 0.0), vec2(width, 50.0));
+        let wide = |x| edge_at(rect(80.0), x);
+        assert_eq!(
+            (wide(100.0), wide(106.0)),
+            (Some(Edge::Left), Some(Edge::Left))
+        );
+        assert_eq!((wide(108.0), wide(172.0)), (None, None));
+        assert_eq!(wide(175.0), Some(Edge::Right));
+        let narrow = |x| edge_at(rect(8.0), x);
+        assert_eq!((narrow(101.0), narrow(104.0)), (Some(Edge::Left), None));
+        assert_eq!(narrow(107.0), Some(Edge::Right));
+    }
 
     #[test]
     fn columns_cover_all_peaks_when_zoomed_out() {

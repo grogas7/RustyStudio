@@ -7,11 +7,13 @@
 //!
 //! The window consists of a [toolbar](toolbar), the [timeline](timeline) with one row per
 //! track, and the [transport bar](transport). A track's gain, pan, mute, solo and plugin are
-//! at the right end of its row, see [`track_controls`].
+//! at the right end of its row, see [`track_controls`]. The [`editor`] turns what the user
+//! does to clips into commands.
 
 mod app;
 mod clip;
 mod device_panel;
+mod editor;
 mod icons;
 mod plugin_panel;
 mod theme;

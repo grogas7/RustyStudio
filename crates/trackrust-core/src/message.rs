@@ -12,7 +12,8 @@
 use std::fmt;
 use std::path::PathBuf;
 
-use crate::arrangement::{Arrangement, TimeSelection};
+use crate::arrangement::Arrangement;
+use crate::edit::EditCommand;
 use crate::plugin::{EditorState, ParamInfo, PluginDescriptor, SkippedPlugin};
 
 /// A request from the UI to the control thread.
@@ -27,13 +28,16 @@ pub enum AudioCommand {
     Seek(u64),
     SetBufferSize(u32),
     SetBackend(BackendKind),
-    /// Adds an empty track at the end.
+    /// Changes the arrangement in a way that can be undone.
+    Edit(EditCommand),
+    /// Takes back the last edit.
+    Undo,
+    /// Repeats the edit that was undone last.
+    Redo,
+    /// Adds an empty track at the end. An edit as well, but the control thread gives out IDs.
     AddTrack,
-    /// Removes a track with its clips and its plugin.
-    RemoveTrack {
-        track_id: u64,
-    },
-    /// Adds a WAV file to a track. It has to have the device's sample rate.
+    /// Adds a WAV file to a track, which is an edit too. It has to have the device's sample
+    /// rate.
     ImportClip {
         track_id: u64,
         path: PathBuf,
@@ -55,9 +59,6 @@ pub enum AudioCommand {
         track_id: u64,
         solo: bool,
     },
-    /// What to repeat while looping, or `None` for the whole arrangement.
-    SetLoopRange(Option<TimeSelection>),
-    SetBpm(f64),
     /// The track whose plugin parameters are part of the [`Telemetry`].
     SelectTrack {
         track_id: u64,
@@ -101,15 +102,15 @@ impl AudioCommand {
             | Self::OpenPluginEditor { .. }
             | Self::ClosePluginEditor { .. } => None,
             // Go to the audio thread as part of a snapshot, see the `mixer` module.
-            Self::AddTrack
-            | Self::RemoveTrack { .. }
+            Self::Edit(_)
+            | Self::Undo
+            | Self::Redo
+            | Self::AddTrack
             | Self::ImportClip { .. }
             | Self::SetTrackGain { .. }
             | Self::SetTrackPan { .. }
             | Self::SetTrackMute { .. }
             | Self::SetTrackSolo { .. }
-            | Self::SetLoopRange(_)
-            | Self::SetBpm(_)
             | Self::SelectTrack { .. }
             | Self::SetTrackPlugin { .. }
             | Self::ClearTrackPlugin { .. } => None,
@@ -293,6 +294,8 @@ pub enum AudioEvent {
     },
     /// The arrangement as it is now. Sent after every change.
     ArrangementChanged(Arrangement),
+    /// Whether there is something to undo and to redo. Sent when that changes.
+    HistoryChanged { can_undo: bool, can_redo: bool },
     /// A plugin scan is running and has finished `done` of `total` files.
     PluginScanProgress { done: usize, total: usize },
     /// The result of a plugin scan.
@@ -374,8 +377,10 @@ mod tests {
             AudioCommand::SetLoop(true),
             AudioCommand::Seek(48_000),
             AudioCommand::SetBufferSize(256),
+            AudioCommand::Edit(EditCommand::RemoveTrack { track_id: 1 }),
+            AudioCommand::Undo,
+            AudioCommand::Redo,
             AudioCommand::AddTrack,
-            AudioCommand::RemoveTrack { track_id: 1 },
             AudioCommand::ImportClip {
                 track_id: 1,
                 path: "a.wav".into(),
@@ -385,11 +390,6 @@ mod tests {
                 track_id: 1,
                 gain: 0.5,
             },
-            AudioCommand::SetLoopRange(Some(TimeSelection {
-                start: 1.0,
-                end: 2.0,
-            })),
-            AudioCommand::SetBpm(90.0),
             AudioCommand::ScanPlugins,
             AudioCommand::ClearTrackPlugin { track_id: 1 },
             AudioCommand::SetPluginParam {
@@ -439,6 +439,8 @@ mod tests {
         for command in [
             AudioCommand::SetBufferSize(256),
             AudioCommand::SetBackend(BackendKind::Wasapi),
+            AudioCommand::Edit(EditCommand::ClearLoopRange),
+            AudioCommand::Undo,
             AudioCommand::AddTrack,
             AudioCommand::SetTrackMute {
                 track_id: 1,

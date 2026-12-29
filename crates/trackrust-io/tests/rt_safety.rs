@@ -8,11 +8,15 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use assert_no_alloc::{AllocDisabler, assert_no_alloc};
-use trackrust_core::arrangement::{Arrangement, Clip, TimeSelection, samples_to_beats};
+use trackrust_core::arrangement::{
+    Arrangement, Clip, DEFAULT_BPM, TimeSelection, samples_to_beats,
+};
+use trackrust_core::edit::{Clipboard, EditCommand};
 use trackrust_core::message::{RtCommand, TelemetryReader, telemetry_channel};
 use trackrust_core::mixer::{ArrangementSnapshot, ClipSamples, Transport};
 use trackrust_core::plugin::test_plugin::{self, GAIN_ID};
 use trackrust_core::plugin::{PluginProcessor, vst3_test_plugin};
+use trackrust_core::undo::UndoStack;
 use trackrust_io::audio::{
     AudioBackend, AudioCallback, AudioError, DeviceInfo, PlaybackEngine, render_converted,
 };
@@ -46,6 +50,8 @@ fn arrangement() -> (Arrangement, ClipSamples) {
                 start_beat: samples_to_beats(start, bpm, RATE),
                 length_beats: samples_to_beats(frames, bpm, RATE),
                 source_path: "a.wav".into(),
+                source_id: id,
+                source_samples: frames,
                 offset_samples: 0,
                 sample_rate: RATE,
                 peak: Arc::default(),
@@ -235,6 +241,89 @@ fn engine_callback_with_plugins_and_new_snapshots_does_not_allocate() {
     let mut retired = engine.take_retired().remove(0);
     let mut returned = Arc::get_mut(&mut retired).unwrap().take_plugins();
     assert_eq!(returned.len(), 2);
+    vst3.close(returned.remove(1).1);
+    clap.close(returned.remove(0).1);
+}
+
+/// Edits happen on the control thread. All that the audio thread gets is another snapshot,
+/// also when undoing and redoing, and it must be able to take that one over like any other.
+#[test]
+fn edits_during_playback_do_not_make_the_callback_allocate() {
+    let mut input = arrangement();
+    let (clap, clap_processor) = test_plugin::slot::<2>(RATE, 1024);
+    let (vst3, vst3_processor) = vst3_test_plugin::slot(RATE, 1024);
+    let processors = [Some(clap_processor), Some(vst3_processor)];
+    let (mut engine, mut callback, mut telemetry) = playing(with_plugins(&input, processors));
+    engine.send(RtCommand::SetLoop(true)).unwrap();
+    let mut out = [0.0_f32; FRAMES * 2];
+    let mut show = |input: &(Arrangement, ClipSamples)| {
+        engine.set_snapshot(with_plugins(input, [None, None]));
+        assert_no_alloc(|| {
+            callback(&mut out);
+            callback(&mut out);
+        });
+        for mut retired in engine.take_retired() {
+            let snapshot = Arc::get_mut(&mut retired).unwrap();
+            assert!(snapshot.take_plugins().is_empty());
+        }
+        let now = *telemetry.read();
+        assert!(now.playing && now.loaded_plugin.is_some());
+        now.track_count
+    };
+
+    let clips = [0, 3].into();
+    let clipboard = Clipboard::copy(&input.0, &clips);
+    let mut history = UndoStack::default();
+    let beat = |samples| samples_to_beats(samples, DEFAULT_BPM, RATE);
+    let commands = [
+        EditCommand::SplitClip {
+            clip_id: 2,
+            at_beat: beat(3_000),
+        },
+        EditCommand::MoveClip {
+            clip_id: 2,
+            track_id: TRACKS,
+            start_beat: 0.0,
+        },
+        EditCommand::TrimClipLeft {
+            clip_id: 5,
+            new_start_beat: beat(1_800),
+        },
+        EditCommand::TrimClipRight {
+            clip_id: 5,
+            new_length_beats: beat(2_000),
+        },
+        EditCommand::DuplicateClips { ids: vec![1, 5] },
+        EditCommand::PasteClips {
+            clipboard,
+            track_id: 3,
+            start_beat: 0.5,
+        },
+        EditCommand::DeleteClips { ids: vec![0, 4] },
+        EditCommand::SetLoopRange {
+            start: 0.0,
+            end: beat(1_777),
+        },
+        EditCommand::SetBpm { bpm: 60.0 },
+        EditCommand::RemoveTrack { track_id: 4 },
+    ];
+    for command in &commands {
+        history.push(command, &mut input.0).unwrap();
+        show(&input);
+    }
+    assert_eq!(show(&input), TRACKS as usize - 1);
+    while history.undo(&mut input.0).unwrap() {
+        show(&input);
+    }
+    assert_eq!(input.0.clips, arrangement().0.clips);
+    while history.redo(&mut input.0).unwrap() {
+        show(&input);
+    }
+
+    engine.set_snapshot(snapshot(&input));
+    assert_no_alloc(|| callback(&mut out));
+    let mut retired = engine.take_retired().remove(0);
+    let mut returned = Arc::get_mut(&mut retired).unwrap().take_plugins();
     vst3.close(returned.remove(1).1);
     clap.close(returned.remove(0).1);
 }

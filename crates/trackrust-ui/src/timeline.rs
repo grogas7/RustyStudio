@@ -2,17 +2,26 @@
 //!
 //! Rows scroll vertically with egui's scroll area. Time scrolls and zooms on its own, because
 //! track names on the left and controls on the right have to stay where they are.
+//!
+//! This is where the pointer meets the clips. What it does to them is up to the
+//! [editor](crate::editor).
 
 use std::ops::Range;
 
+use egui::style::ScrollAnimation;
 use egui::{
-    Align2, CursorIcon, FontId, Id, Key, Painter, Rangef, Rect, Role, ScrollArea, Sense, Shape,
-    Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
+    Align2, Button, CursorIcon, Event, FontId, Id, Key, Modifiers, Painter, PointerButton, Pos2,
+    Rangef, Rect, Response, Role, ScrollArea, Sense, Shape, Stroke, StrokeKind, Ui, UiBuilder,
+    WidgetInfo, pos2, vec2,
 };
-use trackrust_core::arrangement::{Arrangement, Track, beats_to_samples, samples_to_beats};
+use trackrust_core::arrangement::{
+    Arrangement, Clip, TimeSelection, Track, beats_to_samples, samples_to_beats,
+};
+use trackrust_core::edit::EditCommand;
 use trackrust_core::message::AudioCommand;
 
 use crate::app::ViewState;
+use crate::editor::{Editor, Place, split_at};
 use crate::{clip, theme, track_controls};
 
 const RULER_HEIGHT: f32 = 26.0;
@@ -30,6 +39,15 @@ const START_MARGIN: f32 = 12.0;
 const MIN_PIXELS_PER_BEAT: f64 = 0.02;
 const MAX_PIXELS_PER_BEAT: f64 = 4_000.0;
 const ZOOM_STEP: f64 = 1.5;
+
+/// How close to the edge of the timeline a drag scrolls it, and how fast at most, in points
+/// and points per second.
+const DRAG_SCROLL_MARGIN: f32 = 16.0;
+const DRAG_SCROLL_SPEED: f32 = 900.0;
+
+/// How opaque a clip is while it is being dragged: at its old place, and at the new one.
+const LIFTED_OPACITY: f32 = 0.35;
+const PREVIEW_OPACITY: f32 = 0.7;
 
 /// What an empty arrangement shows with [`Zoom::Fit`], and how far it can be scrolled.
 const EMPTY_BARS_FIT: f64 = 8.0;
@@ -50,14 +68,16 @@ pub(crate) enum Zoom {
     Fit,
 }
 
-/// Which part of the arrangement is in view.
-#[derive(Debug, Clone, PartialEq)]
+/// Which part of the arrangement is in view, and what is being done to it.
 pub(crate) struct Timeline {
     pixels_per_beat: f64,
     /// The beat at the left edge.
     scroll: f64,
     /// The width of the lanes when they were last drawn.
     width: f32,
+    /// Whether to keep the playhead in view while it moves.
+    pub follow: bool,
+    pub editor: Editor,
 }
 
 impl Default for Timeline {
@@ -66,6 +86,8 @@ impl Default for Timeline {
             pixels_per_beat: 32.0,
             scroll: 0.0,
             width: 800.0,
+            follow: true,
+            editor: Editor::default(),
         }
     }
 }
@@ -137,18 +159,27 @@ impl Timeline {
         let areas = Areas::new(rect);
         ui.painter().rect_filled(rect, 0.0, theme::TIMELINE);
         self.width = areas.lanes.span();
+        take_keyboard(ui, rect);
         self.handle_input(ui, &areas, playhead);
+        if telemetry.playing && self.follow {
+            self.follow_playhead(playhead);
+        }
         self.show_scroll_bar(ui, areas.scroll_bar, arrangement, playhead);
         let scale = self.scale(areas.lanes);
+        self.editor
+            .handle_keys(ui, view, selected, playhead, commands);
 
         let lanes = Rect::from_x_y_ranges(areas.lanes, areas.rows.y_range());
         paint_grid(&ui.painter_at(lanes), lanes, &scale, arrangement);
-        let request = show_rows(ui, &areas, &scale, view, selected, commands);
-        if let Some(beat) = show_ruler(ui, areas.ruler, &scale, view) {
+        let editor = &mut self.editor;
+        let request = show_rows(ui, &areas, &scale, view, selected, editor, commands);
+        if let Some(beat) = show_ruler(ui, areas.ruler, &scale, view, editor) {
             let sample = beats_to_samples(beat, arrangement.bpm, telemetry.sample_rate);
             commands.push(AudioCommand::Seek(sample as u64));
         }
+        paint_time_selection(ui, &areas, &scale, editor);
         paint_playhead(ui, &areas, scale.x(playhead));
+        self.scroll_with_drag(ui, areas.lanes);
         ui.allocate_rect(rect, Sense::hover());
         request
     }
@@ -175,6 +206,28 @@ impl Timeline {
             left: lanes.min + START_MARGIN,
             scroll: self.scroll,
             pixels_per_beat: self.pixels_per_beat,
+        }
+    }
+
+    /// Turns the page when the playhead reaches the right edge, or if it is somewhere else
+    /// altogether. Not during a drag, which would lose its place.
+    fn follow_playhead(&mut self, playhead: f64) {
+        let visible = self.visible_beats();
+        let page = self.scroll..self.scroll + visible * 0.95;
+        if !page.contains(&playhead) && !self.editor.is_dragging() {
+            self.scroll = (playhead - visible * 0.05).max(0.0);
+        }
+    }
+
+    /// Scrolls in time while something is dragged to the left or right edge.
+    fn scroll_with_drag(&mut self, ui: &Ui, lanes: Rangef) {
+        if self.editor.is_dragging()
+            && let Some(pointer) = ui.input(|input| input.pointer.latest_pos())
+            && let Some(speed) = drag_scroll_speed(pointer.x, lanes)
+        {
+            let points = speed * ui.input(|input| input.stable_dt).min(0.1);
+            self.scroll = (self.scroll + f64::from(points) / self.pixels_per_beat).max(0.0);
+            ui.ctx().request_repaint();
         }
     }
 
@@ -266,6 +319,27 @@ impl Timeline {
     }
 }
 
+/// Clicking the timeline takes the keyboard away from whatever has it, such as a button that
+/// was reached with the tab key. Otherwise, the shortcuts would not work.
+fn take_keyboard(ui: &Ui, rect: Rect) {
+    if ui.input(|input| input.pointer.any_pressed()) && ui.rect_contains_pointer(rect) {
+        ui.memory_mut(|memory| {
+            if let Some(focused) = memory.focused() {
+                memory.surrender_focus(focused);
+            }
+        });
+    }
+}
+
+/// How fast to scroll while something is dragged to `position`, which has to be close to
+/// either end of `range`.
+fn drag_scroll_speed(position: f32, range: Rangef) -> Option<f32> {
+    let inside = range.shrink(DRAG_SCROLL_MARGIN);
+    let beyond = position - position.clamp(inside.min.min(inside.max), inside.max);
+    let speed = beyond / (3.0 * DRAG_SCROLL_MARGIN) * DRAG_SCROLL_SPEED;
+    (beyond != 0.0).then(|| speed.clamp(-DRAG_SCROLL_SPEED, DRAG_SCROLL_SPEED))
+}
+
 /// The distance of grid lines in beats: the finest one that leaves `min_pixels` in between.
 /// Goes from fractions of a beat over beats and bars to ever more bars.
 fn grid_step(pixels_per_beat: f64, beats_per_bar: f64, min_pixels: f64) -> f64 {
@@ -304,23 +378,40 @@ fn paint_grid(painter: &Painter, rect: Rect, scale: &Scale, arrangement: &Arrang
     }
 }
 
-/// Returns the beat that the user moves the playhead to.
-fn show_ruler(ui: &Ui, rect: Rect, scale: &Scale, view: &ViewState) -> Option<f64> {
+/// Returns the beat that the user moves the playhead to with a click. Dragging selects time.
+fn show_ruler(
+    ui: &Ui,
+    rect: Rect,
+    scale: &Scale,
+    view: &ViewState,
+    editor: &mut Editor,
+) -> Option<f64> {
     let arrangement = &view.arrangement;
     let response = ui.interact(rect, ui.scope_id().with("ruler"), Sense::click_and_drag());
-    let name = "Ruler, click to move the playhead";
+    let name = "Ruler, click to move the playhead, drag to select time";
     response.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
 
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0.0, theme::BACKGROUND);
     let range = scale.beats(rect.x_range());
 
-    if view.telemetry.looping
-        && let Some(range) = arrangement.effective_loop()
-    {
+    // While looping, this is what is repeated. If the loop is off, it shows the range faintly.
+    let looping = view.telemetry.looping;
+    let loop_range = if looping {
+        arrangement.effective_loop()
+    } else {
+        arrangement.loop_range
+    };
+    if let Some(range) = loop_range {
         let x = scale.x(range.start)..=scale.x(range.end);
-        let band = Rect::from_x_y_ranges(x, rect.top()..=rect.top() + 4.0);
-        painter.rect_filled(band, 2.0, theme::ACCENT);
+        let band = Rect::from_x_y_ranges(x, rect.y_range());
+        let (tint, line) = if looping {
+            (theme::ACCENT_TINT, theme::ACCENT)
+        } else {
+            (theme::ACCENT_TINT.gamma_multiply(0.4), theme::RAISED)
+        };
+        painter.rect_filled(band, 0.0, tint);
+        painter.rect_filled(band.with_max_y(rect.top() + 4.0), 2.0, line);
     }
 
     let bar = arrangement.beats_per_bar();
@@ -348,13 +439,51 @@ fn show_ruler(ui: &Ui, rect: Rect, scale: &Scale, view: &ViewState) -> Option<f6
         );
     }
 
-    let moved = response.dragged() && response.drag_delta() != Vec2::ZERO;
-    if response.clicked() || moved {
-        let pointer = response.interact_pointer_pos()?;
-        return Some(scale.beat(pointer.x).max(0.0));
+    if let Some(origin) = drag_origin(ui, &response) {
+        editor.begin_time_selection(scale.beat(origin.x));
+    }
+    if response.clicked() {
+        let beat = scale.beat(response.interact_pointer_pos()?.x).max(0.0);
+        let inside = |range: &TimeSelection| (range.start..range.end).contains(&beat);
+        editor.time_selection = editor.time_selection.filter(inside);
+        return Some(beat);
     }
     response.on_hover_cursor(CursorIcon::PointingHand);
     None
+}
+
+/// The modifier keys at the time of the last click. They may have been released again since
+/// then, even if that was in the same frame.
+fn modifiers(ui: &Ui) -> Modifiers {
+    ui.input(|input| {
+        let clicked = input.events.iter().rev().find_map(|event| match event {
+            Event::PointerButton { modifiers, .. } => Some(*modifiers),
+            _ => None,
+        });
+        clicked.unwrap_or(input.modifiers)
+    })
+}
+
+/// Where the primary button was pressed, if a drag begins now.
+fn drag_origin(ui: &Ui, response: &Response) -> Option<Pos2> {
+    let started = response.drag_started_by(PointerButton::Primary);
+    started
+        .then(|| ui.input(|input| input.pointer.press_origin()))
+        .flatten()
+}
+
+fn paint_time_selection(ui: &Ui, areas: &Areas, scale: &Scale, editor: &Editor) {
+    let Some(range) = editor.time_selection else {
+        return;
+    };
+    let x = Rangef::new(scale.x(range.start), scale.x(range.end));
+    let area = Rect::from_x_y_ranges(areas.lanes, areas.ruler.top()..=areas.rows.bottom());
+    let painter = ui.painter_at(area);
+    let selection = Rect::from_x_y_ranges(x, area.y_range());
+    painter.rect_filled(selection, 0.0, theme::SELECTION_TINT);
+    for x in [x.min, x.max] {
+        painter.vline(x, area.y_range(), Stroke::new(1.0, theme::WEAK_TEXT));
+    }
 }
 
 fn paint_playhead(ui: &Ui, areas: &Areas, x: f32) {
@@ -382,13 +511,20 @@ fn show_rows(
     scale: &Scale,
     view: &ViewState,
     selected: Option<u64>,
+    editor: &mut Editor,
     commands: &mut Vec<AudioCommand>,
 ) -> Option<Request> {
     let mut request = None;
+    editor.hovered = None;
     ui.scope_builder(UiBuilder::new().max_rect(areas.rows), |ui| {
         ui.set_clip_rect(areas.rows.intersect(ui.clip_rect()));
         ui.spacing_mut().item_spacing.y = ROW_SPACING;
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            let rows = Rows {
+                top: ui.cursor().top(),
+                scale: *scale,
+                lanes: areas.lanes,
+            };
             for (index, track) in view.arrangement.tracks.iter().enumerate() {
                 let size = vec2(areas.rows.width() - RIGHT_MARGIN, ROW_HEIGHT);
                 let (_, row) = ui.allocate_space(size);
@@ -397,44 +533,141 @@ fn show_rows(
                     let new = show_row(
                         ui,
                         row,
-                        areas.lanes,
-                        scale,
+                        &rows,
                         view,
                         index,
                         track,
                         is_selected,
+                        editor,
                         commands,
                     );
                     request = new.or(request.take());
                 }
             }
+            show_drag(ui, areas.rows, &rows, view, editor, commands);
         });
     });
     request
+}
+
+/// Where the rows are on the screen.
+struct Rows {
+    /// The upper end of the first one, which may be out of view.
+    top: f32,
+    scale: Scale,
+    lanes: Rangef,
+}
+
+impl Rows {
+    const DISTANCE: f32 = ROW_HEIGHT + ROW_SPACING;
+
+    fn place(&self, pos: Pos2) -> Place {
+        Place {
+            beat: self.scale.beat(pos.x),
+            row: (pos.y - self.top) / Self::DISTANCE,
+        }
+    }
+
+    fn pos(&self, place: Place) -> Pos2 {
+        let y = self.top + place.row * Self::DISTANCE;
+        pos2(self.scale.x(place.beat), y)
+    }
+
+    fn lane(&self, index: usize) -> Rect {
+        let top = self.top + index as f32 * Self::DISTANCE;
+        Rect::from_x_y_ranges(self.lanes, top..=top + ROW_HEIGHT)
+    }
+}
+
+/// Continues what the pointer is dragging, and shows the result before it is final.
+fn show_drag(
+    ui: &Ui,
+    visible: Rect,
+    rows: &Rows,
+    view: &ViewState,
+    editor: &mut Editor,
+    commands: &mut Vec<AudioCommand>,
+) {
+    let (pointer, released) = ui.input(|input| {
+        let pointer = &input.pointer;
+        (pointer.latest_pos(), !pointer.primary_down())
+    });
+    let Some(pointer) = pointer.filter(|_| editor.is_dragging()) else {
+        return;
+    };
+    let across_tracks = editor.is_dragging_across_tracks();
+    let edge = editor.dragged_edge();
+    let painter = ui.painter_at(Rect::from_x_y_ranges(rows.lanes, visible.y_range()));
+    if let Some(from) = editor.marquee() {
+        let area = Rect::from_two_pos(rows.pos(from), pointer);
+        let stroke = Stroke::new(1.0, theme::ACCENT);
+        painter.rect(area, 0.0, theme::SELECTION_TINT, stroke, StrokeKind::Inside);
+    }
+
+    let arrangement = &view.arrangement;
+    for clip in editor.update_drag(view, rows.place(pointer), released, commands) {
+        let Some(index) = arrangement.track_index(clip.track_id) else {
+            continue;
+        };
+        let look = clip::Look {
+            selected: true,
+            hovered: true,
+            edge: edge.map(|(_, edge)| edge),
+            opacity: PREVIEW_OPACITY,
+        };
+        let color = theme::track_color(clip.track_id);
+        let bpm = arrangement.bpm;
+        clip::paint(
+            &painter,
+            rows.lane(index),
+            &rows.scale,
+            bpm,
+            &clip,
+            color,
+            look,
+        );
+    }
+    if edge.is_some() {
+        ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+    } else if across_tracks {
+        ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+    }
+    if across_tracks && let Some(speed) = drag_scroll_speed(pointer.y, visible.y_range()) {
+        let points = speed * ui.input(|input| input.stable_dt).min(0.1);
+        ui.scroll_with_delta_animation(vec2(0.0, -points), ScrollAnimation::none());
+        ui.ctx().request_repaint();
+    }
 }
 
 #[expect(clippy::too_many_arguments, reason = "a row shows a bit of everything")]
 fn show_row(
     ui: &mut Ui,
     row: Rect,
-    lanes: Rangef,
-    scale: &Scale,
+    rows: &Rows,
     view: &ViewState,
     index: usize,
     track: &Track,
     selected: bool,
+    editor: &mut Editor,
     commands: &mut Vec<AudioCommand>,
 ) -> Option<Request> {
     let arrangement = &view.arrangement;
+    let lanes = rows.lanes;
     let color = theme::track_color(track.id);
     let header = row.with_max_x(lanes.min);
     let lane = Rect::from_x_y_ranges(lanes, row.y_range());
     let controls = row.with_min_x(lanes.max);
 
-    // The clips do not react to anything yet, so all of this selects the track.
     let id = Id::unique("track").with(track.id);
-    let response = ui.interact(row.with_max_x(lanes.max), id, Sense::click());
-    response.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, &track.name));
+    let header_response = ui.interact(header, id, Sense::click());
+    header_response.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, &track.name));
+    header_response.context_menu(|ui| {
+        if ui.button("Remove Track").clicked() {
+            let track_id = track.id;
+            let command = EditCommand::RemoveTrack { track_id };
+            commands.push(AudioCommand::Edit(command));
+        }
+    });
 
     let painter = ui.painter_at(row);
     let header_color = if selected {
@@ -444,10 +677,16 @@ fn show_row(
     };
     painter.rect_filled(header, 0.0, header_color);
     painter.rect_filled(lane, 0.0, theme::LANE);
-    paint_grid(&painter.with_clip_rect(lane), lane, scale, arrangement);
+    paint_grid(
+        &painter.with_clip_rect(lane),
+        lane,
+        &rows.scale,
+        arrangement,
+    );
+    let mut touched = show_lane(ui, lane, rows, arrangement, track, editor, commands);
     for clip in &arrangement.clips {
         if clip.track_id == track.id {
-            clip::paint(&painter, lane, scale, arrangement.bpm, clip, color);
+            touched |= show_clip(ui, lane, rows, arrangement, clip, editor, commands);
         }
     }
     painter.with_clip_rect(header.shrink2(vec2(2.0, 0.0))).text(
@@ -472,276 +711,140 @@ fn show_row(
         painter.rect_filled(strip, 1.0, color);
     }
 
-    response.context_menu(|ui| {
-        if ui.button("Remove Track").clicked() {
-            commands.push(AudioCommand::RemoveTrack { track_id: track.id });
-        }
-    });
+    touched |= header_response.clicked() || header_response.secondary_clicked();
     match request {
         Some(track_controls::Request::ShowPlugins) => Some(Request::ShowPlugins(track.id)),
-        None if response.clicked() || response.secondary_clicked() => {
-            Some(Request::SelectTrack(track.id))
+        None => touched.then_some(Request::SelectTrack(track.id)),
+    }
+}
+
+/// The part of a lane without clips. Returns whether the user has clicked it.
+fn show_lane(
+    ui: &Ui,
+    lane: Rect,
+    rows: &Rows,
+    arrangement: &Arrangement,
+    track: &Track,
+    editor: &mut Editor,
+    commands: &mut Vec<AudioCommand>,
+) -> bool {
+    let id = Id::unique("lane").with(track.id);
+    let response = ui.interact(lane, id, Sense::click_and_drag());
+    let name = format!("Clips on {}", track.name);
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &name));
+    let modifiers = modifiers(ui);
+
+    if let Some(origin) = drag_origin(ui, &response) {
+        editor.begin_marquee(rows.place(origin), modifiers);
+    }
+    if response.clicked() {
+        editor.click_lane(modifiers);
+    }
+    if response.secondary_clicked()
+        && let Some(pointer) = response.interact_pointer_pos()
+    {
+        editor.menu_beat = rows.scale.beat(pointer.x).max(0.0);
+    }
+    response.context_menu(|ui| {
+        let paste = Button::new("Paste Here");
+        if ui.add_enabled(editor.has_clipboard(), paste).clicked() {
+            commands.extend(editor.paste(arrangement, track.id, editor.menu_beat));
         }
-        None => None,
+    });
+    response.clicked() || response.secondary_clicked()
+}
+
+/// Returns whether the user has clicked or grabbed the clip.
+fn show_clip(
+    ui: &Ui,
+    lane: Rect,
+    rows: &Rows,
+    arrangement: &Arrangement,
+    clip: &Clip,
+    editor: &mut Editor,
+    commands: &mut Vec<AudioCommand>,
+) -> bool {
+    let rect = clip::rect(lane, &rows.scale, clip);
+    let visible = rect.intersect(lane);
+    if !visible.is_positive() {
+        return false;
+    }
+    let id = Id::unique("clip").with(clip.id);
+    let response = ui.interact(visible, id, Sense::click_and_drag());
+    let selected = editor.is_selected(clip.id);
+    response.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, clip.name()));
+    let modifiers = modifiers(ui);
+
+    let mut edge = None;
+    if let Some(pointer) = response.hover_pos()
+        && !editor.is_dragging()
+    {
+        edge = clip::edge_at(rect, pointer.x);
+        editor.hovered = Some((clip.id, rows.scale.beat(pointer.x)));
+    }
+    let grabbed = drag_origin(ui, &response);
+    if let Some(origin) = grabbed {
+        let beat = rows.scale.beat(origin.x);
+        match clip::edge_at(rect, origin.x) {
+            Some(edge) => editor.grab_edge(clip.id, edge, beat),
+            None => editor.grab(clip.id, beat, modifiers),
+        }
+    }
+    if response.clicked() {
+        editor.click_clip(clip.id, modifiers);
+    }
+    if response.secondary_clicked()
+        && let Some(pointer) = response.interact_pointer_pos()
+    {
+        editor.open_clip_menu(clip.id, rows.scale.beat(pointer.x));
+    }
+
+    let look = clip::Look {
+        selected: editor.is_selected(clip.id),
+        hovered: response.hovered(),
+        edge,
+        opacity: if editor.is_lifted(clip.id) {
+            LIFTED_OPACITY
+        } else {
+            1.0
+        },
+    };
+    let (scale, bpm) = (&rows.scale, arrangement.bpm);
+    let color = theme::track_color(clip.track_id);
+    clip::paint(ui.painter(), lane, scale, bpm, clip, color, look);
+
+    response.context_menu(|ui| clip_menu(ui, arrangement, clip, editor, commands));
+    let touched = response.clicked() || response.secondary_clicked() || grabbed.is_some();
+    if edge.is_some() {
+        response.on_hover_cursor(CursorIcon::ResizeHorizontal);
+    }
+    touched
+}
+
+fn clip_menu(
+    ui: &mut Ui,
+    arrangement: &Arrangement,
+    clip: &Clip,
+    editor: &mut Editor,
+    commands: &mut Vec<AudioCommand>,
+) {
+    let split = split_at(arrangement, clip.id, editor.menu_beat);
+    let button = Button::new("Split").shortcut_text("S");
+    if ui.add_enabled(split.is_some(), button).clicked() {
+        commands.extend(split);
+    }
+    let mut item = |name, keys| ui.add(Button::new(name).shortcut_text(keys)).clicked();
+    if item("Duplicate", "Ctrl+D") {
+        commands.extend(editor.duplicate(arrangement));
+    }
+    let copy = item("Copy", "Ctrl+C");
+    if item("Delete", "Del") {
+        commands.extend(editor.delete(arrangement));
+    }
+    if copy {
+        editor.copy(ui, arrangement);
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use egui::{
-        CentralPanel, Context, Event, Frame, Modifiers, MouseWheelSource, MouseWheelUnit,
-        PointerButton, RawInput, TouchPhase,
-    };
-
-    fn timeline(pixels_per_beat: f64, scroll: f64) -> Timeline {
-        Timeline {
-            pixels_per_beat,
-            scroll,
-            width: 1_000.0,
-        }
-    }
-
-    #[test]
-    fn positions_convert_both_ways() {
-        let scale = timeline(50.0, 8.0).scale(Rangef::new(100.0, 1_100.0));
-        assert_eq!(scale.x(8.0), 100.0 + START_MARGIN);
-        assert_eq!(scale.x(10.0), 200.0 + START_MARGIN);
-        assert_eq!(scale.beat(scale.x(9.5)), 9.5);
-    }
-
-    #[test]
-    fn zooming_keeps_the_center_in_place() {
-        let mut timeline = timeline(50.0, 8.0);
-        let x = |timeline: &Timeline| timeline.scale(Rangef::new(0.0, 1_000.0)).x(12.0);
-        let before = x(&timeline);
-        timeline.zoom_by(2.0, 12.0);
-        assert_eq!(timeline.pixels_per_beat, 100.0);
-        assert!((x(&timeline) - before).abs() < 0.01);
-        // It never goes beyond the start or the limits.
-        timeline.zoom_by(1e-9, 12.0);
-        assert_eq!(timeline.scroll, 0.0);
-        assert_eq!(timeline.pixels_per_beat, MIN_PIXELS_PER_BEAT);
-    }
-
-    #[test]
-    fn buttons_zoom_around_the_playhead_if_it_is_in_view() {
-        let timeline = timeline(50.0, 8.0);
-        assert_eq!(timeline.zoom_center(10.0), 10.0);
-        assert_eq!(timeline.zoom_center(1.0), 18.0);
-    }
-
-    #[test]
-    fn fits_the_arrangement_or_a_few_bars() {
-        let mut timeline = timeline(50.0, 8.0);
-        timeline.zoom(Zoom::Fit, &Arrangement::default(), 0.0);
-        let beats = EMPTY_BARS_FIT * 4.0;
-        let width = 1_000.0 - 2.0 * f64::from(START_MARGIN);
-        assert_eq!(timeline.pixels_per_beat, width / beats);
-        assert_eq!(timeline.scroll, 0.0);
-    }
-
-    #[test]
-    fn the_grid_gets_coarser_when_zoomed_out() {
-        let step = |pixels_per_beat| grid_step(pixels_per_beat, 4.0, 20.0);
-        assert_eq!(step(400.0), 0.0625);
-        assert_eq!(step(40.0), 0.5);
-        assert_eq!(step(20.0), 1.0);
-        assert_eq!(step(10.0), 4.0);
-        assert_eq!(step(2.0), 16.0);
-        // Three beats per bar.
-        assert_eq!(grid_step(5.0, 3.0, 20.0), 6.0);
-        assert!(grid_step(1e-12, 4.0, 20.0).is_infinite());
-    }
-
-    #[test]
-    fn grid_lines_are_multiples_of_the_step() {
-        let lines = |range, step| multiples(range, step).collect::<Vec<_>>();
-        assert_eq!(lines(1.1..2.0, 0.25), [1.25, 1.5, 1.75, 2.0]);
-        assert_eq!(lines(0.0..5.0, 4.0), [0.0, 4.0]);
-        assert!(lines(0.0..5.0, f64::INFINITY).len() <= 1);
-        assert!(is_multiple(12.0, 4.0) && !is_multiple(13.0, 4.0));
-    }
-
-    /// The timeline in egui, without a window. Uses the same input as a real one.
-    struct Screen {
-        ctx: Context,
-        timeline: Timeline,
-        view: ViewState,
-        time: f64,
-        commands: Vec<AudioCommand>,
-        request: Option<Request>,
-    }
-
-    const SCREEN: Rect = Rect {
-        min: pos2(0.0, 0.0),
-        max: pos2(1_200.0, 400.0),
-    };
-    /// Where beat 0 is at first.
-    const START: f32 = HEADER_WIDTH + START_MARGIN;
-
-    impl Screen {
-        fn new(tracks: u64) -> Self {
-            let mut view = ViewState::default();
-            view.telemetry.sample_rate = 48_000;
-            for id in 1..=tracks {
-                view.arrangement.add_track(id);
-            }
-            let mut screen = Self {
-                ctx: Context::default(),
-                timeline: Timeline::default(),
-                view,
-                time: 0.0,
-                commands: Vec::new(),
-                request: None,
-            };
-            screen.frame(Vec::new());
-            screen
-        }
-
-        fn frame(&mut self, events: Vec<Event>) {
-            self.time += 1.0 / 60.0;
-            let input = RawInput {
-                screen_rect: Some(SCREEN),
-                time: Some(self.time),
-                events,
-                ..RawInput::default()
-            };
-            let (timeline, view, commands) = (&mut self.timeline, &self.view, &mut self.commands);
-            let mut request = None;
-            let mut output = self.ctx.run_ui(input, |ui| {
-                CentralPanel::default().frame(Frame::new()).show(ui, |ui| {
-                    request = timeline.show(ui, view, Some(1), commands);
-                });
-            });
-            // There is nothing to draw them on.
-            output.textures_delta.clear();
-            self.request = request.or(self.request.take());
-        }
-
-        fn click(&mut self, x: f32, y: f32) {
-            self.click_with(PointerButton::Primary, x, y);
-        }
-
-        fn click_with(&mut self, button: PointerButton, x: f32, y: f32) {
-            let pos = pos2(x, y);
-            self.frame(vec![Event::PointerMoved(pos)]);
-            for pressed in [true, false] {
-                self.frame(vec![Event::PointerButton {
-                    pos,
-                    button,
-                    pressed,
-                    modifiers: Modifiers::NONE,
-                }]);
-            }
-        }
-
-        /// Turns the mouse wheel at a position, and waits for the movement to end.
-        fn wheel(&mut self, x: f32, y: f32, lines: f32, modifiers: Modifiers) {
-            self.frame(vec![Event::PointerMoved(pos2(x, y))]);
-            self.frame(vec![Event::MouseWheel {
-                unit: MouseWheelUnit::Line,
-                delta: vec2(0.0, lines),
-                phase: TouchPhase::Move,
-                source: MouseWheelSource::Unknown,
-                modifiers,
-            }]);
-            for _ in 0..60 {
-                self.frame(Vec::new());
-            }
-        }
-
-        fn scale(&self) -> Scale {
-            self.timeline.scale(Areas::new(SCREEN).lanes)
-        }
-    }
-
-    #[test]
-    fn clicking_the_ruler_moves_the_playhead() {
-        let mut screen = Screen::new(4);
-        screen.click(START + 4.0 * 32.0, 15.0);
-        // Four beats are two seconds.
-        assert_eq!(screen.commands, [AudioCommand::Seek(96_000)]);
-        // Not before the start.
-        screen.click(HEADER_WIDTH + 2.0, 15.0);
-        assert_eq!(screen.commands[1], AudioCommand::Seek(0));
-    }
-
-    #[test]
-    fn ctrl_and_the_wheel_zoom_around_the_pointer() {
-        let mut screen = Screen::new(4);
-        let beat = screen.scale().beat(500.0);
-        screen.wheel(500.0, 100.0, 3.0, Modifiers::CTRL | Modifiers::COMMAND);
-        assert!(screen.timeline.pixels_per_beat > 33.0);
-        assert!((screen.scale().beat(500.0) - beat).abs() < 0.01);
-        let zoomed_in = screen.timeline.pixels_per_beat;
-        screen.wheel(500.0, 100.0, -3.0, Modifiers::CTRL | Modifiers::COMMAND);
-        assert!(screen.timeline.pixels_per_beat < zoomed_in);
-        // Not over the controls on the right.
-        let before = screen.timeline.clone();
-        screen.wheel(1_100.0, 100.0, 3.0, Modifiers::CTRL | Modifiers::COMMAND);
-        assert_eq!(screen.timeline, before);
-    }
-
-    #[test]
-    fn the_wheel_scrolls_through_time_and_tracks() {
-        let mut screen = Screen::new(20);
-        screen.wheel(500.0, 100.0, -3.0, Modifiers::SHIFT);
-        assert!(screen.timeline.scroll > 0.5);
-        screen.wheel(500.0, 100.0, 9.0, Modifiers::SHIFT);
-        assert_eq!(screen.timeline.scroll, 0.0);
-
-        let first_row = RULER_HEIGHT + ROW_HEIGHT / 2.0;
-        screen.click(500.0, first_row);
-        assert!(matches!(screen.request, Some(Request::SelectTrack(1))));
-        screen.wheel(500.0, 100.0, -6.0, Modifiers::NONE);
-        screen.click(500.0, first_row);
-        assert!(matches!(screen.request, Some(Request::SelectTrack(2..))));
-        assert_eq!(screen.timeline.scroll, 0.0);
-    }
-
-    #[test]
-    fn track_controls_send_commands_for_their_track() {
-        let mut screen = Screen::new(4);
-        let second_row = RULER_HEIGHT + ROW_HEIGHT + ROW_SPACING;
-        let mute = second_row + ROW_HEIGHT * 0.25;
-        let solo = second_row + ROW_HEIGHT * 0.75;
-        screen.click(1_137.0, mute);
-        screen.click(1_137.0, solo);
-        // The top of the fader, and the left end of the pan above it.
-        screen.click(1_080.0, second_row + 15.0);
-        screen.click(1_060.0, second_row + 7.0);
-        screen.click(1_010.0, solo);
-        let track_id = 2;
-        let gain = trackrust_core::arrangement::MAX_GAIN;
-        let expected = [
-            AudioCommand::SetTrackMute {
-                track_id,
-                mute: true,
-            },
-            AudioCommand::SetTrackSolo {
-                track_id,
-                solo: true,
-            },
-            AudioCommand::SetTrackGain { track_id, gain },
-            AudioCommand::SetTrackPan {
-                track_id,
-                pan: -1.0,
-            },
-        ];
-        assert_eq!(screen.commands, expected);
-        assert!(matches!(screen.request, Some(Request::ShowPlugins(2))));
-    }
-
-    #[test]
-    fn a_right_click_offers_to_remove_the_track() {
-        let mut screen = Screen::new(4);
-        let third_row = RULER_HEIGHT + 2.5 * (ROW_HEIGHT + ROW_SPACING);
-        screen.click_with(PointerButton::Secondary, 40.0, third_row);
-        assert!(matches!(screen.request, Some(Request::SelectTrack(3))));
-        // The only entry of the menu is right below the pointer.
-        screen.frame(Vec::new());
-        screen.click(60.0, third_row + 14.0);
-        assert_eq!(screen.commands, [AudioCommand::RemoveTrack { track_id: 3 }]);
-    }
-}
+mod tests;

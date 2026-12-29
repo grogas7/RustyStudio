@@ -40,7 +40,7 @@ pub const MAX_BLOCK_FRAMES: usize = 1024;
 /// How long the level display takes to fall from full scale to zero.
 const LEVEL_FALL_SECONDS: f32 = 0.4;
 
-/// Decoded audio for each clip ID: mono, at the clip's sample rate.
+/// Decoded audio for each [`Clip::source_id`]: mono, at the clip's sample rate.
 pub type ClipSamples = HashMap<u64, Arc<Vec<f32>>>;
 
 /// A clip cannot be played because there is no resampling yet.
@@ -115,12 +115,15 @@ impl ArrangementSnapshot {
                     .iter()
                     .filter(|clip| clip.track_id == track.id)
                     .filter_map(|clip| {
-                        let samples = Arc::clone(samples.get(&clip.id)?);
+                        let samples = Arc::clone(samples.get(&clip.source_id)?);
                         let rest = samples.len().saturating_sub(clip.offset_samples);
+                        let start = to_samples(clip.start_beat);
+                        // Counted from the end rather than taken from the length, so that
+                        // rounding never leaves a gap between two halves of a split clip.
+                        let frames = to_samples(clip.end_beat()).saturating_sub(start);
                         Some(ClipState {
-                            start: to_samples(clip.start_beat),
-                            // Rounding may give one sample too many.
-                            frames: to_samples(clip.length_beats).min(rest),
+                            start,
+                            frames: frames.min(rest),
                             offset: clip.offset_samples,
                             samples,
                         })
@@ -470,7 +473,9 @@ impl Iterator for Segments {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::arrangement::TimeSelection;
+    use crate::arrangement::{TimeSelection, samples_to_beats};
+    use crate::edit::EditCommand;
+    use crate::undo::UndoStack;
 
     /// At this rate and 120 bpm, a beat is 4 samples.
     const RATE: u32 = 8;
@@ -491,6 +496,8 @@ mod tests {
                     start_beat: *start_beat,
                     length_beats: audio.len() as f64 / 4.0,
                     source_path: format!("{id}.wav").into(),
+                    source_id: id,
+                    source_samples: audio.len(),
                     offset_samples: 0,
                     sample_rate: RATE,
                     peak: Arc::default(),
@@ -592,6 +599,98 @@ mod tests {
         assert_eq!(left(&mut snapshot(&input), 0, false).0, expected);
         input.0.clips[0].offset_samples = 99;
         assert_eq!(left(&mut snapshot(&input), 0, false).0, [0.0; 2]);
+    }
+
+    /// Whatever the tempo is, the halves of a clip sound the same as the whole.
+    #[test]
+    fn split_clips_play_without_a_gap() {
+        let audio: [f32; 40] = std::array::from_fn(|index| (index + 1) as f32 / 100.0);
+        for bpm in [93.7, 111.1, 120.0, 173.9] {
+            let mut input = arrangement(&[&[(0.0, &audio)]]);
+            input.0.bpm = bpm;
+            input.0.clips[0].start_beat = 0.3;
+            input.0.clips[0].length_beats = samples_to_beats(audio.len(), bpm, RATE);
+            let whole = left::<48>(&mut snapshot(&input), 0, false);
+            for at_beat in [2.2, 1.1, 3.9] {
+                let inside = |c: &&Clip| (c.start_beat..c.end_beat()).contains(&at_beat);
+                let clip_id = input.0.clips.iter().find(inside).unwrap().id;
+                let split = EditCommand::SplitClip { clip_id, at_beat };
+                split.apply(&mut input.0).unwrap();
+            }
+            assert_eq!(input.0.clips.len(), 4);
+            assert_eq!(left::<48>(&mut snapshot(&input), 0, false), whole);
+        }
+    }
+
+    /// Every edit is heard as soon as a new snapshot is built from the arrangement.
+    #[test]
+    fn snapshots_reflect_edits() {
+        let mut input = arrangement(&[&[(0.0, &[0.1, 0.2, 0.3, 0.4])], &[]]);
+        let mut history = UndoStack::default();
+        input.0.tracks[1].pan = -1.0;
+        let beat = |samples: u32| f64::from(samples) / 4.0;
+        // The second track is panned to the left, which makes it louder there.
+        let loud = |samples: [f32; 8]| samples.map(|s| (s / CENTRE * 1000.0).round() / 1000.0);
+        let original = [0.1, 0.2, 0.3, 0.4, 0.0, 0.0, 0.0, 0.0];
+        let steps = [
+            (
+                EditCommand::TrimClipLeft {
+                    clip_id: 1,
+                    new_start_beat: beat(1),
+                },
+                [0.0, 0.2, 0.3, 0.4, 0.0, 0.0, 0.0, 0.0],
+            ),
+            (
+                EditCommand::TrimClipRight {
+                    clip_id: 1,
+                    new_length_beats: beat(2),
+                },
+                [0.0, 0.2, 0.3, 0.0, 0.0, 0.0, 0.0, 0.0],
+            ),
+            (
+                EditCommand::SplitClip {
+                    clip_id: 1,
+                    at_beat: beat(2),
+                },
+                [0.0, 0.2, 0.3, 0.0, 0.0, 0.0, 0.0, 0.0],
+            ),
+            (
+                EditCommand::MoveClip {
+                    clip_id: 2,
+                    track_id: 1,
+                    start_beat: beat(5),
+                },
+                [0.0, 0.2, 0.0, 0.0, 0.0, 0.3, 0.0, 0.0],
+            ),
+            (
+                EditCommand::DuplicateClips { ids: vec![1] },
+                [0.0, 0.2, 0.2, 0.0, 0.0, 0.3, 0.0, 0.0],
+            ),
+            (
+                EditCommand::DeleteClips { ids: vec![1, 3] },
+                [0.0, 0.0, 0.0, 0.0, 0.0, 0.3, 0.0, 0.0],
+            ),
+            (
+                EditCommand::MoveClip {
+                    clip_id: 2,
+                    track_id: 2,
+                    start_beat: 0.0,
+                },
+                loud([0.3, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+            ),
+        ];
+        let mut heard = vec![left::<8>(&mut snapshot(&input), 0, false).0];
+        assert_eq!(heard[0], original);
+        for (command, expected) in &steps {
+            history.push(command, &mut input.0).unwrap();
+            let now = left::<8>(&mut snapshot(&input), 0, false).0;
+            assert_eq!(now, *expected, "{command:?}");
+            heard.push(now);
+        }
+        for expected in heard.iter().rev().skip(1) {
+            history.undo(&mut input.0).unwrap();
+            assert_eq!(left::<8>(&mut snapshot(&input), 0, false).0, *expected);
+        }
     }
 
     #[test]

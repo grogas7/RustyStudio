@@ -40,6 +40,7 @@ pub fn spawn_control_thread(
                 player: Player::new(telemetry),
                 events,
                 scan: None,
+                history: (false, false),
             };
             control.open(initial.as_deref());
             loop {
@@ -86,28 +87,29 @@ struct Control {
     /// The plugin scan that is running, if any. Each file is scanned by a process of its
     /// own, which this thread only looks after between its other tasks.
     scan: Option<PluginScan>,
+    /// What the UI knows about [`Player::history`].
+    history: (bool, bool),
 }
 
 impl Control {
     fn open(&mut self, initial: Option<&Path>) {
         let first_track = self.player.arrangement().tracks.first().map(|t| t.id);
-        let mut clip = None;
-        if let (Some(path), Some(track_id)) = (initial, first_track) {
-            match self.player.import_clip(track_id, path, 0.0) {
-                Ok(clip_id) => clip = Some(clip_id),
-                Err(error) => self.report(&error),
-            }
+        if let (Some(path), Some(track_id)) = (initial, first_track)
+            && let Err(error) = self.player.import_clip(track_id, path, 0.0)
+        {
+            self.report(&error);
         }
         let mut result = self.open_device();
-        if let (Err(error), Some(clip_id)) = (&result, clip) {
+        if let (Err(error), (true, _)) = (&result, self.player.history()) {
             // Probably no device runs at the file's sample rate. Go on without it.
             self.report(error);
-            self.player.remove_clip(clip_id);
-            result = self.open_device();
+            result = self.player.undo().and_then(|()| self.open_device());
         }
         if let Err(error) = result {
             self.report(&error);
         }
+        // The user has not done anything yet.
+        self.player.clear_history();
         self.announce_device();
         self.announce_arrangement_changes();
     }
@@ -173,15 +175,10 @@ impl Control {
                 self.announce_all_plugins();
                 result
             }
-            AudioCommand::AddTrack => {
-                self.player.add_track();
-                Ok(())
-            }
-            AudioCommand::RemoveTrack { track_id } => {
-                self.player.remove_track(track_id);
-                self.announce_plugin(track_id);
-                Ok(())
-            }
+            AudioCommand::Edit(command) => self.player.edit(&command),
+            AudioCommand::Undo => self.player.undo(),
+            AudioCommand::Redo => self.player.redo(),
+            AudioCommand::AddTrack => self.player.add_track(),
             AudioCommand::ImportClip {
                 track_id,
                 path,
@@ -205,14 +202,6 @@ impl Control {
             }
             AudioCommand::SetTrackSolo { track_id, solo } => {
                 self.player.edit_track(track_id, |track| track.solo = solo);
-                Ok(())
-            }
-            AudioCommand::SetLoopRange(range) => {
-                self.player.set_loop_range(range);
-                Ok(())
-            }
-            AudioCommand::SetBpm(bpm) => {
-                self.player.set_bpm(bpm);
                 Ok(())
             }
             AudioCommand::SelectTrack { track_id } => {
@@ -271,6 +260,12 @@ impl Control {
         if self.player.take_arrangement_changed() {
             let arrangement = self.player.arrangement().clone();
             self.emit(AudioEvent::ArrangementChanged(arrangement));
+        }
+        let history = self.player.history();
+        if self.history != history {
+            self.history = history;
+            let (can_undo, can_redo) = history;
+            self.emit(AudioEvent::HistoryChanged { can_undo, can_redo });
         }
     }
 

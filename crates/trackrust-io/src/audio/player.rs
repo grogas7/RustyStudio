@@ -1,14 +1,13 @@
 //! Owns the arrangement with its audio and plugins, and keeps a [`PlaybackEngine`] playing it
 //! on the chosen device.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use trackrust_core::arrangement::{
-    Arrangement, Clip, TimeSelection, Track, peaks, samples_to_beats,
-};
+use trackrust_core::arrangement::{Arrangement, Clip, Track, peaks, samples_to_beats};
+use trackrust_core::edit::EditCommand;
 use trackrust_core::message::{BackendKind, DeviceInfo, RtCommand, TelemetryWriter};
 use trackrust_core::mixer::{
     ArrangementSnapshot, ClipSamples, MAX_BLOCK_FRAMES, SampleRateMismatch, check_sample_rate,
@@ -16,12 +15,13 @@ use trackrust_core::mixer::{
 use trackrust_core::plugin::{
     EditorState, ParamInfo, PluginDescriptor, PluginProcessor, PluginSlot,
 };
+use trackrust_core::undo::UndoStack;
 
 use super::backend::open_backend;
 use super::tone::test_tone;
 use super::{AudioBackend, AudioCallback, AudioError, PlaybackEngine, load_wav};
 
-const INITIAL_TRACKS: usize = 4;
+const INITIAL_TRACKS: u64 = 4;
 
 type OpenBackend = dyn Fn(BackendKind) -> Result<Box<dyn AudioBackend>, AudioError>;
 
@@ -31,15 +31,28 @@ type OpenBackend = dyn Fn(BackendKind) -> Result<Box<dyn AudioBackend>, AudioErr
 ///
 /// Every change to the arrangement is sent to the audio thread as a new snapshot, see
 /// [`mixer`](trackrust_core::mixer). Several changes in quick succession may share one.
+/// Undoing and redoing are no different: the history belongs to this thread, and all that
+/// the audio thread gets is another snapshot.
 pub struct Player {
     engine: PlaybackEngine,
     /// `None` until a device has been opened.
     backend: Option<BackendKind>,
     arrangement: Arrangement,
-    /// The audio of every clip.
+    history: UndoStack,
+    /// The audio of every imported file that is still in use somewhere.
     samples: ClipSamples,
+    /// Tells whether the audio with the same ID is still in use: every clip has a reference
+    /// to its peaks, wherever it is. That may be in the arrangement, in the history, or in
+    /// the clipboard of the UI.
+    users: HashMap<u64, Weak<Vec<(f32, f32)>>>,
     /// The plugin of each track that has one.
     plugins: BTreeMap<u64, LoadedPlugin>,
+    /// The plugins of tracks that have been removed but can be restored by undoing. They stay
+    /// loaded, so that they come back exactly as they were.
+    parked: BTreeMap<u64, LoadedPlugin>,
+    /// The tracks that such a plugin has left or returned to since the last
+    /// [`update`](Self::update).
+    changed_plugins: Vec<u64>,
     /// Plugins that are not wanted any more, until the audio thread has given them back.
     closing: Vec<LoadedPlugin>,
     selected_track: Option<u64>,
@@ -48,7 +61,7 @@ pub struct Player {
     /// See [`take_arrangement_changed`](Self::take_arrangement_changed).
     arrangement_changed: bool,
     next_track_id: u64,
-    next_clip_id: u64,
+    next_source_id: u64,
     next_instance: u64,
     open_backend: Box<OpenBackend>,
 }
@@ -80,25 +93,29 @@ impl Player {
     fn with_backends(telemetry: TelemetryWriter, open_backend: Box<OpenBackend>) -> Self {
         // Without a device there is no sample rate, so there is nothing to prepare yet.
         let nothing = ArrangementSnapshot::empty();
-        let mut player = Self {
+        let mut arrangement = Arrangement::default();
+        for track_id in 1..=INITIAL_TRACKS {
+            arrangement.add_track(track_id);
+        }
+        Self {
             engine: PlaybackEngine::new(Box::new(NoDevice), nothing, telemetry),
             backend: None,
-            arrangement: Arrangement::default(),
+            arrangement,
+            history: UndoStack::default(),
             samples: ClipSamples::new(),
+            users: HashMap::new(),
             plugins: BTreeMap::new(),
+            parked: BTreeMap::new(),
+            changed_plugins: Vec::new(),
             closing: Vec::new(),
             selected_track: None,
             snapshot_outdated: true,
             arrangement_changed: true,
-            next_track_id: 1,
-            next_clip_id: 1,
+            next_track_id: INITIAL_TRACKS + 1,
+            next_source_id: 1,
             next_instance: 1,
             open_backend,
-        };
-        for _ in 0..INITIAL_TRACKS {
-            player.add_track();
         }
-        player
     }
 
     /// Opens the best backend that can play all clips, paused: ASIO if this build has it,
@@ -135,39 +152,107 @@ impl Player {
         std::mem::take(&mut self.arrangement_changed)
     }
 
-    pub fn add_track(&mut self) {
-        self.arrangement.add_track(self.next_track_id);
+    /// Carries out a command and makes it a step that can be undone.
+    pub fn edit(&mut self, command: &EditCommand) -> Result<(), AudioError> {
+        self.history.push(command, &mut self.arrangement)?;
+        if let Err(error) = self.check_clips(&self.arrangement.clips) {
+            self.history.cancel(&mut self.arrangement)?;
+            return Err(error);
+        }
+        self.finish_edit();
+        Ok(())
+    }
+
+    /// Takes back the last edit, if there is one.
+    pub fn undo(&mut self) -> Result<(), AudioError> {
+        self.history.undo(&mut self.arrangement)?;
+        if let Err(error) = self.check_clips(&self.arrangement.clips) {
+            self.history.redo(&mut self.arrangement)?;
+            return Err(error);
+        }
+        self.finish_edit();
+        Ok(())
+    }
+
+    /// Repeats the edit that was undone last, if there is one.
+    pub fn redo(&mut self) -> Result<(), AudioError> {
+        self.history.redo(&mut self.arrangement)?;
+        if let Err(error) = self.check_clips(&self.arrangement.clips) {
+            self.history.undo(&mut self.arrangement)?;
+            return Err(error);
+        }
+        self.finish_edit();
+        Ok(())
+    }
+
+    /// Whether there is something to undo and to redo.
+    pub fn history(&self) -> (bool, bool) {
+        (self.history.can_undo(), self.history.can_redo())
+    }
+
+    pub fn clear_history(&mut self) {
+        self.history.clear();
+        self.finish_edit();
+    }
+
+    /// Checks that the device can play these clips. An edit can bring back some that were
+    /// deleted or copied while another device was in use.
+    fn check_clips(&self, clips: &[Clip]) -> Result<(), AudioError> {
+        if self.backend.is_some() {
+            check_sample_rate(clips, self.engine.device_info().sample_rate)?;
+        }
+        Ok(())
+    }
+
+    /// Lets the plugins follow their tracks after an edit, and sends the result to the audio
+    /// thread.
+    fn finish_edit(&mut self) {
+        let exists = |track_id: &u64| self.arrangement.track(*track_id).is_some();
+        let removed = self.plugins.extract_if(.., |track_id, _| !exists(track_id));
+        for (track_id, mut plugin) in removed {
+            plugin.slot.close_editor();
+            self.parked.insert(track_id, plugin);
+            self.changed_plugins.push(track_id);
+        }
+        let restored = self.parked.extract_if(.., |track_id, _| exists(track_id));
+        for (track_id, plugin) in restored {
+            self.plugins.insert(track_id, plugin);
+            self.changed_plugins.push(track_id);
+        }
+        let forgotten: Vec<LoadedPlugin> = self
+            .parked
+            .extract_if(.., |track_id, _| !self.history.can_restore_track(*track_id))
+            .map(|(_, plugin)| plugin)
+            .collect();
+        for plugin in forgotten {
+            self.close_plugin(plugin);
+        }
+        // A plugin that has been parked may have failed since then.
+        for track in &mut self.arrangement.tracks {
+            if !self.plugins.contains_key(&track.id) {
+                track.plugin = None;
+            }
+        }
+        self.changed();
+    }
+
+    pub fn add_track(&mut self) -> Result<(), AudioError> {
+        let track = self.arrangement.new_track(self.next_track_id);
         self.next_track_id += 1;
-        self.changed();
+        self.edit(&EditCommand::InsertTrack {
+            index: self.arrangement.tracks.len(),
+            track,
+            clips: Vec::new(),
+        })
     }
 
-    /// Removes a track with its clips and its plugin.
-    pub fn remove_track(&mut self, track_id: u64) {
-        self.unload_plugin(track_id);
-        self.arrangement.remove_track(track_id);
-        let clips = &self.arrangement.clips;
-        self.samples
-            .retain(|id, _| clips.iter().any(|clip| clip.id == *id));
-        self.changed();
-    }
-
-    /// Changes a track's settings, unless it has been removed in the meantime.
+    /// Changes a track's settings, unless it has been removed in the meantime. These changes
+    /// cannot be undone.
     pub fn edit_track(&mut self, track_id: u64, edit: impl FnOnce(&mut Track)) {
         if let Some(track) = self.arrangement.track_mut(track_id) {
             edit(track);
             self.changed();
         }
-    }
-
-    pub fn set_bpm(&mut self, bpm: f64) {
-        self.arrangement.set_bpm(bpm);
-        self.changed();
-    }
-
-    /// See [`Arrangement::set_loop_range`].
-    pub fn set_loop_range(&mut self, range: Option<TimeSelection>) {
-        self.arrangement.set_loop_range(range);
-        self.changed();
     }
 
     /// Chooses the track whose plugin is part of the telemetry.
@@ -220,31 +305,37 @@ impl Player {
             return Err(AudioError::TrackNotFound);
         }
         let clip = Clip {
-            id: self.next_clip_id,
+            id: self.arrangement.new_clip_id(),
             track_id,
             start_beat: start_beat.max(0.0),
             length_beats: samples_to_beats(samples.len(), self.arrangement.bpm, sample_rate),
             source_path,
+            source_id: self.next_source_id,
+            source_samples: samples.len(),
             offset_samples: 0,
             sample_rate,
             peak: Arc::new(peaks(&samples)),
         };
-        if self.backend.is_some() {
-            let device = self.engine.device_info().sample_rate;
-            check_sample_rate(std::slice::from_ref(&clip), device)?;
-        }
-        self.next_clip_id += 1;
+        // Before it becomes an edit, which would replace what can be redone.
+        self.check_clips(std::slice::from_ref(&clip))?;
+        self.next_source_id += 1;
         let id = clip.id;
-        self.samples.insert(id, Arc::new(samples));
-        self.arrangement.clips.push(clip);
-        self.changed();
+        self.users
+            .insert(clip.source_id, Arc::downgrade(&clip.peak));
+        self.samples.insert(clip.source_id, Arc::new(samples));
+        self.edit(&EditCommand::PutClips { clips: vec![clip] })?;
         Ok(id)
     }
 
-    pub fn remove_clip(&mut self, clip_id: u64) {
-        self.arrangement.clips.retain(|clip| clip.id != clip_id);
-        self.samples.remove(&clip_id);
-        self.changed();
+    /// Frees the audio that no clip can use any more.
+    fn drop_unused_audio(&mut self) {
+        self.users.retain(|source_id, peak| {
+            let used = peak.strong_count() > 0;
+            if !used {
+                self.samples.remove(source_id);
+            }
+            used
+        });
     }
 
     /// Loads a plugin and puts it on a track in place of the current one, which is kept if
@@ -291,12 +382,16 @@ impl Player {
             track.plugin = None;
         }
         plugin.slot.close_editor();
+        self.close_plugin(plugin);
+        self.changed();
+    }
+
+    /// Shuts a plugin down, as soon as the audio thread has given it back.
+    fn close_plugin(&mut self, mut plugin: LoadedPlugin) {
         match plugin.processor.take() {
-            // It has not been sent yet.
             Some(processor) => plugin.slot.close(processor),
             None => self.closing.push(plugin),
         }
-        self.changed();
     }
 
     /// Does nothing if the plugin has been unloaded in the meantime, like the methods below.
@@ -342,10 +437,17 @@ impl Player {
     /// changed.
     pub fn update(&mut self) -> Vec<u64> {
         self.sync();
-        self.plugins
-            .iter_mut()
-            .filter_map(|(track_id, plugin)| plugin.slot.update().then_some(*track_id))
-            .collect()
+        self.drop_unused_audio();
+        for plugin in self.parked.values_mut() {
+            plugin.slot.update();
+        }
+        let mut changed = std::mem::take(&mut self.changed_plugins);
+        for (track_id, plugin) in &mut self.plugins {
+            if plugin.slot.update() && !changed.contains(track_id) {
+                changed.push(*track_id);
+            }
+        }
+        changed
     }
 
     pub fn engine(&self) -> &PlaybackEngine {
@@ -372,7 +474,7 @@ impl Player {
     fn sync(&mut self) {
         self.collect_plugins();
         if self.snapshot_outdated && self.backend.is_some() && self.engine.is_ready_for_snapshot() {
-            // Only fails if a clip has another sample rate, which `add_clip` and `switch`
+            // Only fails if a clip has another sample rate, which `check_clips` and `switch`
             // do not let happen.
             let result = self.send_snapshot();
             debug_assert!(result.is_ok());
@@ -415,6 +517,8 @@ impl Player {
                 // Still in use, so it goes along with the next snapshot.
                 plugin.processor = Some(processor);
                 self.snapshot_outdated = true;
+            } else if let Some(plugin) = self.parked.values_mut().find(|p| p.instance == instance) {
+                plugin.processor = Some(processor);
             }
         }
     }
@@ -484,35 +588,37 @@ impl Player {
         self.collect_plugins();
         let returned = self.engine.take_plugins();
         self.receive_plugins(returned);
-        let outdated: Vec<u64> = self
-            .plugins
-            .iter()
-            .filter(|(_, plugin)| plugin.slot.sample_rate() != sample_rate)
-            .map(|(track_id, _)| *track_id)
-            .collect();
         let mut result = Ok(());
-        for track_id in outdated {
-            let Some(plugin) = self.plugins.get_mut(&track_id) else {
-                continue;
+        self.plugins.retain(|track_id, plugin| {
+            let Err(error) = plugin.fit(sample_rate) else {
+                return true;
             };
-            let restarted = match plugin.processor.take() {
-                Some(processor) => plugin.slot.set_sample_rate(processor, sample_rate),
-                // Lost with a stream that did not shut down.
-                None => continue,
-            };
-            match restarted {
-                Ok(processor) => plugin.processor = Some(processor),
-                Err(error) => {
-                    self.plugins.remove(&track_id);
-                    if let Some(track) = self.arrangement.track_mut(track_id) {
-                        track.plugin = None;
-                    }
-                    self.arrangement_changed = true;
-                    result = result.and(Err(error.into()));
-                }
+            if let Some(track) = self.arrangement.track_mut(*track_id) {
+                track.plugin = None;
             }
-        }
+            self.arrangement_changed = true;
+            if result.is_ok() {
+                result = Err(error);
+            }
+            false
+        });
+        // If one of these fails, its track comes back without a plugin.
+        self.parked
+            .retain(|_, plugin| plugin.fit(sample_rate).is_ok());
         result
+    }
+}
+
+impl LoadedPlugin {
+    /// Restarts the plugin if it runs at another sample rate. The stream has to be closed.
+    fn fit(&mut self, sample_rate: u32) -> Result<(), AudioError> {
+        if self.slot.sample_rate() != sample_rate
+            // If there is none, it was lost with a stream that did not shut down.
+            && let Some(processor) = self.processor.take()
+        {
+            self.processor = Some(self.slot.set_sample_rate(processor, sample_rate)?);
+        }
+        Ok(())
     }
 }
 
@@ -523,7 +629,8 @@ impl Drop for Player {
         self.collect_plugins();
         let returned = self.engine.take_plugins();
         self.receive_plugins(returned);
-        for (_, mut plugin) in std::mem::take(&mut self.plugins) {
+        let parked = std::mem::take(&mut self.parked);
+        for (_, mut plugin) in std::mem::take(&mut self.plugins).into_iter().chain(parked) {
             if let Some(processor) = plugin.processor.take() {
                 plugin.slot.close(processor);
             }
@@ -573,7 +680,9 @@ impl AudioBackend for NoDevice {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
     use std::sync::Mutex;
+    use trackrust_core::edit::{Clipboard, EditError};
     use trackrust_core::message::{Telemetry, TelemetryReader, telemetry_channel};
     use trackrust_core::plugin::test_plugin::{self, GAIN_ID};
     #[cfg(windows)]
@@ -652,6 +761,18 @@ mod tests {
                 .unwrap();
         }
 
+        fn edit(&mut self, command: EditCommand) {
+            self.player.edit(&command).unwrap();
+        }
+
+        /// Lets the audio thread catch up with all changes and give back what it has retired.
+        fn settle(&mut self) {
+            for _ in 0..3 {
+                self.run();
+                self.player.update();
+            }
+        }
+
         fn install(&mut self, track_id: u64, sample_rate: u32) {
             let (slot, processor) = test_plugin::slot::<2>(sample_rate, MAX_BLOCK_FRAMES);
             self.player.install_plugin(track_id, slot, processor);
@@ -713,8 +834,8 @@ mod tests {
 
         fixture.player.edit_track(1, |track| track.set_gain(0.0));
         fixture.player.edit_track(2, |track| track.set_pan(1.0));
-        fixture.player.add_track();
-        fixture.player.set_bpm(60.0);
+        fixture.player.add_track().unwrap();
+        fixture.edit(EditCommand::SetBpm { bpm: 60.0 });
         for _ in 0..2 {
             fixture.run();
             fixture.player.update();
@@ -723,10 +844,201 @@ mod tests {
         assert_near(now.peak, 0.25);
         assert_eq!((now.track_count, now.bpm), (5, 60.0));
 
-        fixture.player.remove_track(2);
-        assert_eq!(fixture.player.samples.len(), 1);
+        fixture.edit(EditCommand::RemoveTrack { track_id: 2 });
         fixture.run();
         assert_eq!(fixture.run().peak, 0.0);
+    }
+
+    /// Every edit, and undoing and redoing it, gives the audio thread a new snapshot.
+    #[test]
+    fn edits_and_undoing_them_are_heard() {
+        let mut fixture = player(&[8_000]);
+        fixture.add_clip(1, 0.5, 8_000);
+        fixture.player.clear_history();
+        fixture.play();
+        let levels = |fixture: &mut Fixture| {
+            fixture.settle();
+            fixture
+                .player
+                .engine_mut()
+                .send(RtCommand::Seek(0))
+                .unwrap();
+            // Long enough for the level of the previous state to fall.
+            let mut now = Telemetry::default();
+            for _ in 0..40 {
+                now = fixture.run();
+            }
+            assert_eq!(now.position, 4_000);
+            [now.levels.get(0), now.levels.get(1)]
+        };
+        let there = [centred(0.5), 0.0];
+        assert_eq!(levels(&mut fixture), there);
+        assert_eq!(fixture.player.history(), (false, false));
+
+        // One beat is 4000 samples, and the clip has 10000.
+        fixture.edit(EditCommand::MoveClip {
+            clip_id: 1,
+            track_id: 2,
+            start_beat: 0.0,
+        });
+        assert_eq!(levels(&mut fixture), [0.0, centred(0.5)]);
+        fixture.edit(EditCommand::DeleteClips { ids: vec![1] });
+        assert_eq!(levels(&mut fixture), [0.0, 0.0]);
+        assert_eq!(fixture.player.history(), (true, false));
+
+        fixture.player.undo().unwrap();
+        assert_eq!(levels(&mut fixture), [0.0, centred(0.5)]);
+        fixture.player.undo().unwrap();
+        assert_eq!(levels(&mut fixture), there);
+        assert_eq!(fixture.player.history(), (false, true));
+        // There is nothing left, which is not an error.
+        fixture.player.undo().unwrap();
+        fixture.player.redo().unwrap();
+        fixture.player.redo().unwrap();
+        assert_eq!(levels(&mut fixture), [0.0, 0.0]);
+
+        let missing = EditCommand::DeleteClips { ids: vec![1] };
+        let result = fixture.player.edit(&missing);
+        assert_eq!(result, Err(AudioError::EditError(EditError::ClipNotFound)));
+    }
+
+    #[test]
+    fn audio_is_kept_as_long_as_a_clip_may_need_it() {
+        let mut fixture = player(&[8_000]);
+        fixture.add_clip(1, 0.5, 8_000);
+        fixture.edit(EditCommand::SplitClip {
+            clip_id: 1,
+            at_beat: 1.0,
+        });
+        let audio = |fixture: &mut Fixture| {
+            fixture.settle();
+            let samples = &fixture.player.samples;
+            let clips = &fixture.player.arrangement.clips;
+            assert!(clips.iter().all(|c| samples.contains_key(&c.source_id)));
+            samples.len()
+        };
+        assert_eq!(audio(&mut fixture), 1);
+        // The clipboard of the UI.
+        let copied = Clipboard::copy(&fixture.player.arrangement, &BTreeSet::from([2]));
+        fixture.edit(EditCommand::RemoveTrack { track_id: 1 });
+        assert_eq!(audio(&mut fixture), 1);
+        fixture.player.clear_history();
+        assert_eq!(audio(&mut fixture), 1);
+        fixture.edit(EditCommand::PasteClips {
+            clipboard: copied.clone(),
+            track_id: 2,
+            start_beat: 0.0,
+        });
+        fixture.play();
+        fixture.run();
+        assert_near(fixture.run().peak, centred(0.5));
+
+        fixture.player.undo().unwrap();
+        fixture.player.clear_history();
+        assert_eq!(audio(&mut fixture), 1);
+        drop(copied);
+        assert_eq!(audio(&mut fixture), 0);
+        assert!(fixture.player.users.is_empty());
+    }
+
+    /// Clips from the time before the device was changed can come back by undoing.
+    #[test]
+    fn undoing_does_not_bring_back_clips_that_cannot_be_played() {
+        let mut fixture = player(&[8_000, 16_000]);
+        fixture.add_clip(1, 0.5, 8_000);
+        let copied = Clipboard::copy(&fixture.player.arrangement, &BTreeSet::from([1]));
+        fixture.edit(EditCommand::DeleteClips { ids: vec![1] });
+        fixture.switch().unwrap();
+        fixture.add_clip(2, 0.25, 16_000);
+        fixture.player.undo().unwrap();
+        let before = fixture.player.arrangement.clone();
+        for _ in 0..2 {
+            let refused = fixture.player.undo();
+            assert!(matches!(refused, Err(AudioError::SampleRateMismatch(_))));
+            assert_eq!(fixture.player.history(), (true, true));
+        }
+        let paste = EditCommand::PasteClips {
+            clipboard: copied,
+            track_id: 1,
+            start_beat: 0.0,
+        };
+        assert!(fixture.player.edit(&paste).is_err());
+        assert_eq!(fixture.player.arrangement.clips, before.clips);
+        fixture.settle();
+        assert_eq!(fixture.run().peak, 0.0);
+    }
+
+    /// The same plugin instance returns, not a new one that has lost its settings.
+    #[test]
+    fn undoing_brings_plugins_back_as_they_were() {
+        let mut fixture = player(&[8_000, 16_000]);
+        fixture.add_clip(2, 0.5, 8_000);
+        fixture.install(2, 8_000);
+        fixture.player.set_plugin_param(2, GAIN_ID, 0.5).unwrap();
+        fixture.play();
+        fixture.settle();
+        assert_near(fixture.run().peak, centred(0.25));
+
+        fixture.player.changed_plugins.clear();
+        fixture.edit(EditCommand::RemoveTrack { track_id: 2 });
+        assert_eq!(fixture.player.update(), [2]);
+        assert!(fixture.player.plugin_status(2).is_none());
+        fixture.settle();
+        assert_eq!(fixture.player.parked.len(), 1);
+        assert!(fixture.player.closing.is_empty());
+
+        fixture.player.undo().unwrap();
+        assert_eq!(fixture.player.update(), [2]);
+        fixture.settle();
+        assert_eq!(fixture.player.arrangement().tracks[1].id, 2);
+        assert!(fixture.player.arrangement().tracks[1].plugin.is_some());
+        let gain = |fixture: &mut Fixture| {
+            let status = fixture.player.plugin_status(2).unwrap();
+            status.params[0].current
+        };
+        assert_eq!(gain(&mut fixture), 0.5);
+        assert_near(fixture.run().peak, centred(0.25));
+
+        // At once, while the audio thread still has the plugin.
+        fixture.player.redo().unwrap();
+        fixture.player.undo().unwrap();
+        fixture.settle();
+        assert_near(fixture.run().peak, centred(0.25));
+
+        // It follows the device even while its track is gone.
+        fixture.player.redo().unwrap();
+        fixture.settle();
+        fixture.switch().unwrap();
+        assert_eq!(fixture.player.parked[&2].slot.sample_rate(), 16_000);
+
+        // Once the track cannot be restored any more, its plugin is closed.
+        fixture.player.clear_history();
+        fixture.settle();
+        assert!(fixture.player.parked.is_empty() && fixture.player.closing.is_empty());
+        assert!(fixture.player.plugins.is_empty());
+    }
+
+    /// Undoing the creation of a track removes everything that was done to it since then.
+    #[test]
+    fn new_tracks_can_be_undone_with_their_plugin() {
+        let mut fixture = player(&[8_000]);
+        fixture.player.add_track().unwrap();
+        fixture.install(5, 8_000);
+        fixture.player.edit_track(5, |track| track.set_gain(0.5));
+        fixture.player.undo().unwrap();
+        fixture.settle();
+        assert_eq!(fixture.run().track_count, 4);
+        fixture.player.redo().unwrap();
+        let track = fixture.player.arrangement().tracks[4].clone();
+        assert_eq!((track.id, track.gain), (5, 0.5));
+        assert!(track.plugin.is_some() && fixture.player.plugin_status(5).is_some());
+
+        // Another edit takes the place of what could have been redone.
+        fixture.player.undo().unwrap();
+        fixture.player.add_track().unwrap();
+        fixture.settle();
+        assert_eq!(fixture.player.arrangement().tracks[4].id, 6);
+        assert!(fixture.player.parked.is_empty() && fixture.player.closing.is_empty());
     }
 
     #[test]
@@ -756,6 +1068,8 @@ mod tests {
     #[test]
     fn clips_only_play_at_their_own_sample_rate() {
         let mut fixture = player(&[8_000, 16_000]);
+        fixture.player.add_track().unwrap();
+        fixture.player.undo().unwrap();
         let result = fixture
             .player
             .add_clip(1, "folder/a.wav".into(), vec![0.5; 10], 44_100, 0.0);
@@ -765,6 +1079,7 @@ mod tests {
         let message = error.to_string();
         assert!(message.contains("a.wav is 44100 Hz") && message.contains("8000 Hz"));
         assert!(fixture.player.arrangement().clips.is_empty());
+        assert_eq!(fixture.player.history(), (false, true));
 
         // A device with another rate is refused, and playback goes on as before.
         fixture.add_clip(1, 0.5, 8_000);
@@ -807,8 +1122,6 @@ mod tests {
 
         let missing = Path::new("missing.wav");
         assert!(fixture.player.import_clip(1, missing, 0.0).is_err());
-        fixture.player.remove_clip(1);
-        assert!(fixture.player.arrangement().clips.is_empty());
         assert_eq!(
             fixture
                 .player
@@ -874,11 +1187,9 @@ mod tests {
         for _ in 0..5 {
             fixture.install(1, 8_000);
         }
-        fixture.player.remove_track(1);
-        for _ in 0..3 {
-            fixture.run();
-            fixture.player.update();
-        }
+        fixture.edit(EditCommand::RemoveTrack { track_id: 1 });
+        fixture.player.clear_history();
+        fixture.settle();
         assert!(fixture.player.closing.is_empty() && fixture.player.plugins.is_empty());
         assert_eq!(fixture.run().track_count, 3);
     }
@@ -961,7 +1272,7 @@ mod tests {
         assert_eq!(player.open(|_, _| {}), Err(AudioError::DeviceNotFound));
         assert!(player.engine_mut().send(RtCommand::Play).is_err());
         assert!(!reader.read().playing);
-        player.add_track();
+        player.add_track().unwrap();
         let added = player.add_clip(1, "a.wav".into(), vec![0.5; 10], 44_100, 0.0);
         assert!(added.is_ok());
         assert_eq!(player.arrangement().tracks.len(), 5);

@@ -498,6 +498,8 @@ mod tests {
             start_beat: 0.0,
             length_beats: samples_to_beats(source.len(), arrangement.bpm, RATE),
             source_path: "a.wav".into(),
+            source_id: 1,
+            source_samples: source.len(),
             offset_samples: 0,
             sample_rate: RATE,
             peak: Arc::default(),
