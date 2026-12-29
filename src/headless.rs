@@ -22,7 +22,10 @@ pub fn run(path: Option<&Path>) -> Result<(), AudioError> {
     // Nobody reads the telemetry here.
     let (telemetry, _) = telemetry_channel();
     let mut player = Player::new(telemetry);
-    let track_id = player.arrangement().tracks[0].id;
+    let first = player.arrangement().tracks.first();
+    let track_id = first
+        .map(|track| track.id)
+        .ok_or(AudioError::TrackNotFound)?;
     if let Some(path) = path {
         player.import_clip(track_id, path, 0.0)?;
     }

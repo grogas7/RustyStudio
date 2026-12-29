@@ -134,7 +134,8 @@ impl MasterChain {
             for sample in frame.iter_mut().filter(|sample| !sample.is_finite()) {
                 *sample = 0.0;
             }
-            let peak = frame[0].abs().max(frame[1].abs());
+            let [left, right] = *frame;
+            let peak = left.abs().max(right.abs());
             if peak * self.reduction > LIMITER_CEILING {
                 self.reduction = LIMITER_CEILING / peak;
             }

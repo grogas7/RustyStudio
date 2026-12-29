@@ -683,8 +683,9 @@ impl StripState {
         // A sudden change would be heard as a click.
         let [mut left, mut right] = self.gains;
         let step = 1.0 / master.len().max(1) as f32;
-        let left_step = (self.target_gains[0] - left) * step;
-        let right_step = (self.target_gains[1] - right) * step;
+        let [left_target, right_target] = self.target_gains;
+        let left_step = (left_target - left) * step;
+        let right_step = (right_target - right) * step;
         let mut peaks = [0.0_f32; 2];
         for (sum, sides) in master.iter_mut().zip(output) {
             left += left_step;
@@ -801,7 +802,7 @@ impl TrackState {
             // Has both sides, unlike clips.
             match processor {
                 Some(processor) => processor.process_stereo(sound, output),
-                None => output.copy_from_slice(sound),
+                None => copy(sound, output),
             }
         } else if let Some(processor) = processor {
             processor.process(input, output);
@@ -910,9 +911,17 @@ impl BusState {
         if let Some(processor) = plugin.and_then(|plugin| plugin.processor.get_mut().as_mut()) {
             processor.process_stereo(input, output);
         } else {
-            output.copy_from_slice(input);
+            copy(input, output);
         }
         self.strip.finish(level_fall, master);
+    }
+}
+
+/// Copies as much as there is room for. Both are equally long, but `copy_from_slice` would panic if
+/// that ever changed.
+fn copy(from: &[f32], to: &mut [f32]) {
+    for (to, from) in to.iter_mut().zip(from) {
+        *to = *from;
     }
 }
 

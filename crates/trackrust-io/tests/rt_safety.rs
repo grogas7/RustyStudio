@@ -2,7 +2,9 @@
 //!
 //! This is an integration test so that its global allocator does not affect the unit
 //! tests. `assert_no_alloc` aborts the test process on a violation, which includes freeing
-//! memory. It is inactive in release builds, so run this without `--release`.
+//! memory. That works in debug and in release builds alike, and
+//! `a_violation_is_noticed` makes sure that it does. Release builds matter as well: the compiler
+//! may remove allocations there, but plugins and libraries can behave differently, too.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -84,6 +86,36 @@ fn with_plugins(
         snapshot.set_plugin(StripId::Track(track_id), track_id + 10, plugin);
     }
     snapshot
+}
+
+/// The name of the variable that makes [`violate`] do its work.
+const VIOLATE: &str = "TRACKRUST_TEST_VIOLATION";
+
+/// Does what is forbidden, but only in the process that the next test starts.
+#[test]
+#[ignore = "ends the process, see `a_violation_is_noticed`"]
+fn violate() {
+    let Ok(kind) = std::env::var(VIOLATE) else {
+        return;
+    };
+    let mut kept = Some(std::hint::black_box(vec![0_u8; 100]));
+    assert_no_alloc(|| match &*kind {
+        "allocate" => drop(std::hint::black_box(vec![1_u8; 100])),
+        "free" => drop(kept.take()),
+        _ => {}
+    });
+}
+
+/// If the check were switched off, all other tests here would pass without proving anything.
+#[test]
+fn a_violation_is_noticed() {
+    let violate = |kind: &str| {
+        let mut test = std::process::Command::new(std::env::current_exe().unwrap());
+        test.args(["--exact", "violate", "--ignored"]);
+        test.env(VIOLATE, kind).output().unwrap().status.success()
+    };
+    assert!(violate("nothing"));
+    assert!(!violate("allocate") && !violate("free"));
 }
 
 #[test]

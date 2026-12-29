@@ -338,7 +338,8 @@ impl PianoRoll {
         if !response.dragged()
             && let Some(velocity) = self.velocity.take()
         {
-            let is_new = |index: &usize| clip.notes[*index].velocity != velocity;
+            let note = |index: &usize| clip.notes.get(*index);
+            let is_new = |index| note(index).is_some_and(|note| note.velocity != velocity);
             if self.selected.iter().any(is_new) {
                 commands.push(AudioCommand::Edit(EditCommand::SetNotesVelocity {
                     clip_id: clip.id,
@@ -554,7 +555,7 @@ impl PianoRoll {
             let clip_id = clip.id;
             let edits: Vec<EditCommand> = changed
                 .iter()
-                .filter(|(index, note)| clip.notes[*index] != *note)
+                .filter(|(index, note)| clip.notes.get(*index).is_some_and(|old| old != note))
                 .map(|(index, note)| match drag.kind {
                     DragKind::Move => EditCommand::MoveNote {
                         clip_id,

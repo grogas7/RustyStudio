@@ -7,6 +7,7 @@
 pub mod arrangement;
 pub mod automation;
 pub mod edit;
+pub mod error;
 pub mod files;
 pub mod instrument;
 pub mod master;

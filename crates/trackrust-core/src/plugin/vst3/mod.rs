@@ -797,9 +797,9 @@ fn read_params(controller: &ComPtr<IEditController>) -> Vec<Param> {
             {
                 return None;
             }
-            let length = info.title.iter().position(|c| *c == 0);
-            let title = &info.title[..length.unwrap_or(info.title.len())];
-            let name = String::from_utf16_lossy(title);
+            // Ends at the first null, or fills the whole array.
+            let title: Vec<u16> = info.title.into_iter().take_while(|c| *c != 0).collect();
+            let name = String::from_utf16_lossy(&title);
             if is_midi_placeholder(&name) {
                 return None;
             }
@@ -1098,7 +1098,12 @@ impl BusBuffers {
         }
         let mut rest = self.channels.as_mut_slice();
         for (index, (bus, size)) in self.buses.iter_mut().zip(&self.sizes).enumerate() {
-            let (channels, others) = rest.split_at_mut((*size).min(rest.len()));
+            // Always succeeds, because `new` has made room for all of them.
+            let Some((channels, others)) = rest.split_at_mut_checked(*size) else {
+                bus.__field0.channelBuffers32 = ptr::null_mut();
+                rest = &mut [];
+                continue;
+            };
             rest = others;
             // One bit per channel. The buses after the main one are always silent.
             bus.silenceFlags = if index == 0 { 0 } else { u64::MAX };
@@ -1120,9 +1125,9 @@ impl BusBuffers {
 
 #[cfg(all(test, feature = "test-plugin"))]
 mod tests {
-    use super::test_plugin::{
-        EDITOR_GAIN, EDITOR_NEW_SIZE, GAIN_ID, METER_ID, MIDI_ID, MODE_ID, object_count,
-    };
+    #[cfg(windows)]
+    use super::test_plugin::{EDITOR_GAIN, EDITOR_NEW_SIZE};
+    use super::test_plugin::{GAIN_ID, METER_ID, MIDI_ID, MODE_ID, object_count};
     use super::*;
 
     const BLOCK: usize = 4;

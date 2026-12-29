@@ -652,9 +652,10 @@ impl Arrangement {
 
 /// See [`Arrangement::put_clip`].
 fn put<T>(clips: &mut Vec<T>, clip: T, id: impl Fn(&T) -> u64) {
-    match clips.binary_search_by_key(&id(&clip), &id) {
-        Ok(index) => clips[index] = clip,
-        Err(index) => clips.insert(index, clip),
+    let index = clips.partition_point(|other| id(other) < id(&clip));
+    match clips.get_mut(index).filter(|other| id(other) == id(&clip)) {
+        Some(same) => *same = clip,
+        None => clips.insert(index, clip),
     }
 }
 

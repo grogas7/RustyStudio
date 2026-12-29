@@ -169,9 +169,11 @@ fn play(
     // Plays up to an offset in the block.
     let mut play_to = |processor: &mut InstrumentProcessor, offset: usize| {
         let frames = offset.saturating_sub(done).min(block.len());
-        let (now, rest) = std::mem::take(&mut block).split_at_mut(frames);
-        processor.process(now);
-        block = rest;
+        // Always succeeds, as this is no more than what is left.
+        if let Some((now, rest)) = std::mem::take(&mut block).split_at_mut_checked(frames) {
+            processor.process(now);
+            block = rest;
+        }
         done += frames;
     };
     for segment in segments {

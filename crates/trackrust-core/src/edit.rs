@@ -220,7 +220,15 @@ impl fmt::Display for EditError {
     }
 }
 
-impl std::error::Error for EditError {}
+impl std::error::Error for EditError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Mixer(error) => Some(error),
+            Self::Automation(error) => Some(error),
+            _ => None,
+        }
+    }
+}
 
 impl EditCommand {
     /// Several commands as one step. One alone stays as it is.
@@ -412,7 +420,9 @@ impl EditCommand {
                 }
                 let clip = clip_with_notes(arrangement, *clip_id, note_indices)?;
                 for index in note_indices {
-                    clip.notes[*index].velocity = *velocity;
+                    if let Some(note) = clip.notes.get_mut(*index) {
+                        note.velocity = *velocity;
+                    }
                 }
             }
             Self::SetClipName { clip_id, name } => {

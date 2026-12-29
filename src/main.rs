@@ -10,10 +10,10 @@
 
 mod headless;
 
-use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use trackrust_core::error::TrackRustError;
 use trackrust_core::files::AppFolders;
 use trackrust_core::message::{command_channel, event_channel, telemetry_channel};
 use trackrust_core::plugin::{SCAN_ARGUMENT, run_scanner};
@@ -47,7 +47,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn run_window(path: Option<PathBuf>) -> Result<(), Box<dyn Error>> {
+fn run_window(path: Option<PathBuf>) -> Result<(), TrackRustError> {
     // Without them, nothing is autosaved and the settings do not last.
     let folders = AppFolders::of_user();
     let (settings, problem) = match &folders {
@@ -90,11 +90,12 @@ fn run_window(path: Option<PathBuf>) -> Result<(), Box<dyn Error>> {
             TrackRustApp::set_up(&cc.egui_ctx);
             Ok(Box::new(app))
         }),
-    )?;
+    )
+    .map_err(|error| TrackRustError::Window(error.to_string()))?;
 
     // Closing the window dropped the command sender, which ends the control thread once
     // it has closed the audio stream.
     control
         .join()
-        .map_err(|_| "the audio control thread panicked".into())
+        .map_err(|_| TrackRustError::Stopped("the audio control thread"))
 }

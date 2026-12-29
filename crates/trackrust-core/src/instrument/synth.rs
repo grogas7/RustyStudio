@@ -481,7 +481,7 @@ impl Synth {
         }
         match param_id {
             WAVEFORM => {
-                self.waveforms = [self.waveforms[1]; 2];
+                self.waveforms = [self.waveform(); 2];
                 self.mix = Ramp::new(1.0);
             }
             CUTOFF => self.filter_g = self.g_at(self.cutoff.now),
@@ -499,8 +499,8 @@ impl Synth {
         match param_id {
             WAVEFORM => {
                 let new = Waveform::from_value(value);
-                if self.waveforms[1] != new {
-                    self.waveforms = [self.waveforms[1], new];
+                if self.waveform() != new {
+                    self.waveforms = [self.waveform(), new];
                     self.mix = Ramp {
                         target: 1.0,
                         ..Ramp::new(0.0)
@@ -517,6 +517,12 @@ impl Synth {
                 }
             }
         }
+    }
+
+    /// The new waveform, if one is fading into another.
+    fn waveform(&self) -> Waveform {
+        let [_, new] = self.waveforms;
+        new
     }
 
     fn ramp(&mut self, param_id: u32) -> Option<&mut Ramp> {
@@ -579,7 +585,7 @@ impl Synth {
         }
         if !self.mix.is_moving() && self.mix.now == 1.0 {
             // Takes effect with the next frames.
-            self.waveforms = [self.waveforms[1]; 2];
+            self.waveforms = [self.waveform(); 2];
         }
     }
 

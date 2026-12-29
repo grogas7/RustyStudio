@@ -306,11 +306,14 @@ impl IAttributeListTrait for Attributes {
                 let Attribute::String(from) = attribute else {
                     return false;
                 };
-                let length = from.len().min(capacity);
-                let to = slice::from_raw_parts_mut(string, length);
-                to.copy_from_slice(&from[..length]);
+                let to = slice::from_raw_parts_mut(string, from.len().min(capacity));
+                for (to, from) in to.iter_mut().zip(from) {
+                    *to = *from;
+                }
                 // Cut off what does not fit.
-                to[length - 1] = 0;
+                if let Some(last) = to.last_mut() {
+                    *last = 0;
+                }
                 true
             })
         }
@@ -403,12 +406,17 @@ impl IBStreamTrait for Stream {
         }
         let mut data = lock(&self.data);
         let start = self.position.get();
-        let end = start + count;
+        let Some(end) = start.checked_add(count) else {
+            return kInvalidArgument;
+        };
         if data.len() < end {
             data.resize(end, 0);
         }
+        let Some(to) = data.get_mut(start..end) else {
+            return kInvalidArgument;
+        };
         unsafe {
-            data[start..end].copy_from_slice(slice::from_raw_parts(buffer.cast(), count));
+            ptr::copy_nonoverlapping(buffer.cast(), to.as_mut_ptr(), count);
             if let Some(written) = written.as_mut() {
                 *written = bytes;
             }

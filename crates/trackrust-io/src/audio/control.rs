@@ -1,10 +1,10 @@
 //! The control thread: owns the engine and carries out the UI's commands.
 
-use std::io;
 use std::path::{Path, PathBuf};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use trackrust_core::error::TrackRustError;
 use trackrust_core::message::{
     AudioCommand, AudioEvent, BackendKind, CommandReceiver, EventSender, Preferences,
     ProjectStatus, TelemetryWriter,
@@ -22,6 +22,7 @@ const UPDATE_INTERVAL: Duration = Duration::from_millis(10);
 
 /// The longest that window messages may keep the thread from its other work at a time. Some
 /// plugins repaint their editor without end.
+#[cfg(windows)]
 const MAX_MESSAGE_TIME: Duration = Duration::from_millis(50);
 
 /// What the control thread begins with.
@@ -52,31 +53,31 @@ pub fn spawn_control_thread(
     commands: CommandReceiver,
     events: EventSender,
     telemetry: TelemetryWriter,
-) -> io::Result<JoinHandle<()>> {
-    thread::Builder::new()
-        .name("audio-control".into())
-        .spawn(move || {
-            let mut control = Control {
-                player: Player::new(telemetry),
-                events,
-                scan: None,
-                history: (false, false),
-                project: None,
-            };
-            control.open(&options);
-            loop {
-                match commands.recv_timeout(UPDATE_INTERVAL) {
-                    Ok(command) => control.handle(command),
-                    Err(error) if error.is_timeout() => {}
-                    Err(_) => break,
-                }
-                control.update();
+) -> Result<JoinHandle<()>, TrackRustError> {
+    let thread = thread::Builder::new().name("audio-control".into());
+    let thread = thread.spawn(move || {
+        let mut control = Control {
+            player: Player::new(telemetry),
+            events,
+            scan: None,
+            history: (false, false),
+            project: None,
+        };
+        control.open(&options);
+        loop {
+            match commands.recv_timeout(UPDATE_INTERVAL) {
+                Ok(command) => control.handle(command),
+                Err(error) if error.is_timeout() => {}
+                Err(_) => break,
             }
-            // Closes the editor and unloads the plugin, which has to come before the end of
-            // all plugins.
-            drop(control);
-            plugin::shut_down();
-        })
+            control.update();
+        }
+        // Closes the editor and unloads the plugin, which has to come before the end of
+        // all plugins.
+        drop(control);
+        plugin::shut_down();
+    })?;
+    Ok(thread)
 }
 
 /// Handles pending messages for windows that belong to this thread: plugin editors, and
@@ -88,7 +89,7 @@ fn handle_window_messages() {
         DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage,
     };
 
-    let start = Instant::now();
+    let start = std::time::Instant::now();
     // SAFETY: `message` is valid for writes, and the other functions only read a
     // message that `PeekMessageW` has filled in.
     unsafe {
@@ -133,21 +134,21 @@ impl Control {
         if let (Some(path), Some(track_id)) = (audio, first_track)
             && let Err(error) = self.player.import_clip(track_id, path, 0.0)
         {
-            self.report(&error);
+            self.report(error);
         }
         let mut result = self.open_device(options);
         if let (Err(error), (true, _)) = (&result, self.player.history()) {
             // Probably no device runs at the file's sample rate. Go on without it.
-            self.report(error);
+            self.report(error.clone());
             result = self.player.undo().and_then(|()| self.open_device(options));
         }
         if let Err(error) = result {
-            self.report(&error);
+            self.report(error);
         }
         if let Some(port) = &options.midi_input
             && let Err(error) = self.player.select_midi_input(Some(port))
         {
-            self.report(&error);
+            self.report(error);
         }
         // The user has not done anything yet.
         self.player.clear_history();
@@ -160,7 +161,7 @@ impl Control {
         match self.player.find_recoverable() {
             Ok(found) if found.is_empty() => {}
             Ok(found) => self.emit(AudioEvent::RecoveryFound(found)),
-            Err(error) => self.report(&error),
+            Err(error) => self.report(error),
         }
         if let Some(path) = project {
             let path = std::path::absolute(path).unwrap_or(path.to_owned());
@@ -209,10 +210,13 @@ impl Control {
         }
         self.update_midi();
         if let Err(error) = self.player.update_recording() {
-            self.report(&error);
+            self.report(error);
         }
         if let Err(error) = self.player.autosave_if_due() {
             self.emit(AudioEvent::Error(format!("Could not autosave: {error}")));
+        }
+        if let Some(problem) = self.player.take_problem() {
+            self.report(problem);
         }
         // A recording may have become a clip.
         self.announce_changes();
@@ -225,7 +229,7 @@ impl Control {
             self.announce_midi_inputs();
         }
         if let Err(error) = result {
-            self.report(&error);
+            self.report(error);
         }
     }
 
@@ -453,7 +457,7 @@ impl Control {
         };
         self.announce_changes();
         if let Err(error) = result {
-            self.report(&error);
+            self.report(error);
         }
     }
 
@@ -544,7 +548,9 @@ impl Control {
         }
     }
 
-    fn report(&self, error: &AudioError) {
+    /// Tells the user what went wrong, as a message in the window.
+    fn report(&self, error: impl Into<TrackRustError>) {
+        let error: TrackRustError = error.into();
         self.emit(AudioEvent::Error(error.to_string()));
     }
 
@@ -560,10 +566,11 @@ mod tests {
 
     use trackrust_core::arrangement::Arrangement;
     use trackrust_core::edit::EditCommand;
-    use trackrust_core::message::{EventReceiver, event_channel, telemetry_channel};
+    use trackrust_core::message::{DeviceInfo, EventReceiver, event_channel, telemetry_channel};
     use trackrust_core::project::Project;
 
     use super::*;
+    use crate::audio::{AudioBackend, AudioCallback};
 
     /// A control thread without a thread, and without any device.
     fn control() -> (Control, EventReceiver) {
@@ -706,6 +713,362 @@ mod tests {
         control.handle(AudioCommand::OpenProject { path: path.clone() });
         assert_eq!(about_project(&events), [opened, status(Some(&path), false)]);
         assert_eq!(control.player.arrangement().bpm, 99.0);
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// A device that is there but never asks for any sound.
+    struct SilentDevice;
+
+    impl AudioBackend for SilentDevice {
+        fn start(&mut self, _: AudioCallback) -> Result<(), AudioError> {
+            Ok(())
+        }
+        fn stop(&mut self) -> Result<(), AudioError> {
+            Ok(())
+        }
+        fn set_buffer_size(&mut self, frames: u32) -> Result<(), AudioError> {
+            Err(AudioError::BufferSizeNotSupported { frames })
+        }
+        fn reported_latency(&self) -> Duration {
+            Duration::ZERO
+        }
+        fn device_info(&self) -> DeviceInfo {
+            DeviceInfo {
+                name: "silent".into(),
+                sample_rate: 48_000,
+                channels: 2,
+                buffer_size: 256,
+                backend_name: "test".into(),
+            }
+        }
+    }
+
+    /// Whatever arrives, however little sense it makes, ends up as a message in the window or is
+    /// ignored. The arrangement stays valid, and the next command works.
+    #[test]
+    fn malformed_commands_are_reported_and_change_nothing() {
+        use trackrust_core::automation::AutomationTarget as Target;
+        use trackrust_core::midi::MidiNote;
+
+        const NOBODY: u64 = 99;
+        let folder = folder("malformed");
+        let (telemetry, _) = telemetry_channel();
+        let (sender, events) = event_channel();
+        let devices = Box::new(|_| Ok(Box::new(SilentDevice) as Box<dyn AudioBackend>));
+        let mut control = Control {
+            player: Player::with_backends(telemetry, devices),
+            events: sender,
+            scan: None,
+            history: (false, false),
+            project: None,
+        };
+        control.open(&StartOptions::default());
+        for command in [
+            AudioCommand::AddBus { name: "".into() },
+            AudioCommand::Edit(EditCommand::AddMidiClip {
+                track_id: 1,
+                start_beat: 0.0,
+                length_beats: 4.0,
+                name: "Notes".into(),
+            }),
+            AudioCommand::Edit(EditCommand::AddAutomationPoint {
+                target: Target::TrackGain(1),
+                beat: 0.0,
+                value: 0.0,
+            }),
+        ] {
+            control.handle(command);
+        }
+        let errors = |events: &EventReceiver| -> Vec<String> {
+            let texts = events.try_iter().filter_map(|event| match event {
+                AudioEvent::Error(text) | AudioEvent::ProjectFailed(text) => Some(text),
+                _ => None,
+            });
+            texts.collect()
+        };
+        assert!(errors(&events).is_empty());
+        let before = control.player.arrangement().clone();
+
+        let plugin = PluginDescriptor {
+            format: plugin::PluginFormat::Clap,
+            id: "nobody.knows.this".into(),
+            name: "Missing".into(),
+            vendor: String::new(),
+            version: String::new(),
+            path: folder.join("missing.clap"),
+        };
+        let point = |target, index| EditCommand::MoveAutomationPoint {
+            target,
+            index,
+            beat: 1.0,
+            value: 0.0,
+        };
+        let note = |pitch, length_beats| EditCommand::AddNote {
+            clip_id: 1,
+            note: MidiNote {
+                pitch,
+                velocity: 100,
+                start_beat: 0.0,
+                length_beats,
+                channel: 0,
+            },
+        };
+        let reported = [
+            AudioCommand::Edit(point(Target::TrackGain(1), 5)),
+            AudioCommand::Edit(point(Target::TrackGain(1), usize::MAX)),
+            AudioCommand::Edit(point(Target::BusGain(NOBODY), 0)),
+            AudioCommand::Edit(EditCommand::DeleteAutomationPoint {
+                target: Target::TrackGain(1),
+                index: 1,
+            }),
+            AudioCommand::Edit(EditCommand::AddAutomationPoint {
+                target: Target::MasterGain,
+                beat: f64::NAN,
+                value: 0.0,
+            }),
+            AudioCommand::Edit(EditCommand::AddAutomationPoint {
+                target: Target::InstrumentParam {
+                    track_id: 1,
+                    param_id: 77,
+                },
+                beat: 0.0,
+                value: 0.0,
+            }),
+            AudioCommand::Edit(EditCommand::MoveClip {
+                clip_id: 1,
+                track_id: NOBODY,
+                start_beat: 0.0,
+            }),
+            AudioCommand::Edit(EditCommand::MoveClip {
+                clip_id: 1,
+                track_id: 1,
+                start_beat: f64::INFINITY,
+            }),
+            AudioCommand::Edit(EditCommand::DeleteClips { ids: vec![NOBODY] }),
+            AudioCommand::Edit(EditCommand::SplitClip {
+                clip_id: 1,
+                at_beat: 400.0,
+            }),
+            AudioCommand::Edit(note(200, 1.0)),
+            AudioCommand::Edit(note(60, -1.0)),
+            AudioCommand::Edit(EditCommand::DeleteNotes {
+                clip_id: 1,
+                note_indices: vec![3],
+            }),
+            AudioCommand::Edit(EditCommand::RemoveTrack { track_id: NOBODY }),
+            AudioCommand::Edit(EditCommand::SetBpm { bpm: f64::NAN }),
+            // One bad part spoils the whole.
+            AudioCommand::Edit(EditCommand::Batch {
+                commands: vec![
+                    EditCommand::SetBpm { bpm: 90.0 },
+                    EditCommand::DeleteClips { ids: vec![NOBODY] },
+                ],
+            }),
+            AudioCommand::ImportClip {
+                track_id: 1,
+                path: folder.join("missing.wav"),
+                start_beat: 0.0,
+            },
+            AudioCommand::AddSend {
+                track_id: NOBODY,
+                bus_id: 1,
+            },
+            AudioCommand::AddSend {
+                track_id: 1,
+                bus_id: NOBODY,
+            },
+            AudioCommand::SetTrackPlugin {
+                track_id: NOBODY,
+                plugin: plugin.clone(),
+            },
+            AudioCommand::SetTrackPlugin {
+                track_id: 1,
+                plugin: plugin.clone(),
+            },
+            AudioCommand::SetBusPlugin { bus_id: 1, plugin },
+            AudioCommand::SetBufferSize(0),
+            AudioCommand::SetMidiInputPort {
+                port: Some("Nobody's keyboard".into()),
+            },
+            AudioCommand::StartRecord,
+            AudioCommand::OpenProject {
+                path: PathBuf::new(),
+            },
+            AudioCommand::OpenProject {
+                path: folder.clone(),
+            },
+            AudioCommand::SaveProject {
+                path: PathBuf::new(),
+            },
+            AudioCommand::SaveProject {
+                path: folder.clone(),
+            },
+        ];
+        for command in reported {
+            let name = format!("{command:?}");
+            control.handle(command);
+            control.update();
+            let errors = errors(&events);
+            assert_eq!(errors.len(), 1, "{name}: {errors:?}");
+            // Short enough for the line at the bottom of the window.
+            assert!((5..300).contains(&errors[0].len()), "{errors:?}");
+            assert_eq!(*control.player.arrangement(), before, "{name}");
+        }
+
+        // The track or plugin may just have been removed, so these are no errors. Values that make
+        // no sense leave things as they are.
+        let ignored = [
+            AudioCommand::SetTrackGain {
+                track_id: NOBODY,
+                gain: 1.0,
+            },
+            AudioCommand::SetTrackGain {
+                track_id: 1,
+                gain: f32::NAN,
+            },
+            AudioCommand::SetTrackPan {
+                track_id: 1,
+                pan: f32::INFINITY,
+            },
+            AudioCommand::SetTrackArmed {
+                track_id: NOBODY,
+                armed: true,
+            },
+            AudioCommand::SetTrackInstrument {
+                track_id: NOBODY,
+                instrument: None,
+            },
+            AudioCommand::SetInstrumentParam {
+                track_id: 1,
+                param_id: 0,
+                value: 1.0,
+            },
+            AudioCommand::SetBusGain {
+                bus_id: 1,
+                gain_db: f32::NAN,
+            },
+            AudioCommand::RemoveBus { bus_id: NOBODY },
+            AudioCommand::RenameBus {
+                bus_id: 1,
+                name: " ".into(),
+            },
+            AudioCommand::SetSend {
+                track_id: 1,
+                bus_id: 1,
+                level_db: 0.0,
+                enabled: true,
+            },
+            AudioCommand::RemoveSend {
+                track_id: 1,
+                bus_id: 1,
+            },
+            AudioCommand::SetMasterGain(f32::NAN),
+            AudioCommand::SetPluginParam {
+                strip: StripId::Track(1),
+                param_id: 1,
+                value: f64::NAN,
+            },
+            AudioCommand::OpenPluginEditor {
+                strip: StripId::Bus(NOBODY),
+            },
+            AudioCommand::ClosePluginEditor {
+                strip: StripId::Bus(1),
+            },
+            AudioCommand::ClearTrackPlugin { track_id: NOBODY },
+            AudioCommand::SelectStrip {
+                strip: StripId::Track(NOBODY),
+            },
+            AudioCommand::Seek(u64::MAX),
+            AudioCommand::StopRecord,
+        ];
+        for command in ignored {
+            let name = format!("{command:?}");
+            control.handle(command);
+            control.update();
+            assert_eq!(errors(&events), Vec::<String>::new(), "{name}");
+            assert_eq!(*control.player.arrangement(), before, "{name}");
+        }
+        control.handle(AudioCommand::Edit(EditCommand::SetBpm { bpm: 90.0 }));
+        assert_eq!(control.player.arrangement().bpm, 90.0);
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// Lets nobody create files in a folder while it exists.
+    struct ReadOnly(PathBuf);
+
+    impl ReadOnly {
+        fn new(folder: &Path) -> Self {
+            #[cfg(windows)]
+            Self::set(folder, &["/deny", "*S-1-1-0:(WD,AD)"]);
+            #[cfg(unix)]
+            Self::set(folder, 0o555);
+            Self(folder.to_owned())
+        }
+
+        /// `S-1-1-0` is everyone. The attribute of a folder does not do anything on Windows.
+        #[cfg(windows)]
+        fn set(folder: &Path, change: &[&str]) {
+            let mut icacls = std::process::Command::new("icacls");
+            let output = icacls.arg(folder).args(change).output().unwrap();
+            assert!(output.status.success(), "{output:?}");
+        }
+
+        #[cfg(unix)]
+        fn set(folder: &Path, mode: u32) {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(folder, fs::Permissions::from_mode(mode)).unwrap();
+        }
+    }
+
+    impl Drop for ReadOnly {
+        fn drop(&mut self) {
+            #[cfg(windows)]
+            Self::set(&self.0, &["/remove:d", "*S-1-1-0"]);
+            #[cfg(unix)]
+            Self::set(&self.0, 0o755);
+        }
+    }
+
+    /// The project stays open and unsaved, there is a message, and an existing file is not harmed.
+    #[test]
+    fn a_folder_that_cannot_be_written_to_is_reported() {
+        let folder = folder("read-only");
+        let existing = folder.join("old.trackrust");
+        let (mut control, events) = control();
+        control.open(&StartOptions {
+            recovery: Some(folder.join("recovery")),
+            preferences: Preferences {
+                autosave_seconds: 0,
+                ..Preferences::default()
+            },
+            ..StartOptions::default()
+        });
+        control.handle(AudioCommand::SaveProject {
+            path: existing.clone(),
+        });
+        let saved = fs::read_to_string(&existing).unwrap();
+        about_project(&events);
+        let read_only = ReadOnly::new(&folder);
+
+        control.handle(AudioCommand::Edit(EditCommand::SetBpm { bpm: 99.0 }));
+        for path in [existing.clone(), folder.join("new.trackrust")] {
+            about_project(&events);
+            control.handle(AudioCommand::SaveProject { path });
+            let events = about_project(&events);
+            assert!(
+                matches!(&events[..], [AudioEvent::ProjectFailed(text)] if text.contains(".trackrust")),
+                "{events:?}"
+            );
+        }
+        // Neither can the copy be saved. That is reported once, and not again right away.
+        control.player.autosave_if_due().unwrap_err();
+        assert!(control.player.project_status().dirty);
+        assert_eq!(fs::read_to_string(&existing).unwrap(), saved);
+        drop(read_only);
+        let left = fs::read_dir(&folder).unwrap().count();
+        assert_eq!(left, 1, "nothing half finished");
+        control.handle(AudioCommand::SaveProject { path: existing });
+        assert!(!control.player.project_status().dirty);
         fs::remove_dir_all(&folder).unwrap();
     }
 }

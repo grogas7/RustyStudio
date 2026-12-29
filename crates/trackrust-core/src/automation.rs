@@ -23,7 +23,7 @@ use std::fmt;
 use serde_derive::{Deserialize, Serialize};
 
 use crate::arrangement::Arrangement;
-use crate::instrument::{InstrumentParamInfo, InstrumentRef, SynthParams};
+use crate::instrument::{InstrumentParamInfo, SynthParams};
 use crate::mixer::{MAX_DB, SILENCE_DB, StripId};
 
 /// The limits of automation. They keep the time and the memory that a snapshot needs within
@@ -339,8 +339,10 @@ impl Arrangement {
             }
             InstrumentParam { track_id, param_id } => {
                 let instrument = self.track(track_id).and_then(|track| track.instrument);
-                let mut params = instrument.map_or(&[][..], InstrumentRef::params).iter();
-                params.any(|info| info.id == param_id)
+                instrument.is_some_and(|instrument| {
+                    let mut params = instrument.params().iter();
+                    params.any(|info| info.id == param_id)
+                })
             }
         }
     }
@@ -353,15 +355,14 @@ impl Arrangement {
         if lane.points.len() > MAX_POINTS_PER_LANE {
             return Err(AutomationError::TooManyPoints);
         }
-        match self
-            .automation
-            .binary_search_by_key(&lane.target, |lane| lane.target)
-        {
-            Ok(index) => self.automation[index] = lane,
-            Err(_) if self.automation.len() >= MAX_AUTOMATION_LANES => {
-                return Err(AutomationError::TooManyLanes);
-            }
-            Err(index) => self.automation.insert(index, lane),
+        let lanes = &mut self.automation;
+        let is_full = lanes.len() >= MAX_AUTOMATION_LANES;
+        let index = lanes.partition_point(|other| other.target < lane.target);
+        let same = lanes.get_mut(index);
+        match same.filter(|other| other.target == lane.target) {
+            Some(same) => *same = lane,
+            None if is_full => return Err(AutomationError::TooManyLanes),
+            None => lanes.insert(index, lane),
         }
         Ok(())
     }
@@ -382,6 +383,7 @@ impl Arrangement {
 mod tests {
     use super::*;
     use crate::edit::{EditCommand, EditError};
+    use crate::instrument::InstrumentRef;
     use crate::undo::UndoStack;
 
     use AutomationTarget::{BusGain, MasterGain, TrackGain, TrackPan, TrackSendLevel};

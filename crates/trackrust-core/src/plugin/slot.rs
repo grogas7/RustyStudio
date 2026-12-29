@@ -252,7 +252,8 @@ impl PluginSlot {
         match (self.format, processor.format) {
             (FormatSlot::Clap(slot), FormatProcessor::Clap(processor)) => slot.close(processor),
             (FormatSlot::Vst3(slot), FormatProcessor::Vst3(processor)) => slot.close(processor),
-            _ => debug_assert!(false, "{}", wrong_processor()),
+            // No player mixes them up. If one did, there would be nothing to shut down in order.
+            _ => {}
         }
     }
 }

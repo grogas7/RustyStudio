@@ -503,12 +503,15 @@ impl PluginName {
     pub fn new(name: &str) -> Self {
         let len = name.floor_char_boundary(Self::CAPACITY);
         let mut bytes = [0; Self::CAPACITY];
-        bytes[..len].copy_from_slice(&name.as_bytes()[..len]);
+        for (to, from) in bytes.iter_mut().zip(name.bytes().take(len)) {
+            *to = from;
+        }
         Self { bytes, len }
     }
 
     pub fn as_str(&self) -> &str {
-        str::from_utf8(&self.bytes[..self.len]).unwrap_or_default()
+        let bytes = self.bytes.get(..self.len).unwrap_or_default();
+        str::from_utf8(bytes).unwrap_or_default()
     }
 }
 

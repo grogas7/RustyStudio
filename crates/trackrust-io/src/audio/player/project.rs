@@ -36,7 +36,7 @@ use trackrust_core::arrangement::{Arrangement, peaks};
 use trackrust_core::message::{Preferences, ProjectStatus, RtCommand};
 use trackrust_core::mixer::{MAX_BLOCK_FRAMES, StripId};
 use trackrust_core::plugin::{PluginDescriptor, PluginState};
-use trackrust_core::project::{Project, SavedPluginState};
+use trackrust_core::project::{Project, ProjectError, SavedPluginState};
 use trackrust_core::recovery::{Recoverable, Recovery, RecoveryEntry};
 
 use super::{AudioError, INITIAL_TRACKS, LoadedPlugin, Player, is_param_of};
@@ -159,7 +159,7 @@ impl Player {
     pub fn discard_recoverable(&self, entry: &RecoveryEntry) -> Result<(), AudioError> {
         if let Some(recovery) = &self.project.recovery {
             let result = recovery.remove(entry.project_path.as_deref());
-            result.map_err(|error| AudioError::ProjectError(error.to_string()))?;
+            result.map_err(|error| ProjectError::Io(error.to_string()))?;
         }
         Ok(())
     }

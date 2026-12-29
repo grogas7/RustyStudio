@@ -13,6 +13,7 @@ use std::time::Duration;
 use trackrust_core::arrangement::{Arrangement, Clip, Track, peaks, samples_to_beats};
 use trackrust_core::automation::AutomationTarget;
 use trackrust_core::edit::EditCommand;
+use trackrust_core::error::TrackRustError;
 use trackrust_core::instrument::{InstrumentControl, InstrumentProcessor, InstrumentRef};
 use trackrust_core::master::Master;
 use trackrust_core::message::{
@@ -93,6 +94,8 @@ pub struct Player {
     midi: MidiInputs,
     /// What has been recorded so far, while recording.
     take: Option<Take>,
+    /// See [`take_problem`](Self::take_problem).
+    problem: Option<TrackRustError>,
     project: OpenProject,
     open_backend: Box<OpenBackend>,
     load_plugin: Box<LoadPlugin>,
@@ -161,6 +164,7 @@ impl Player {
             next_instance: 1,
             midi: MidiInputs::new(midi_sender),
             take: None,
+            problem: None,
             project: OpenProject::default(),
             open_backend,
             load_plugin: Box::new(PluginSlot::new),
@@ -739,6 +743,11 @@ impl Player {
         changed
     }
 
+    /// Something that went wrong although no command has failed. That should never happen.
+    pub fn take_problem(&mut self) -> Option<TrackRustError> {
+        self.problem.take()
+    }
+
     pub fn engine(&self) -> &PlaybackEngine {
         &self.engine
     }
@@ -766,9 +775,11 @@ impl Player {
         self.collect_plugins();
         if self.snapshot_outdated && self.backend.is_some() && self.engine.is_ready_for_snapshot() {
             // Only fails if a clip has another sample rate, which `check_clips` and `switch`
-            // do not let happen.
-            let result = self.send_snapshot();
-            debug_assert!(result.is_ok());
+            // do not let happen. If it did, what plays would stay as it is until the next change.
+            if let Err(error) = self.send_snapshot() {
+                self.snapshot_outdated = false;
+                self.problem = Some(TrackRustError::Unexpected(error.to_string()));
+            }
             // Returns the old snapshot at once if there is no stream.
             self.collect_plugins();
         }

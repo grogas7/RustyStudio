@@ -60,7 +60,7 @@ impl<'a> PluginInput<'a> {
             Self::Mono(samples) => (samples, max_frames),
             Self::Stereo(samples) => (samples, max_frames * 2),
         };
-        samples.chunks(size).map(move |block| match self {
+        samples.chunks(size.max(1)).map(move |block| match self {
             Self::Mono(_) => Self::Mono(block),
             Self::Stereo(_) => Self::Stereo(block),
         })
