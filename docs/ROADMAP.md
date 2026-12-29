@@ -362,6 +362,16 @@ As of M3b, in VST3 hosting and editor windows:
 
 - Dragging an editor window by its title bar may block the UI until released (untested).
 
+As of M4a, in arrangement and mixing:
+
+- No master volume or limiter; multiple loud tracks can clip.
+
+- Loop range exists in the engine, but the UI cannot set it yet.
+
+- The audio device sample rate cannot be changed while clips are loaded; 48 kHz WAV import is blocked while ASIO runs at 44.1 kHz.
+
+- Ctrl+wheel zoom, wheel scrolling and the right-click menu are covered only by automated UI tests, not manual mouse testing.
+
 What to Carry Over from TrackNest
 
 DSP algorithms (filters, dynamics processors, time stretching)
