@@ -23,8 +23,27 @@ serde_derive.workspace = true
 clack-host.workspace = true
 clack-extensions.workspace = true
 clack-plugin = { workspace = true, optional = true }
-truce-rack.workspace = true
+vst3.workspace = true
+libloading.workspace = true
+ron.workspace = true
+
+# The editor windows of plugins.
+[target.'cfg(windows)'.dependencies.windows-sys]
+workspace = true
+features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Ole",
+    "Win32_UI_HiDpi",
+    "Win32_UI_WindowsAndMessaging",
+]
 
 [dev-dependencies]
 # Lets this crate's own tests use the test plugin.
 trackrust-core = { path = ".", features = ["test-plugin"] }
+
+[target.'cfg(windows)'.dev-dependencies.windows-sys]
+workspace = true
+features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"]

@@ -19,11 +19,20 @@ in `trackrust-core/src/message.rs`:
 - The **audio callback** drains its commands first, renders, then writes `Telemetry`
   (`triple_buffer`).
 
-A CLAP plugin (`trackrust-core/src/plugin`) is split the same way. `PluginSlot` stays on
-the control thread, which is CLAP's "main thread": it creates, restarts and destroys the
-plugin. `PluginProcessor` is lent to the audio callback and always comes back to be shut
-down. Ownership moves through `rtrb` queues, as do parameter changes. The UI may use only
-`PluginDescriptor`, `ParamInfo` and `SkippedPlugin`.
+A plugin (`trackrust-core/src/plugin`) is split the same way. `PluginSlot` stays on the
+control thread, which is CLAP's "main thread" and VST3's "UI thread": it creates, restarts
+and destroys the plugin and owns its editor window. `PluginProcessor` is lent to the audio
+callback and always comes back to be shut down. Ownership moves through `rtrb` queues, as
+do parameter changes. Both are enums over the two backends: `clap.rs` (clack-host) and
+`vst3/` (our own host on the bindings of the `vst3` crate). The UI may use only
+`PluginDescriptor`, `ParamInfo`, `EditorState` and `SkippedPlugin`.
+
+- **VST3 parameters** have to reach both halves of a plugin: the controller, and the audio
+  processor through the queue. That includes edits made in the plugin's own editor.
+- **VST3 libraries are never unloaded** while the program runs, and `plugin::shut_down()`
+  has to be called before it exits. Guitar Rig 7 crashes otherwise.
+- **Scanning** happens in separate processes: this same program with `--scan-plugin <path>`.
+  It protects the scan only. A loaded plugin runs in-process.
 
 **Read `docs/ROADMAP.md` before starting each milestone.** It defines the scope
 and acceptance criteria.
@@ -63,7 +72,7 @@ takes none.
 cargo build --workspace
 cargo test --workspace                    # includes the real-time safety test
 cargo test -p trackrust-io -- --ignored   # needs an audio output device
-cargo test -p trackrust-core -- --ignored # runs every installed CLAP plugin
+cargo test -p trackrust-core -- --ignored # runs every installed CLAP and VST3 plugin
 cargo run                                 # WASAPI on Windows
 cargo run -- --headless                   # latency measurement without a window
 cargo run --features asio                 # ASIO, after scripts/setup-asio.ps1

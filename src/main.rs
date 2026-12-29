@@ -4,24 +4,30 @@
 //! ```text
 //! trackrust [file.wav]             open the window
 //! trackrust --headless [file.wav]  measure latency without a window
+//! trackrust --scan-plugin <file>   print what a plugin file contains, see `PluginScan`
 //! ```
 
 mod headless;
 
 use std::error::Error;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use trackrust_core::message::{command_channel, event_channel, telemetry_channel};
+use trackrust_core::plugin::{SCAN_ARGUMENT, run_scanner};
 use trackrust_io::audio::spawn_control_thread;
 use trackrust_ui::TrackRustApp;
 
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1).peekable();
+    let scan = args.next_if(|arg| arg == SCAN_ARGUMENT).is_some();
     let headless = args.next_if(|arg| arg == "--headless").is_some();
     let path = args.next().map(PathBuf::from);
 
-    let result = if headless {
+    let result = if scan {
+        let path = path.as_deref().unwrap_or(Path::new(""));
+        run_scanner(path).map_err(Into::into)
+    } else if headless {
         headless::run(path.as_deref()).map_err(Into::into)
     } else {
         run_window(path)

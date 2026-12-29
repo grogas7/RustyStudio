@@ -12,7 +12,7 @@
 use std::fmt;
 use std::path::PathBuf;
 
-use crate::plugin::{ParamInfo, PluginDescriptor, SkippedPlugin};
+use crate::plugin::{EditorState, ParamInfo, PluginDescriptor, SkippedPlugin};
 
 /// A request from the UI to the control thread.
 #[derive(Debug, Clone, PartialEq)]
@@ -35,6 +35,9 @@ pub enum AudioCommand {
         param_id: u32,
         value: f64,
     },
+    /// Opens the loaded plugin's own window, or brings it to the front.
+    OpenPluginEditor,
+    ClosePluginEditor,
 }
 
 impl AudioCommand {
@@ -52,7 +55,9 @@ impl AudioCommand {
             | Self::LoadSource(_)
             | Self::ScanPlugins
             | Self::LoadPlugin(_)
-            | Self::UnloadPlugin => None,
+            | Self::UnloadPlugin
+            | Self::OpenPluginEditor
+            | Self::ClosePluginEditor => None,
             // Goes to the audio thread too, but through the plugin slot's own queue.
             Self::SetPluginParam { .. } => None,
         }
@@ -198,15 +203,21 @@ pub enum AudioEvent {
     },
     /// A new source is ready to play. Sent once per load.
     SourceLoaded(SourceInfo),
+    /// A plugin scan is running and has finished `done` of `total` files.
+    PluginScanProgress {
+        done: usize,
+        total: usize,
+    },
     /// The result of a plugin scan.
     PluginsScanned {
         plugins: Vec<PluginDescriptor>,
         skipped: Vec<SkippedPlugin>,
     },
-    /// A plugin is in use. Sent again if its parameters change.
+    /// A plugin is in use. Sent again if its parameters or its editor change.
     PluginLoaded {
         descriptor: PluginDescriptor,
         params: Vec<ParamInfo>,
+        editor: EditorState,
     },
     PluginUnloaded,
     /// A command failed. Playback continues as before if it can.
@@ -290,6 +301,8 @@ mod tests {
                 param_id: 3,
                 value: 0.5,
             },
+            AudioCommand::OpenPluginEditor,
+            AudioCommand::ClosePluginEditor,
         ];
         commands.extend(
             BackendKind::ALL
@@ -334,6 +347,8 @@ mod tests {
             AudioCommand::LoadSource("a.wav".into()),
             AudioCommand::ScanPlugins,
             AudioCommand::UnloadPlugin,
+            AudioCommand::OpenPluginEditor,
+            AudioCommand::ClosePluginEditor,
         ] {
             assert_eq!(command.real_time(), None);
         }

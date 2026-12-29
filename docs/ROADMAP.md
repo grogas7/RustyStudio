@@ -144,7 +144,7 @@ CLAP host via clack-host
 
 
 
-VST3 backend via truce-rack
+VST3 host built directly on the vst3 crate (bindings only)
 
 
 
@@ -326,7 +326,7 @@ Risk Register
 
 Risk	Impact	Mitigation
 
-clack / truce-rack maturity level	M3 may slip	Prove M3 as a vertical slice with one known plugin, then expand
+clack maturity level	M3 may slip	Prove M3 as a vertical slice with one known plugin, then expand. For VST3, truce-rack was tried and dropped: it allocated in every audio block and never sent parameter changes to the audio processor
 
 Audio graph complexity	M5 may bloat	Use a linear chain until M5; add routing in the mixer
 
@@ -352,9 +352,7 @@ As of M3a, in plugin hosting:
 
 - Plugin-added latency is not included in the displayed latency figure.
 
-- Plugin crashes take TrackRust down. M3b's out-of-process scanning will prevent this during scans, but not for a loaded plugin.
-
-- Airwindows effect selection is limited to its default until M3b adds plugin editor windows.
+- Plugin crashes take TrackRust down. Since M3b, out-of-process scanning prevents this during scans, but not for a loaded plugin.
 
 What to Carry Over from TrackNest
 

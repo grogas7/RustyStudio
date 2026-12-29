@@ -920,15 +920,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "crossbeam-queue"
-version = "0.3.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "03e8bd762f7479489c70ed6c768ddca99d7296857de437a68dcb2a94365b3fae"
-dependencies = [
- "crossbeam-utils",
-]
-
-[[package]]
 name = "crossbeam-utils"
 version = "0.8.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3776,6 +3767,7 @@ dependencies = [
  "trackrust-core",
  "trackrust-io",
  "trackrust-ui",
+ "vst3",
 ]
 
 [[package]]
@@ -3786,12 +3778,15 @@ dependencies = [
  "clack-host",
  "clack-plugin",
  "crossbeam-channel",
+ "libloading",
+ "ron",
  "rtrb",
  "serde",
  "serde_derive",
  "trackrust-core",
  "triple_buffer",
- "truce-rack",
+ "vst3",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3839,55 +3834,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5ebd806b3ef7a896384cf1e718e7c010e49a80394df74f94a67f6a3037a5749c"
 dependencies = [
  "crossbeam-utils",
-]
-
-[[package]]
-name = "truce-rack"
-version = "1.1.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2161eab3e9a6810419d6cac952f32bb2d77a3b51f312c0bb27d5c3b55184c786"
-dependencies = [
- "truce-rack-clap",
- "truce-rack-core",
- "truce-rack-vst3",
-]
-
-[[package]]
-name = "truce-rack-clap"
-version = "1.1.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "818030f21f39f73823e04dc3a04e9a5dd9449525564e538e88cb50c38612f36b"
-dependencies = [
- "clap-sys",
- "libloading",
- "thiserror 2.0.27",
- "truce-rack-core",
-]
-
-[[package]]
-name = "truce-rack-core"
-version = "1.1.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2e7619487400d8b49ff563d6594230d7a011f8ecdfb415cd6339f537c8daad77"
-dependencies = [
- "bitflags 2.13.2",
- "crossbeam-queue",
- "smallvec",
- "thiserror 2.0.27",
-]
-
-[[package]]
-name = "truce-rack-vst3"
-version = "1.1.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8a97688ff4fc56de5b0c652a4b8f8f087cfc3d91e165cc5bf86e65ccce7c55ed"
-dependencies = [
- "core-foundation 0.10.1",
- "core-foundation-sys",
- "libloading",
- "thiserror 2.0.27",
- "truce-rack-core",
- "vst3",
 ]
 
 [[package]]

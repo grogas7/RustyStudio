@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use trackrust_core::message::{BackendKind, DeviceInfo, RtCommand, SourceInfo, TelemetryWriter};
 
-use trackrust_core::plugin::{ParamInfo, PluginDescriptor, PluginProcessor, PluginSlot};
+use trackrust_core::plugin::{
+    EditorState, ParamInfo, PluginDescriptor, PluginProcessor, PluginSlot,
+};
 
 use super::backend::open_backend;
 use super::engine::BLOCK_FRAMES;
@@ -134,14 +136,31 @@ impl Player {
         }
     }
 
-    /// The loaded plugin and its parameters.
-    pub fn plugin_info(&mut self) -> Option<(PluginDescriptor, Vec<ParamInfo>)> {
-        let plugin = self.plugin.as_mut()?;
-        Some((plugin.descriptor().clone(), plugin.params()))
+    /// Opens the plugin's own window. This thread has to handle its messages.
+    pub fn open_plugin_editor(&mut self) -> Result<(), AudioError> {
+        match &mut self.plugin {
+            Some(plugin) => Ok(plugin.open_editor()?),
+            // Unloaded in the meantime.
+            None => Ok(()),
+        }
     }
 
-    /// Lets the plugin do its work on this thread. To be called regularly. Returns whether
-    /// its parameters may have changed.
+    pub fn close_plugin_editor(&mut self) {
+        if let Some(plugin) = &mut self.plugin {
+            plugin.close_editor();
+        }
+    }
+
+    /// The loaded plugin, its parameters and the state of its editor.
+    pub fn plugin_info(&mut self) -> Option<(PluginDescriptor, Vec<ParamInfo>, EditorState)> {
+        let plugin = self.plugin.as_mut()?;
+        let params = plugin.params();
+        let editor = plugin.editor_state();
+        Some((plugin.descriptor().clone(), params, editor))
+    }
+
+    /// Lets the plugin and its editor do their work on this thread. To be called regularly.
+    /// Returns whether [`plugin_info`](Self::plugin_info) may have changed.
     pub fn update_plugin(&mut self) -> bool {
         self.plugin.as_mut().is_some_and(PluginSlot::update)
     }
@@ -295,6 +314,8 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use trackrust_core::message::{TelemetryReader, telemetry_channel};
     use trackrust_core::plugin::test_plugin::{self, GAIN_ID};
+    #[cfg(windows)]
+    use trackrust_core::plugin::vst3_test_plugin::{self, EDITOR_GAIN};
 
     /// The audio callback of whichever [`FakeDevice`] is running.
     type Running = Arc<Mutex<Option<AudioCallback>>>;
@@ -444,11 +465,14 @@ mod tests {
         run_callback(&running);
         assert!(telemetry.read().loaded_plugin.is_some());
 
-        let (descriptor, params) = player.plugin_info().unwrap();
+        let (descriptor, params, editor) = player.plugin_info().unwrap();
         assert_eq!(
             (descriptor.name.as_str(), params[0].current),
             ("Test Gain", 0.5)
         );
+        // The CLAP test plugin has no editor.
+        assert_eq!(editor, EditorState::Unavailable);
+        assert!(player.open_plugin_editor().is_err());
     }
 
     #[test]
@@ -469,7 +493,36 @@ mod tests {
         player.engine_mut().stop().unwrap();
         player.unload_plugin().unwrap();
         assert_eq!(player.set_plugin_param(GAIN_ID, 1.0), Ok(()));
+        assert_eq!(player.open_plugin_editor(), Ok(()));
         assert!(player.plugin_info().is_none());
+    }
+
+    /// The complete way of an edit in the plugin's own window to the sound and the telemetry.
+    #[cfg(windows)]
+    #[test]
+    fn edits_in_the_editor_change_the_sound() {
+        let (mut player, running, mut telemetry) = player(&[8_000, 16_000]);
+        let (slot, processor) = vst3_test_plugin::slot(8_000, BLOCK_FRAMES);
+        player.install_plugin(slot, processor).unwrap();
+        player.engine_mut().send(RtCommand::Play).unwrap();
+        run_callback(&running);
+        let before = telemetry.read().peak;
+
+        // The test plugin's editor turns down the gain when it opens.
+        player.open_plugin_editor().unwrap();
+        assert!(player.update_plugin());
+        assert_eq!(player.plugin_info().unwrap().2, EditorState::Open);
+        run_callback(&running);
+        let now = *telemetry.read();
+        assert_eq!(now.params.values()[0], EDITOR_GAIN);
+        assert!(now.peak < before / 2.0, "{} -> {}", before, now.peak);
+
+        // The window stays open when the plugin moves to another device.
+        let source = player.source.clone();
+        player.switch(BackendKind::Wasapi, source, true).unwrap();
+        assert_eq!(player.plugin_info().unwrap().2, EditorState::Open);
+        player.close_plugin_editor();
+        assert_eq!(player.plugin_info().unwrap().2, EditorState::Closed);
     }
 
     #[test]

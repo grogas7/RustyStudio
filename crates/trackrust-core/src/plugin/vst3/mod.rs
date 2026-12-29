@@ -1,0 +1,1221 @@
+//! A loaded VST3 plugin: [`Vst3Slot`] on the control thread and [`Vst3Processor`] on the
+//! audio thread.
+//!
+//! A VST3 plugin has two halves itself, which often share no memory: the *component*
+//! processes audio, and the *edit controller* knows the parameters and has the editor. The
+//! host has to keep them in step:
+//!
+//! ```text
+//! set_param ──▶ controller (so that the editor shows it)
+//!     │
+//!     ├──rtrb──▶ audio thread ──▶ component, with the next block
+//!     │
+//! performEdit ◀── controller (the user turned a knob in the editor)
+//! ```
+//!
+//! In the other direction, values that the component outputs, such as levels, go through
+//! another queue to the controller, which displays them.
+
+// VST3's enums are `i32` on Windows, where these casts do nothing, and `u32` elsewhere.
+#![allow(clippy::unnecessary_cast)]
+
+mod host;
+mod module;
+#[cfg(feature = "test-plugin")]
+pub mod test_plugin;
+
+use std::mem::ManuallyDrop;
+use std::path::Path;
+use std::ptr;
+use std::rc::Rc;
+
+use vst3::Steinberg::Vst::{
+    AudioBusBuffers, AudioBusBuffers__type0,
+    BusDirections_::{kInput, kOutput},
+    BusInfo,
+    BusTypes_::kMain,
+    IAudioProcessor, IAudioProcessorTrait, IComponent, IComponentHandler, IComponentTrait,
+    IConnectionPoint, IConnectionPointTrait, IEditController, IEditControllerTrait,
+    IHostApplication, IParameterChanges,
+    MediaTypes_::kAudio,
+    ParameterInfo,
+    ParameterInfo_::ParameterFlags_::{kIsHidden, kIsReadOnly},
+    ProcessContext,
+    ProcessContext_::StatesAndFlags_::kContTimeValid,
+    ProcessData,
+    ProcessModes_::kRealtime,
+    ProcessSetup,
+    SpeakerArr::kStereo,
+    SpeakerArrangement,
+    SymbolicSampleSizes_::kSample32,
+    ViewType::kEditor,
+};
+use vst3::Steinberg::{
+    FUnknown, IBStream, IPlugFrame, IPlugView, IPlugViewContentScaleSupport,
+    IPlugViewContentScaleSupportTrait, IPlugViewTrait, IPluginBase, IPluginBaseTrait,
+    IPluginFactory, IPluginFactory3, IPluginFactory3Trait, IPluginFactoryTrait, TUID, ViewRect,
+    kPlatformTypeHWND, kResultOk,
+};
+use vst3::{ComPtr, ComWrapper, Interface};
+
+use super::editor_window::EditorWindow;
+use super::{EditorState, ParamInfo, PluginDescriptor, PluginError};
+use crate::message::{ParamSnapshot, PluginName};
+use host::{Frame, Host, ParamChange, ParamChanges, Stream, dimensions};
+
+pub(super) use module::exit_modules;
+
+/// Parameter changes that can wait for the audio thread, at least. A plugin with many
+/// parameters gets more room, because loading a preset in its editor may change them all.
+const MIN_PARAM_QUEUE_CAPACITY: usize = 1024;
+
+/// Parameters that can change per block, in either direction. Any more wait for the next
+/// block.
+const MAX_CHANGES_PER_BLOCK: usize = 128;
+
+/// Values for the controller that can wait for the control thread. Any more are lost, which
+/// is fine for the levels and the like that this is about.
+const OUTPUT_QUEUE_CAPACITY: usize = 1024;
+
+const NO_EDITOR: &str = "the plugin has no editor window";
+
+/// A plugin instance, on the control thread. See [`PluginSlot`](super::PluginSlot).
+pub struct Vst3Slot {
+    /// Leaked if the processor is still out when the slot is dropped, because shutting down
+    /// a plugin that is processing audio could crash it.
+    instance: ManuallyDrop<Instance>,
+    host: ComWrapper<Host>,
+    /// Declared after the instance, but closed before it. See `drop`.
+    editor: Option<Editor>,
+    has_editor: bool,
+    descriptor: PluginDescriptor,
+    buses: Buses,
+    params: Vec<Param>,
+    sample_rate: u32,
+    max_block_size: usize,
+    /// Values that the plugin outputs, for its controller.
+    outputs: rtrb::Consumer<ParamChange>,
+    /// Whether the plugin is active, and so whether there is a processor.
+    active: bool,
+}
+
+impl Vst3Slot {
+    /// See [`PluginSlot::new`](super::PluginSlot::new).
+    pub fn new(
+        descriptor: &PluginDescriptor,
+        sample_rate: u32,
+        max_block_size: usize,
+    ) -> Result<(Self, Vst3Processor), PluginError> {
+        let factory = load(&descriptor.path)?;
+        Self::from_factory(&factory, descriptor, sample_rate, max_block_size)
+    }
+
+    /// Like [`new`](Self::new), for a plugin file that is already loaded.
+    fn from_factory(
+        factory: &ComPtr<IPluginFactory>,
+        descriptor: &PluginDescriptor,
+        sample_rate: u32,
+        max_block_size: usize,
+    ) -> Result<(Self, Vst3Processor), PluginError> {
+        let host = Host::new();
+        let instance = Instance::new(factory, descriptor, &host)?;
+        let buses = Buses::find(&instance)?;
+        let params = read_params(&instance.controller);
+        let mut slot = Self {
+            instance: ManuallyDrop::new(instance),
+            host,
+            editor: None,
+            has_editor: true,
+            descriptor: descriptor.clone(),
+            buses,
+            params,
+            sample_rate,
+            max_block_size: max_block_size.max(1),
+            // Replaced by `activate`.
+            outputs: rtrb::RingBuffer::new(0).1,
+            active: false,
+        };
+        let processor = slot.activate()?;
+        Ok((slot, processor))
+    }
+
+    pub fn descriptor(&self) -> &PluginDescriptor {
+        &self.descriptor
+    }
+
+    pub fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+
+    /// The parameters that the user can change, with their current values.
+    pub fn params(&mut self) -> Vec<ParamInfo> {
+        let controller = &self.instance.controller;
+        self.params
+            .iter()
+            .map(|param| {
+                // SAFETY: A plain call on the thread that the controller belongs to. That
+                // goes for all calls in this file outside `Vst3Processor`.
+                let value = unsafe { controller.getParamNormalized(param.info.id) };
+                ParamInfo {
+                    current: param.steps.to_plain(value),
+                    ..param.info.clone()
+                }
+            })
+            .collect()
+    }
+
+    /// See [`PluginSlot::set_param`](super::PluginSlot::set_param).
+    pub fn set_param(&mut self, param_id: u32, value: f64) -> Result<(), PluginError> {
+        let param = self
+            .params
+            .iter()
+            .find(|param| param.info.id == param_id)
+            .ok_or(PluginError::UnknownParameter(param_id))?;
+        let value = param
+            .steps
+            .to_normalized(value.max(param.info.min).min(param.info.max));
+        let change = ParamChange {
+            id: param_id,
+            value,
+        };
+        if !self.host.send(change) {
+            return Err(PluginError::ParameterQueueFull);
+        }
+        // Does not reach the component. That is what the queue is for.
+        unsafe { self.instance.controller.setParamNormalized(param_id, value) };
+        Ok(())
+    }
+
+    /// See [`PluginSlot::update`](super::PluginSlot::update).
+    pub fn update(&mut self) -> bool {
+        // No more than there can be at once, in case the audio thread keeps adding some.
+        for _ in 0..OUTPUT_QUEUE_CAPACITY {
+            let Ok(ParamChange { id, value }) = self.outputs.pop() else {
+                break;
+            };
+            unsafe { self.instance.controller.setParamNormalized(id, value) };
+        }
+        let flags = self.host.take_restart_flags();
+        if flags & host::TITLES_CHANGED != 0 {
+            self.params = read_params(&self.instance.controller);
+        }
+        let editor_closed = self.update_editor();
+        self.host.take_edited()
+            || flags & (host::TITLES_CHANGED | host::VALUES_CHANGED) != 0
+            || editor_closed
+    }
+
+    pub fn editor_state(&self) -> EditorState {
+        match (&self.editor, self.has_editor) {
+            (Some(_), _) => EditorState::Open,
+            // Only opening it shows whether there is one.
+            (None, true) => EditorState::Closed,
+            (None, false) => EditorState::Unavailable,
+        }
+    }
+
+    /// Opens the plugin's editor in a window of its own.
+    pub fn open_editor(&mut self) -> Result<(), PluginError> {
+        if let Some(editor) = &self.editor {
+            editor.window.focus();
+            return Ok(());
+        }
+        let view = unsafe { ComPtr::from_raw(self.instance.controller.createView(kEditor)) };
+        let Some(view) = view else {
+            self.has_editor = false;
+            return Err(PluginError::EditorFailed(NO_EDITOR.into()));
+        };
+        self.editor = Some(Editor::open(view, &self.descriptor.name)?);
+        Ok(())
+    }
+
+    pub fn close_editor(&mut self) {
+        self.editor = None;
+    }
+
+    /// Closes the editor if the user wants that, and otherwise passes on a new size of its
+    /// window. Returns whether it was closed.
+    fn update_editor(&mut self) -> bool {
+        let Some(editor) = &self.editor else {
+            return false;
+        };
+        if editor.window.close_requested() {
+            self.close_editor();
+            return true;
+        }
+        if let Some((width, height)) = editor.window.take_resize() {
+            editor.resize(width, height);
+        }
+        false
+    }
+
+    /// Restarts the plugin at another sample rate. It keeps its parameter values.
+    pub fn set_sample_rate(
+        &mut self,
+        mut processor: Vst3Processor,
+        sample_rate: u32,
+    ) -> Result<Vst3Processor, PluginError> {
+        let mut pending = Vec::new();
+        while let Ok(change) = processor.changes.pop() {
+            pending.push(change);
+        }
+        self.deactivate(processor);
+        self.sample_rate = sample_rate;
+        let processor = self.activate()?;
+        for change in pending {
+            // Has the same capacity as the queue it came from.
+            self.host.send(change);
+        }
+        Ok(processor)
+    }
+
+    /// Closes the editor and shuts the plugin down.
+    pub fn close(mut self, processor: Vst3Processor) {
+        self.close_editor();
+        self.deactivate(processor);
+        // `drop` does the rest.
+    }
+
+    fn activate(&mut self) -> Result<Vst3Processor, PluginError> {
+        let failed = |reason: &str| PluginError::ActivationFailed(reason.into());
+        let max_samples = i32::try_from(self.max_block_size)
+            .map_err(|_| failed("the block size is too large"))?;
+        let mut setup = ProcessSetup {
+            processMode: kRealtime as i32,
+            symbolicSampleSize: kSample32 as i32,
+            maxSamplesPerBlock: max_samples,
+            sampleRate: f64::from(self.sample_rate),
+        };
+        let Instance {
+            component,
+            processor,
+            ..
+        } = &*self.instance;
+        unsafe {
+            if processor.setupProcessing(&mut setup) != kResultOk {
+                return Err(failed("it does not support this sample rate or block size"));
+            }
+            // Only the main buses. Side chains and the like stay off.
+            for direction in [kInput, kOutput] {
+                component.activateBus(kAudio as i32, direction as i32, 0, 1);
+            }
+            if component.setActive(1) != kResultOk {
+                return Err(failed("it could not be activated"));
+            }
+            // Many plugins do not implement this, so the result says nothing.
+            processor.setProcessing(1);
+        }
+        self.active = true;
+
+        let capacity = MIN_PARAM_QUEUE_CAPACITY.max(self.params.len() * 2);
+        let (changes, change_receiver) = rtrb::RingBuffer::new(capacity);
+        self.host.set_queue(changes);
+        let (output_sender, outputs) = rtrb::RingBuffer::new(OUTPUT_QUEUE_CAPACITY);
+        self.outputs = outputs;
+
+        let tracked = self.params.iter().take(ParamSnapshot::CAPACITY);
+        let current = |param: &Param| unsafe {
+            let id = param.info.id;
+            param
+                .steps
+                .to_plain(self.instance.controller.getParamNormalized(id))
+        };
+        Ok(Vst3Processor {
+            processor: processor.clone(),
+            name: PluginName::new(&self.descriptor.name),
+            max_block_size: self.max_block_size,
+            sample_rate: f64::from(self.sample_rate),
+            input: BusBuffers::new(&self.buses.inputs, self.max_block_size),
+            output: BusBuffers::new(&self.buses.outputs, self.max_block_size),
+            changes: change_receiver,
+            changes_in: ParamChanges::with_capacity(MAX_CHANGES_PER_BLOCK),
+            changes_out: ParamChanges::with_capacity(MAX_CHANGES_PER_BLOCK),
+            outputs: output_sender,
+            feedback: ParamFeedback {
+                values: ParamSnapshot::new(tracked.clone().map(current)),
+                params: tracked.map(|param| (param.info.id, param.steps)).collect(),
+            },
+            steady_time: 0,
+        })
+    }
+
+    /// Takes the processor back and stops the plugin.
+    fn deactivate(&mut self, processor: Vst3Processor) {
+        drop(processor);
+        unsafe {
+            self.instance.processor.setProcessing(0);
+            self.instance.component.setActive(0);
+        }
+        self.active = false;
+    }
+}
+
+impl Drop for Vst3Slot {
+    fn drop(&mut self) {
+        self.close_editor();
+        if !self.active {
+            // SAFETY: Not used again: this is the end of the slot.
+            unsafe { ManuallyDrop::drop(&mut self.instance) };
+        }
+    }
+}
+
+/// Loads a plugin file and lets it know who we are.
+fn load(path: &Path) -> Result<ComPtr<IPluginFactory>, PluginError> {
+    initialize_com();
+    module::load_factory(path)
+}
+
+/// Many plugins expect the host to have done this on its main thread, for drag and drop and
+/// for web views in their editors.
+fn initialize_com() {
+    #[cfg(windows)]
+    {
+        thread_local! {
+            static INITIALIZED: () = {
+                // SAFETY: The argument is reserved. The call only fails if the thread is
+                // already set up differently, in which case that has to do. It is undone
+                // when the thread ends, which is when the program does.
+                unsafe { windows_sys::Win32::System::Ole::OleInitialize(ptr::null()) };
+            };
+        }
+        INITIALIZED.with(|()| {});
+    }
+}
+
+/// A plugin, and whether its inputs and outputs are supported.
+type Inspected = (PluginDescriptor, Result<(), PluginError>);
+
+/// Looks at the plugins in a file. Has to create an instance of each to find out whether it
+/// is supported.
+pub(super) fn inspect(path: &Path) -> Result<Vec<Inspected>, PluginError> {
+    let factory = load(path)?;
+    Ok(module::descriptors(&factory, path)
+        .into_iter()
+        .map(|descriptor| {
+            let supported = Instance::new(&factory, &descriptor, &Host::new())
+                .and_then(|instance| Buses::find(&instance).map(|_| ()));
+            (descriptor, supported)
+        })
+        .collect())
+}
+
+/// The COM objects of a plugin. Shuts them down when dropped.
+struct Instance {
+    /// Connected so that they can exchange messages.
+    connection: Option<(ComPtr<IConnectionPoint>, ComPtr<IConnectionPoint>)>,
+    controller: ComPtr<IEditController>,
+    processor: ComPtr<IAudioProcessor>,
+    component: ComPtr<IComponent>,
+    /// `None` if the controller is the same object as the component. Dropped first, as the
+    /// counterpart of having been initialized last.
+    _controller_guard: Option<Initialized>,
+    _component_guard: Initialized,
+}
+
+/// Something that has to be terminated in the end.
+struct Initialized(ComPtr<IPluginBase>);
+
+impl Initialized {
+    fn new<I: Interface>(object: &ComPtr<I>, host: &ComWrapper<Host>) -> Result<Self, PluginError> {
+        let failed = || PluginError::LoadFailed("the plugin refused to start".into());
+        let base = object.cast::<IPluginBase>().ok_or_else(failed)?;
+        let context = host.as_com_ref::<IHostApplication>().ok_or_else(failed)?;
+        // SAFETY: `Host` outlives the plugin, which also takes a reference of its own.
+        if unsafe { base.initialize(context.as_ptr().cast::<FUnknown>()) } != kResultOk {
+            return Err(failed());
+        }
+        Ok(Self(base))
+    }
+}
+
+impl Drop for Initialized {
+    fn drop(&mut self) {
+        unsafe { self.0.terminate() };
+    }
+}
+
+impl Instance {
+    fn new(
+        factory: &ComPtr<IPluginFactory>,
+        descriptor: &PluginDescriptor,
+        host: &ComWrapper<Host>,
+    ) -> Result<Self, PluginError> {
+        let failed = |reason: &str| PluginError::LoadFailed(reason.into());
+        let known = module::descriptors(factory, &descriptor.path);
+        let id = module::parse_id(&descriptor.id)
+            .filter(|_| known.iter().any(|plugin| plugin.id == descriptor.id))
+            .ok_or_else(|| PluginError::NotFound(descriptor.id.clone()))?;
+
+        if let Some(factory) = factory.cast::<IPluginFactory3>()
+            && let Some(context) = host.as_com_ref::<IHostApplication>()
+        {
+            unsafe { factory.setHostContext(context.as_ptr().cast()) };
+        }
+        let component: ComPtr<IComponent> =
+            create(factory, &id).ok_or_else(|| failed("it could not be created"))?;
+        let component_guard = Initialized::new(&component, host)?;
+        let processor = component
+            .cast::<IAudioProcessor>()
+            .ok_or_else(|| failed("it does not process audio"))?;
+
+        // The controller is either part of the same object or a class of its own.
+        let (controller, controller_guard) = match component.cast::<IEditController>() {
+            Some(controller) => (controller, None),
+            None => {
+                let mut id: TUID = [0; 16];
+                unsafe { component.getControllerClassId(&mut id) };
+                let controller: ComPtr<IEditController> =
+                    create(factory, &id).ok_or_else(|| failed("it has no controller"))?;
+                let guard = Initialized::new(&controller, host)?;
+                (controller, Some(guard))
+            }
+        };
+        let connection = controller_guard.as_ref().and_then(|_| {
+            Some((
+                component.cast::<IConnectionPoint>()?,
+                controller.cast::<IConnectionPoint>()?,
+            ))
+        });
+        let instance = Self {
+            connection,
+            controller,
+            processor,
+            component,
+            _controller_guard: controller_guard,
+            _component_guard: component_guard,
+        };
+        instance.connect(host);
+        Ok(instance)
+    }
+
+    fn connect(&self, host: &ComWrapper<Host>) {
+        let handler = host.as_com_ref::<IComponentHandler>();
+        unsafe {
+            self.controller
+                .setComponentHandler(handler.map_or(ptr::null_mut(), |handler| handler.as_ptr()));
+            if let Some((component, controller)) = &self.connection {
+                component.connect(controller.as_ptr());
+                controller.connect(component.as_ptr());
+            }
+            // Shows the controller which values the component has started with.
+            let stream = ComWrapper::new(Stream::default());
+            if self._controller_guard.is_some()
+                && let Some(pointer) = stream.as_com_ref::<IBStream>()
+                && self.component.getState(pointer.as_ptr()) == kResultOk
+            {
+                stream.rewind();
+                self.controller.setComponentState(pointer.as_ptr());
+            }
+        }
+    }
+}
+
+impl Drop for Instance {
+    fn drop(&mut self) {
+        unsafe {
+            self.controller.setComponentHandler(ptr::null_mut());
+            if let Some((component, controller)) = &self.connection {
+                component.disconnect(controller.as_ptr());
+                controller.disconnect(component.as_ptr());
+            }
+        }
+    }
+}
+
+/// Creates an object of a class.
+fn create<I: Interface>(factory: &ComPtr<IPluginFactory>, class: &TUID) -> Option<ComPtr<I>> {
+    let mut object = ptr::null_mut();
+    // SAFETY: Both IDs are 16 bytes long. The factory returns an object of the type that was
+    // asked for, which the caller then owns.
+    unsafe {
+        let result = factory.createInstance(class.as_ptr(), I::IID.as_ptr().cast(), &mut object);
+        if result != kResultOk {
+            return None;
+        }
+        ComPtr::from_raw(object.cast())
+    }
+}
+
+/// The channels of every input and output bus. The first ones are the main buses, with 1 or
+/// 2 channels. Any others, such as side chains, are not used, but the plugin still expects
+/// to get buffers for them.
+struct Buses {
+    inputs: Vec<usize>,
+    outputs: Vec<usize>,
+}
+
+impl Buses {
+    fn find(instance: &Instance) -> Result<Self, PluginError> {
+        let read = || {
+            let inputs = read_buses(&instance.component, kInput as i32);
+            let outputs = read_buses(&instance.component, kOutput as i32);
+            (inputs, outputs)
+        };
+        let supported = |buses: &[Bus]| {
+            matches!(
+                buses.first(),
+                Some(Bus {
+                    channels: 1 | 2,
+                    main: true
+                })
+            ) && buses.iter().filter(|bus| bus.main).count() == 1
+        };
+        let (mut inputs, mut outputs) = read();
+        if !supported(&inputs) || !supported(&outputs) {
+            // Surround plugins may agree to stereo.
+            request_stereo(instance, inputs.len(), outputs.len());
+            (inputs, outputs) = read();
+        }
+        if !supported(&inputs) || !supported(&outputs) {
+            return Err(PluginError::UnsupportedPorts(format!(
+                "{} in, {} out",
+                describe_buses(&inputs),
+                describe_buses(&outputs)
+            )));
+        }
+        let channels = |buses: Vec<Bus>| buses.iter().map(|bus| bus.channels).collect();
+        Ok(Self {
+            inputs: channels(inputs),
+            outputs: channels(outputs),
+        })
+    }
+}
+
+struct Bus {
+    channels: usize,
+    main: bool,
+}
+
+fn read_buses(component: &ComPtr<IComponent>, direction: i32) -> Vec<Bus> {
+    unsafe {
+        (0..component.getBusCount(kAudio as i32, direction))
+            .map(|index| {
+                // SAFETY: Made of integers only, for which zeros are valid.
+                let mut info: BusInfo = std::mem::zeroed();
+                component.getBusInfo(kAudio as i32, direction, index, &mut info);
+                Bus {
+                    channels: usize::try_from(info.channelCount).unwrap_or(0),
+                    main: info.busType == kMain as i32,
+                }
+            })
+            .collect()
+    }
+}
+
+/// Asks for stereo main buses, leaving the others as they are.
+fn request_stereo(instance: &Instance, inputs: usize, outputs: usize) {
+    let arrangements = |direction: i32, count: usize| -> Vec<SpeakerArrangement> {
+        (0..count)
+            .map(|index| {
+                let mut arrangement = kStereo;
+                if index > 0 {
+                    unsafe {
+                        instance.processor.getBusArrangement(
+                            direction,
+                            index as i32,
+                            &mut arrangement,
+                        )
+                    };
+                }
+                arrangement
+            })
+            .collect()
+    };
+    let mut ins = arrangements(kInput as i32, inputs);
+    let mut outs = arrangements(kOutput as i32, outputs);
+    unsafe {
+        instance.processor.setBusArrangements(
+            ins.as_mut_ptr(),
+            ins.len() as i32,
+            outs.as_mut_ptr(),
+            outs.len() as i32,
+        )
+    };
+}
+
+/// Lists the channels of each bus, such as `2+1` for a stereo and a mono bus.
+fn describe_buses(buses: &[Bus]) -> String {
+    if buses.is_empty() {
+        return "0".into();
+    }
+    let channels: Vec<String> = buses.iter().map(|bus| bus.channels.to_string()).collect();
+    channels.join("+")
+}
+
+struct Param {
+    info: ParamInfo,
+    steps: Steps,
+}
+
+/// How a parameter's values, which VST3 always passes as 0 to 1, appear in [`ParamInfo`]:
+/// the same, or as whole numbers from zero if it only has certain positions.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Steps(Option<f64>);
+
+impl Steps {
+    fn new(step_count: i32) -> Self {
+        Self((step_count > 0).then(|| f64::from(step_count)))
+    }
+
+    fn max(self) -> f64 {
+        self.0.unwrap_or(1.0)
+    }
+
+    fn to_plain(self, value: f64) -> f64 {
+        match self.0 {
+            // As the VST3 documentation defines it.
+            Some(steps) => (value * (steps + 1.0)).floor().min(steps),
+            None => value,
+        }
+    }
+
+    fn to_normalized(self, value: f64) -> f64 {
+        match self.0 {
+            Some(steps) => value.round() / steps,
+            None => value,
+        }
+    }
+}
+
+/// Reads the parameters that the user can change. Leaves out those that the plugin marks as
+/// hidden or read-only, and placeholders for MIDI controllers.
+fn read_params(controller: &ComPtr<IEditController>) -> Vec<Param> {
+    let count = unsafe { controller.getParameterCount() };
+    (0..count)
+        .filter_map(|index| {
+            // SAFETY: Made of integers and floats only, for which zeros are valid.
+            let mut info: ParameterInfo = unsafe { std::mem::zeroed() };
+            if unsafe { controller.getParameterInfo(index, &mut info) } != kResultOk
+                || info.flags & (kIsHidden | kIsReadOnly) != 0
+            {
+                return None;
+            }
+            let length = info.title.iter().position(|c| *c == 0);
+            let title = &info.title[..length.unwrap_or(info.title.len())];
+            let name = String::from_utf16_lossy(title);
+            if is_midi_placeholder(&name) {
+                return None;
+            }
+            let steps = Steps::new(info.stepCount);
+            let default = steps.to_plain(info.defaultNormalizedValue);
+            Some(Param {
+                info: ParamInfo {
+                    id: info.id,
+                    name,
+                    min: 0.0,
+                    max: steps.max(),
+                    default,
+                    current: default,
+                    stepped: steps.0.is_some(),
+                },
+                steps,
+            })
+        })
+        .collect()
+}
+
+/// VST3 delivers MIDI controllers as parameters, so plugins made with JUCE have one for each
+/// controller on each channel: 2080 of them, named like `MIDI CC 0|74`. They are not for the
+/// user.
+fn is_midi_placeholder(name: &str) -> bool {
+    let is_number = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    name.strip_prefix("MIDI CC ")
+        .and_then(|rest| rest.split_once('|'))
+        .is_some_and(|(channel, controller)| is_number(channel) && is_number(controller))
+}
+
+/// An open editor. Takes its contents out of the window before closing it.
+struct Editor {
+    view: ComPtr<IPlugView>,
+    window: Rc<EditorWindow>,
+    _frame: ComWrapper<Frame>,
+}
+
+impl Editor {
+    fn open(view: ComPtr<IPlugView>, plugin_name: &str) -> Result<Self, PluginError> {
+        let failed = |reason: &str| PluginError::EditorFailed(reason.into());
+        if unsafe { view.isPlatformTypeSupported(kPlatformTypeHWND) } != kResultOk {
+            return Err(failed("it does not support this platform"));
+        }
+        let window = Rc::new(EditorWindow::new(plugin_name)?);
+        let frame = ComWrapper::new(Frame(Rc::clone(&window)));
+        unsafe {
+            if let Some(view) = view.cast::<IPlugViewContentScaleSupport>() {
+                view.setContentScaleFactor(window.scale() as f32);
+            }
+            let frame = frame.as_com_ref::<IPlugFrame>();
+            view.setFrame(frame.map_or(ptr::null_mut(), |frame| frame.as_ptr()));
+        }
+        fit_window(&view, &window);
+        if unsafe { view.attached(window.handle(), kPlatformTypeHWND) } != kResultOk {
+            unsafe { view.setFrame(ptr::null_mut()) };
+            return Err(failed("it did not start"));
+        }
+        let editor = Self {
+            view,
+            window,
+            _frame: frame,
+        };
+        // Some plugins only know the size of their editor now, or whether it can change.
+        let resizable = unsafe { editor.view.canResize() } == kResultOk;
+        editor.window.set_resizable(resizable);
+        if let Some(mut size) = fit_window(&editor.view, &editor.window) {
+            unsafe { editor.view.onSize(&mut size) };
+        }
+        editor.window.show();
+        Ok(editor)
+    }
+
+    /// Follows the window after the user has resized it.
+    fn resize(&self, width: u32, height: u32) {
+        let mut size = ViewRect {
+            left: 0,
+            top: 0,
+            right: width as i32,
+            bottom: height as i32,
+        };
+        unsafe {
+            // Changes the size to one that the plugin supports.
+            self.view.checkSizeConstraint(&mut size);
+            let (width, height) = dimensions(&size);
+            self.window.set_client_size(width, height);
+            self.view.onSize(&mut size);
+        }
+    }
+}
+
+impl Drop for Editor {
+    fn drop(&mut self) {
+        unsafe {
+            self.view.setFrame(ptr::null_mut());
+            self.view.removed();
+        }
+    }
+}
+
+/// Gives the window the size of the editor, if that is known. Returns it.
+fn fit_window(view: &ComPtr<IPlugView>, window: &EditorWindow) -> Option<ViewRect> {
+    let mut size = ViewRect {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    let known = unsafe { view.getSize(&mut size) } == kResultOk;
+    let (width, height) = dimensions(&size);
+    if !known || width == 0 || height == 0 {
+        return None;
+    }
+    window.set_client_size(width, height);
+    Some(size)
+}
+
+/// The audio half of a [`Vst3Slot`]. All of its memory is allocated in advance.
+pub struct Vst3Processor {
+    processor: ComPtr<IAudioProcessor>,
+    name: PluginName,
+    max_block_size: usize,
+    sample_rate: f64,
+    input: BusBuffers,
+    output: BusBuffers,
+    changes: rtrb::Consumer<ParamChange>,
+    changes_in: ComWrapper<ParamChanges>,
+    changes_out: ComWrapper<ParamChanges>,
+    outputs: rtrb::Producer<ParamChange>,
+    feedback: ParamFeedback,
+    steady_time: i64,
+}
+
+// SAFETY: The VST3 specification has `IAudioProcessor::process` called on the audio thread,
+// and that is all that is called from here. The other pointers lead to buffers and objects
+// that belong to this struct alone. Dropping it happens back on the control thread.
+unsafe impl Send for Vst3Processor {}
+
+impl Vst3Processor {
+    pub fn name(&self) -> PluginName {
+        self.name
+    }
+
+    /// The values of the first parameters, as of the last block.
+    pub fn params(&self) -> ParamSnapshot {
+        self.feedback.values
+    }
+
+    /// See [`PluginProcessor::process`](super::PluginProcessor::process).
+    pub fn process(&mut self, input: &[f32], output: &mut [f32]) {
+        let blocks = input.chunks(self.max_block_size);
+        for (input, output) in blocks.zip(output.chunks_mut(self.max_block_size * 2)) {
+            if self.process_block(input).is_none() {
+                output.fill(0.0);
+                continue;
+            }
+            let (left, right) = self.output.main();
+            for (frame, (left, right)) in output.chunks_mut(2).zip(left.iter().zip(right)) {
+                for (sample, value) in frame.iter_mut().zip([*left, *right]) {
+                    *sample = value;
+                }
+            }
+        }
+    }
+
+    /// Processes one block into `self.output`. Returns `None` if the plugin fails.
+    fn process_block(&mut self, input: &[f32]) -> Option<()> {
+        self.input.fill(input);
+        self.output.fill(&[]);
+
+        self.changes_in.clear();
+        self.changes_out.clear();
+        while !self.changes_in.is_full() {
+            let Ok(change) = self.changes.pop() else {
+                break;
+            };
+            self.changes_in.set(change);
+            self.feedback.set(change);
+        }
+
+        // SAFETY: Made of integers and floats only, for which zeros are valid.
+        let mut context: ProcessContext = unsafe { std::mem::zeroed() };
+        context.state = kContTimeValid as u32;
+        context.sampleRate = self.sample_rate;
+        context.projectTimeSamples = self.steady_time;
+        context.continousTimeSamples = self.steady_time;
+
+        let changes = |changes: &ComWrapper<ParamChanges>| {
+            changes
+                .as_com_ref::<IParameterChanges>()
+                .map_or(ptr::null_mut(), |changes| changes.as_ptr())
+        };
+        let mut data = ProcessData {
+            processMode: kRealtime as i32,
+            symbolicSampleSize: kSample32 as i32,
+            // At most `max_block_size`, which `activate` has checked.
+            numSamples: input.len() as i32,
+            numInputs: self.input.buses.len() as i32,
+            numOutputs: self.output.buses.len() as i32,
+            inputs: self.input.as_mut_ptr(),
+            outputs: self.output.as_mut_ptr(),
+            inputParameterChanges: changes(&self.changes_in),
+            outputParameterChanges: changes(&self.changes_out),
+            inputEvents: ptr::null_mut(),
+            outputEvents: ptr::null_mut(),
+            processContext: &mut context,
+        };
+        // SAFETY: Everything that `data` points to is valid until after the call, with room
+        // for `numSamples` samples in every channel. The plugin is active.
+        let result = unsafe { self.processor.process(&mut data) };
+        self.steady_time += input.len() as i64;
+
+        for change in self.changes_out.iter() {
+            self.feedback.set(change);
+            // If the queue is full, the control thread is busy. The next value will do.
+            let _ = self.outputs.push(change);
+        }
+        (result == kResultOk).then_some(())
+    }
+}
+
+/// The samples of all input or all output buses.
+struct BusBuffers {
+    /// `max_block_size` samples for each channel, one channel after the other.
+    samples: Vec<f32>,
+    max_block_size: usize,
+    main_channels: usize,
+    /// Where each channel in `samples` starts.
+    channels: Vec<*mut f32>,
+    /// The channels of each bus.
+    sizes: Vec<usize>,
+    buses: Vec<AudioBusBuffers>,
+}
+
+impl BusBuffers {
+    fn new(sizes: &[usize], max_block_size: usize) -> Self {
+        let channels = sizes.iter().sum();
+        let bus = |channels: &usize| AudioBusBuffers {
+            numChannels: *channels as i32,
+            silenceFlags: 0,
+            __field0: AudioBusBuffers__type0 {
+                channelBuffers32: ptr::null_mut(),
+            },
+        };
+        Self {
+            samples: vec![0.0; max_block_size * channels],
+            max_block_size,
+            main_channels: sizes.first().copied().unwrap_or(0),
+            channels: vec![ptr::null_mut(); channels],
+            sizes: sizes.to_vec(),
+            buses: sizes.iter().map(bus).collect(),
+        }
+    }
+
+    /// Copies `input` to every channel of the main bus. Everything else becomes silent.
+    fn fill(&mut self, input: &[f32]) {
+        self.samples.fill(0.0);
+        let channels = self.samples.chunks_mut(self.max_block_size);
+        for channel in channels.take(self.main_channels) {
+            for (to, from) in channel.iter_mut().zip(input) {
+                *to = *from;
+            }
+        }
+    }
+
+    /// The buses in the form that VST3 expects, valid until the next use of `self`.
+    fn as_mut_ptr(&mut self) -> *mut AudioBusBuffers {
+        // Set again for every block, because plugins may change them.
+        let samples = self.samples.chunks_mut(self.max_block_size);
+        for (channel, samples) in self.channels.iter_mut().zip(samples) {
+            *channel = samples.as_mut_ptr();
+        }
+        let mut rest = self.channels.as_mut_slice();
+        for (index, (bus, size)) in self.buses.iter_mut().zip(&self.sizes).enumerate() {
+            let (channels, others) = rest.split_at_mut((*size).min(rest.len()));
+            rest = others;
+            // One bit per channel. The buses after the main one are always silent.
+            bus.silenceFlags = if index == 0 { 0 } else { u64::MAX };
+            bus.__field0.channelBuffers32 = channels.as_mut_ptr();
+        }
+        self.buses.as_mut_ptr()
+    }
+
+    /// The left and right channel of the main bus, which are the same if it is mono.
+    fn main(&self) -> (&[f32], &[f32]) {
+        let mut channels = self
+            .samples
+            .chunks(self.max_block_size)
+            .take(self.main_channels);
+        let left = channels.next().unwrap_or_default();
+        (left, channels.next().unwrap_or(left))
+    }
+}
+
+/// Tracks parameter values, including changes that the plugin makes itself.
+struct ParamFeedback {
+    values: ParamSnapshot,
+    /// The parameter for each of `values`.
+    params: Vec<(u32, Steps)>,
+}
+
+impl ParamFeedback {
+    fn set(&mut self, change: ParamChange) {
+        let mut params = self.params.iter().enumerate();
+        if let Some((index, (_, steps))) = params.find(|(_, (id, _))| *id == change.id) {
+            self.values.set(index, steps.to_plain(change.value));
+        }
+    }
+}
+
+#[cfg(all(test, feature = "test-plugin"))]
+mod tests {
+    use super::test_plugin::{
+        EDITOR_GAIN, EDITOR_NEW_SIZE, GAIN_ID, METER_ID, MIDI_ID, MODE_ID, object_count,
+    };
+    use super::*;
+
+    const BLOCK: usize = 4;
+
+    fn loaded() -> (Vst3Slot, Vst3Processor) {
+        let descriptor = test_plugin::descriptor();
+        Vst3Slot::from_factory(&test_plugin::factory(), &descriptor, 48_000, BLOCK).unwrap()
+    }
+
+    fn run(processor: &mut Vst3Processor) -> [f32; 2] {
+        let mut out = [9.0; 2];
+        processor.process(&[1.0], &mut out);
+        out
+    }
+
+    /// The component only learns about parameters through the block's changes, so this fails
+    /// if they are passed to the controller alone.
+    #[test]
+    fn parameter_changes_reach_the_audio_processor() {
+        let (mut slot, mut processor) = loaded();
+        assert_eq!(run(&mut processor), [1.0, 0.5]);
+        slot.set_param(GAIN_ID, 0.5).unwrap();
+        // The controller knows at once, the component with the next block.
+        assert_eq!(slot.params()[0].current, 0.5);
+        assert_eq!(run(&mut processor), [0.5, 0.25]);
+        assert_eq!(processor.params().values(), [0.5, 0.0]);
+        slot.close(processor);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn changes_made_in_the_editor_reach_the_audio_processor() {
+        let (mut slot, mut processor) = loaded();
+        assert_eq!(slot.editor_state(), EditorState::Closed);
+        // The test plugin's editor changes the gain when it opens.
+        slot.open_editor().unwrap();
+        assert_eq!(slot.editor_state(), EditorState::Open);
+        assert_eq!(
+            run(&mut processor),
+            [EDITOR_GAIN as f32, EDITOR_GAIN as f32 / 2.0]
+        );
+        assert_eq!(processor.params().values(), [EDITOR_GAIN, 0.0]);
+        // The UI has to hear about it as well.
+        assert!(slot.update());
+        assert!(!slot.update());
+
+        // It has also asked for another size.
+        let editor = slot.editor.as_ref().unwrap();
+        let mut size = ViewRect {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        unsafe { editor.view.getSize(&mut size) };
+        assert_eq!((size.right, size.bottom), EDITOR_NEW_SIZE);
+        assert_eq!(editor.window.take_resize(), None);
+        slot.close(processor);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn closes_the_editor_when_asked_and_on_unload() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{IsWindow, SendMessageW, WM_CLOSE};
+        let window = |slot: &Vst3Slot| slot.editor.as_ref().unwrap().window.handle();
+        let exists = |window| unsafe { IsWindow(window) } != 0;
+
+        let (mut slot, processor) = loaded();
+        slot.open_editor().unwrap();
+        slot.update();
+        let first = window(&slot);
+        slot.open_editor().unwrap();
+        assert_eq!(window(&slot), first);
+
+        // The user clicks the close button.
+        unsafe { SendMessageW(first, WM_CLOSE, 0, 0) };
+        assert!(slot.update());
+        assert_eq!(slot.editor_state(), EditorState::Closed);
+        assert!(!exists(first));
+
+        slot.open_editor().unwrap();
+        let second = window(&slot);
+        assert!(exists(second));
+        slot.close(processor);
+        assert!(!exists(second));
+        assert_eq!(object_count(), 0);
+    }
+
+    #[test]
+    fn describes_parameters() {
+        let (mut slot, processor) = loaded();
+        let gain = ParamInfo {
+            id: GAIN_ID,
+            name: "Gain".into(),
+            min: 0.0,
+            max: 1.0,
+            default: 1.0,
+            current: 1.0,
+            stepped: false,
+        };
+        let mode = ParamInfo {
+            id: MODE_ID,
+            name: "Mode".into(),
+            max: 3.0,
+            default: 0.0,
+            current: 0.0,
+            stepped: true,
+            ..gain.clone()
+        };
+        // Neither the read-only parameter nor the MIDI placeholder.
+        assert_eq!(slot.params(), [gain, mode]);
+        for id in [METER_ID, MIDI_ID] {
+            let result = slot.set_param(id, 1.0);
+            assert_eq!(result, Err(PluginError::UnknownParameter(id)));
+        }
+        slot.set_param(MODE_ID, 2.0).unwrap();
+        assert_eq!(slot.params()[1].current, 2.0);
+        slot.close(processor);
+    }
+
+    #[test]
+    fn only_midi_placeholders_are_recognized() {
+        for name in ["MIDI CC 0|0", "MIDI CC 15|129"] {
+            assert!(is_midi_placeholder(name), "{name}");
+        }
+        for name in [
+            "MIDI CC",
+            "MIDI CC 1",
+            "MIDI CC Learn|2",
+            "MIDI CC 1|",
+            "Gain",
+        ] {
+            assert!(!is_midi_placeholder(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn steps_convert_both_ways() {
+        let steps = Steps::new(3);
+        for plain in [0.0, 1.0, 2.0, 3.0] {
+            assert_eq!(steps.to_plain(steps.to_normalized(plain)), plain);
+        }
+        assert_eq!(Steps::new(0).to_plain(0.3), 0.3);
+    }
+
+    #[test]
+    fn output_values_reach_the_controller() {
+        let (mut slot, mut processor) = loaded();
+        slot.set_param(GAIN_ID, 0.5).unwrap();
+        run(&mut processor);
+        slot.update();
+        let meter = unsafe { slot.instance.controller.getParamNormalized(METER_ID) };
+        assert_eq!(meter, 0.5);
+        slot.close(processor);
+    }
+
+    #[test]
+    fn keeps_parameters_when_the_sample_rate_changes() {
+        let (mut slot, mut processor) = loaded();
+        slot.set_param(GAIN_ID, 0.5).unwrap();
+        run(&mut processor);
+        // Still in the queue when the plugin restarts.
+        slot.set_param(GAIN_ID, 0.25).unwrap();
+        let mut processor = slot.set_sample_rate(processor, 44_100).unwrap();
+        assert_eq!(run(&mut processor), [0.25, 0.125]);
+        assert_eq!(slot.sample_rate(), 44_100);
+        slot.close(processor);
+    }
+
+    #[test]
+    fn splits_long_input_into_blocks() {
+        let (slot, mut processor) = loaded();
+        let input: Vec<f32> = (0..BLOCK * 2 + 1).map(|i| i as f32).collect();
+        let mut out = vec![9.0; input.len() * 2];
+        processor.process(&input, &mut out);
+        let expected: Vec<f32> = input.iter().flat_map(|s| [*s, *s / 2.0]).collect();
+        assert_eq!(out, expected);
+        slot.close(processor);
+    }
+
+    #[test]
+    fn rejects_other_layouts_and_unknown_plugins() {
+        let load = |descriptor: &PluginDescriptor| {
+            Vst3Slot::from_factory(&test_plugin::factory(), descriptor, 48_000, BLOCK)
+                .map(|_| ())
+                .unwrap_err()
+        };
+        let mut descriptor = test_plugin::all_descriptors().remove(1);
+        assert_eq!(descriptor.name, "Test Surround");
+        assert_eq!(
+            load(&descriptor),
+            PluginError::UnsupportedPorts("6+6 in, 6 out".into())
+        );
+        descriptor.id = "00".repeat(16);
+        assert_eq!(
+            load(&descriptor),
+            PluginError::NotFound(descriptor.id.clone())
+        );
+        assert_eq!(object_count(), 0);
+    }
+
+    #[test]
+    fn a_plugin_that_is_still_processing_is_leaked() {
+        let (slot, processor) = loaded();
+        drop(slot);
+        assert!(object_count() > 0);
+        drop(processor);
+        assert!(object_count() > 0);
+    }
+}

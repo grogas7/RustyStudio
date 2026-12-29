@@ -1,4 +1,4 @@
-//! A small gain plugin that is compiled into tests, so that they need neither an
+//! A small CLAP gain plugin that is compiled into tests, so that they need neither an
 //! installed plugin nor a file.
 //!
 //! It multiplies its input by the gain parameter and halves every channel but the first,
@@ -18,6 +18,7 @@ use clack_host::entry::PluginEntry;
 use clack_plugin::events::event_types::ParamValueEvent;
 use clack_plugin::prelude::*;
 
+use super::clap::ClapSlot;
 use super::discovery::descriptors;
 use super::{PluginProcessor, PluginSlot};
 
@@ -40,12 +41,13 @@ pub fn slot<const CHANNELS: u32>(
     sample_rate: u32,
     max_block_size: usize,
 ) -> (PluginSlot, Box<PluginProcessor>) {
-    PluginSlot::from_entry(
+    ClapSlot::from_entry(
         &entry::<CHANNELS>(),
         &descriptor::<CHANNELS>(),
         sample_rate,
         max_block_size,
     )
+    .map(PluginSlot::from_clap)
     .expect("the test plugin starts")
 }
 

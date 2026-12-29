@@ -2,6 +2,7 @@
 
 use egui::{Button, ScrollArea, Slider, Ui};
 use trackrust_core::message::AudioCommand;
+use trackrust_core::plugin::EditorState;
 
 use crate::app::ViewState;
 
@@ -9,31 +10,38 @@ use crate::app::ViewState;
 pub(crate) fn browser(ui: &mut Ui, view: &ViewState, commands: &mut Vec<AudioCommand>) {
     ui.heading("Plugins");
     if ui
-        .button("Scan")
-        .on_hover_text("Loads every installed CLAP plugin to look at it")
+        .add_enabled(view.scan.is_none(), Button::new("Scan"))
+        .on_hover_text("Looks into every installed CLAP and VST3 plugin, in separate processes")
         .clicked()
     {
         commands.push(AudioCommand::ScanPlugins);
+    }
+    if let Some((done, total)) = view.scan {
+        ui.label(format!("Scanning {} of {total}...", done + 1));
     }
     let Some((plugins, skipped)) = &view.plugins else {
         return;
     };
     if plugins.is_empty() {
-        ui.label("No usable CLAP plugins found");
+        ui.label("No usable plugins found");
     }
 
-    let active = view.plugin.as_ref().map(|(plugin, _)| plugin);
+    let active = view.plugin.as_ref();
     ScrollArea::vertical().show(ui, |ui| {
         for plugin in plugins {
-            ui.push_id(&plugin.id, |ui| {
+            ui.push_id((plugin.format, &plugin.id), |ui| {
                 ui.separator();
                 ui.strong(&plugin.name)
                     .on_hover_text(plugin.path.display().to_string());
-                ui.label(format!("{} {}", plugin.vendor, plugin.version));
-                if active == Some(plugin) {
-                    if ui.button("Unload").clicked() {
-                        commands.push(AudioCommand::UnloadPlugin);
-                    }
+                let format = plugin.format.label();
+                ui.label(format!("{format}, {} {}", plugin.vendor, plugin.version));
+                if let Some(active) = active.filter(|active| active.descriptor == *plugin) {
+                    ui.horizontal(|ui| {
+                        if ui.button("Unload").clicked() {
+                            commands.push(AudioCommand::UnloadPlugin);
+                        }
+                        editor_button(ui, active.editor, commands);
+                    });
                 } else if ui
                     .add_enabled(view.device.is_some(), Button::new("Load"))
                     .clicked()
@@ -56,18 +64,39 @@ pub(crate) fn browser(ui: &mut Ui, view: &ViewState, commands: &mut Vec<AudioCom
     });
 }
 
+/// Opens and closes the plugin's own window.
+fn editor_button(ui: &mut Ui, editor: EditorState, commands: &mut Vec<AudioCommand>) {
+    let (text, command) = match editor {
+        EditorState::Open => ("Close Editor", AudioCommand::ClosePluginEditor),
+        EditorState::Closed | EditorState::Unavailable => {
+            ("Open Editor", AudioCommand::OpenPluginEditor)
+        }
+    };
+    let available = editor != EditorState::Unavailable;
+    if ui
+        .add_enabled(available, Button::new(text))
+        .on_disabled_hover_text("This plugin has no window of its own")
+        .clicked()
+    {
+        commands.push(command);
+    }
+}
+
 /// Shows a slider for each parameter of the loaded plugin.
 pub(crate) fn parameters(ui: &mut Ui, view: &mut ViewState, commands: &mut Vec<AudioCommand>) {
-    let Some((plugin, params)) = &mut view.plugin else {
+    let Some(plugin) = &mut view.plugin else {
         return;
     };
+    let params = &mut plugin.params;
     ui.separator();
-    ui.heading(&plugin.name);
+    ui.heading(&plugin.descriptor.name);
     if params.is_empty() {
         ui.label("This plugin has no parameters");
     }
-    ScrollArea::vertical().show(ui, |ui| {
-        for param in params {
+    // Some plugins have thousands of parameters, so only the visible ones are laid out.
+    let row_height = ui.spacing().interact_size.y;
+    ScrollArea::vertical().show_rows(ui, row_height, params.len(), |ui, rows| {
+        for param in params.get_mut(rows).unwrap_or_default() {
             // Names may repeat, IDs do not.
             ui.push_id(param.id, |ui| {
                 let mut slider =

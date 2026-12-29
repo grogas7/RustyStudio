@@ -1,65 +1,101 @@
-//! Finds installed CLAP plugins.
+//! Finds installed plugins.
 //!
-//! Scanning loads every plugin into this process, so a plugin that crashes takes the
-//! program with it. It therefore only happens when the user asks for it. M3b moves it to
-//! a separate process.
+//! Looking into a plugin file means loading it, so a plugin that crashes takes the process
+//! with it. That is why TrackRust itself only calls [`find_plugin_files`], which loads
+//! nothing, and leaves [`scan_file`] to a separate process, see
+//! [`PluginScan`](super::PluginScan).
 
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use clack_host::entry::PluginEntry;
+use serde_derive::{Deserialize, Serialize};
 
-use super::slot::{check_ports, load_entry};
-use super::{PluginDescriptor, SkippedPlugin};
+use super::clap::{check_ports, load_entry};
+use super::{PluginDescriptor, PluginError, PluginFormat, SkippedPlugin, vst3};
 
 /// Limits the search in case of links that form a loop.
 const MAX_DEPTH: usize = 8;
 
 /// What a scan found.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScanReport {
     pub plugins: Vec<PluginDescriptor>,
     pub skipped: Vec<SkippedPlugin>,
 }
 
-/// Loads every plugin in the `CLAP_PATH` environment variable's folders and in the
-/// platform's standard ones.
-///
-/// Call this on the thread that will load plugins, see [`PluginSlot`](super::PluginSlot).
-pub fn scan() -> ScanReport {
-    let clap_path = std::env::var_os("CLAP_PATH");
-    scan_folders(&search_folders(clap_path.as_deref(), standard_folders()))
+impl ScanReport {
+    /// A report about a file that nothing could be found out about.
+    pub(super) fn failed(path: &Path, reason: PluginError) -> Self {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        Self {
+            plugins: Vec::new(),
+            skipped: vec![SkippedPlugin {
+                name: name.into_owned(),
+                path: path.to_owned(),
+                reason,
+            }],
+        }
+    }
+
+    /// Adds what was found in another file. Leaves out plugins that are known already: the
+    /// same plugin in a later folder is a duplicate.
+    pub(super) fn add(&mut self, other: Self) {
+        let known: HashSet<_> = self
+            .plugins
+            .iter()
+            .map(|plugin| (plugin.format, plugin.id.clone()))
+            .collect();
+        let is_new =
+            |plugin: &PluginDescriptor| !known.contains(&(plugin.format, plugin.id.clone()));
+        self.plugins
+            .extend(other.plugins.into_iter().filter(is_new));
+        self.skipped.extend(other.skipped);
+    }
 }
 
-fn scan_folders(folders: &[PathBuf]) -> ScanReport {
+/// The CLAP and VST3 files in the platform's standard folders. The folders in the
+/// `CLAP_PATH` environment variable come first.
+pub fn find_plugin_files() -> Vec<PathBuf> {
+    let clap_path = std::env::var_os("CLAP_PATH");
+    let clap = PluginFormat::Clap;
+    let vst3 = PluginFormat::Vst3;
+    let clap_folders = search_folders(clap_path.as_deref(), standard_folders(clap));
+    let mut files = find_files(&clap_folders, clap);
+    files.extend(find_files(&standard_folders(vst3), vst3));
+    files
+}
+
+/// Loads a plugin file and looks at every plugin in it. A plugin that crashes takes this
+/// process with it.
+pub fn scan_file(path: &Path) -> ScanReport {
+    let found = match format_of(path) {
+        Some(PluginFormat::Clap) => load_entry(path).map(|entry| {
+            descriptors(&entry, path)
+                .into_iter()
+                .map(|descriptor| {
+                    let supported = check_ports(&entry, &descriptor);
+                    (descriptor, supported)
+                })
+                .collect()
+        }),
+        Some(PluginFormat::Vst3) => vst3::inspect(path),
+        None => Err(PluginError::LoadFailed(
+            "the file is not named like a plugin".into(),
+        )),
+    };
+    let found = match found {
+        Ok(found) => found,
+        Err(reason) => return ScanReport::failed(path, reason),
+    };
     let mut report = ScanReport::default();
-    let mut ids = HashSet::new();
-    for path in find_clap_files(folders) {
-        match load_entry(&path) {
-            Ok(entry) => {
-                for descriptor in descriptors(&entry, &path) {
-                    // The same plugin in a later folder is a duplicate.
-                    if !ids.insert(descriptor.id.clone()) {
-                        continue;
-                    }
-                    match check_ports(&entry, &descriptor) {
-                        Ok(()) => report.plugins.push(descriptor),
-                        Err(reason) => report.skipped.push(SkippedPlugin {
-                            name: descriptor.name,
-                            path: path.clone(),
-                            reason,
-                        }),
-                    }
-                }
-            }
+    for (descriptor, supported) in found {
+        match supported {
+            Ok(()) => report.plugins.push(descriptor),
             Err(reason) => report.skipped.push(SkippedPlugin {
-                name: path
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into_owned(),
-                path,
+                name: descriptor.name,
+                path: path.to_owned(),
                 reason,
             }),
         }
@@ -67,7 +103,14 @@ fn scan_folders(folders: &[PathBuf]) -> ScanReport {
     report
 }
 
-/// The plugins in a loaded file. Leaves out any without a valid ID, which could not be
+fn format_of(path: &Path) -> Option<PluginFormat> {
+    let extension = path.extension()?;
+    [PluginFormat::Clap, PluginFormat::Vst3]
+        .into_iter()
+        .find(|format| extension.eq_ignore_ascii_case(format.extension()))
+}
+
+/// The plugins in a loaded CLAP file. Leaves out any without a valid ID, which could not be
 /// loaded either.
 pub(super) fn descriptors(entry: &PluginEntry, path: &Path) -> Vec<PluginDescriptor> {
     let Some(factory) = entry.get_plugin_factory() else {
@@ -84,6 +127,7 @@ pub(super) fn descriptors(entry: &PluginEntry, path: &Path) -> Vec<PluginDescrip
             let id = descriptor.id()?.to_str().ok()?.to_owned();
             let name = text(descriptor.name());
             Some(PluginDescriptor {
+                format: PluginFormat::Clap,
                 name: if name.is_empty() { id.clone() } else { name },
                 id,
                 vendor: text(descriptor.vendor()),
@@ -106,59 +150,60 @@ fn search_folders(clap_path: Option<&OsStr>, standard: Vec<PathBuf>) -> Vec<Path
     folders
 }
 
-/// The folders that the CLAP specification names for this platform.
-fn standard_folders() -> Vec<PathBuf> {
+/// The folders that the format's specification names for this platform.
+fn standard_folders(format: PluginFormat) -> Vec<PathBuf> {
+    let name = format.label();
     let in_folder = |variable: &str, rest: &str| {
         std::env::var_os(variable).map(|base| PathBuf::from(base).join(rest))
     };
     if cfg!(windows) {
         [
-            in_folder("CommonProgramFiles", "CLAP"),
-            in_folder("LOCALAPPDATA", "Programs/Common/CLAP"),
+            in_folder("CommonProgramFiles", name),
+            in_folder("LOCALAPPDATA", &format!("Programs/Common/{name}")),
         ]
         .into_iter()
         .flatten()
         .collect()
     } else if cfg!(target_os = "macos") {
-        in_folder("HOME", "Library/Audio/Plug-Ins/CLAP")
+        in_folder("HOME", &format!("Library/Audio/Plug-Ins/{name}"))
             .into_iter()
-            .chain(["/Library/Audio/Plug-Ins/CLAP".into()])
+            .chain([format!("/Library/Audio/Plug-Ins/{name}").into()])
             .collect()
     } else {
-        in_folder("HOME", ".clap")
+        let name = format.extension();
+        in_folder("HOME", &format!(".{name}"))
             .into_iter()
-            .chain(["/usr/lib/clap".into()])
+            .chain([format!("/usr/lib/{name}").into()])
             .collect()
     }
 }
 
-/// All `.clap` files in `folders` and their subfolders. Folders that do not exist or
+/// All plugins of a format in `folders` and their subfolders. Folders that do not exist or
 /// cannot be read are ignored.
-fn find_clap_files(folders: &[PathBuf]) -> Vec<PathBuf> {
-    fn search(folder: &Path, depth: usize, found: &mut Vec<PathBuf>) {
+fn find_files(folders: &[PathBuf], format: PluginFormat) -> Vec<PathBuf> {
+    fn search(folder: &Path, format: PluginFormat, depth: usize, found: &mut Vec<PathBuf>) {
         let Ok(entries) = std::fs::read_dir(folder) else {
             return;
         };
         let mut paths: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
         paths.sort();
+        // Folders with a plugin's name are plugins themselves: all of them on macOS, and
+        // most VST3 plugins elsewhere.
+        let bundles = format == PluginFormat::Vst3 || cfg!(target_os = "macos");
         for path in paths {
-            let is_clap = path
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("clap"));
-            // On macOS, plugins are bundles: folders named `.clap`.
-            if is_clap && (path.is_file() || cfg!(target_os = "macos")) {
+            if format_of(&path) == Some(format) && (path.is_file() || bundles) {
                 if !found.contains(&path) {
                     found.push(path);
                 }
             } else if depth < MAX_DEPTH && path.is_dir() {
-                search(&path, depth + 1, found);
+                search(&path, format, depth + 1, found);
             }
         }
     }
 
     let mut found = Vec::new();
     for folder in folders {
-        search(folder, 0, &mut found);
+        search(folder, format, 0, &mut found);
     }
     found
 }
@@ -166,7 +211,7 @@ fn find_clap_files(folders: &[PathBuf]) -> Vec<PathBuf> {
 #[cfg(all(test, feature = "test-plugin"))]
 mod tests {
     use super::*;
-    use crate::plugin::{PluginError, test_plugin};
+    use crate::plugin::test_plugin;
     use std::fs;
 
     /// A folder in the temp directory that is removed when dropped.
@@ -207,34 +252,57 @@ mod tests {
 
     #[test]
     fn there_are_standard_folders() {
-        let folders = standard_folders();
-        assert!(!folders.is_empty());
-        assert!(folders.iter().all(|folder| folder.is_absolute()));
+        for format in [PluginFormat::Clap, PluginFormat::Vst3] {
+            let folders = standard_folders(format);
+            assert!(!folders.is_empty());
+            assert!(folders.iter().all(|folder| folder.is_absolute()));
+        }
     }
 
     #[test]
-    fn finds_clap_files_in_subfolders() {
+    fn finds_plugins_in_subfolders() {
         let folder = TempFolder::new("find");
         let nested = folder.file("vendor/b.CLAP");
         let top = folder.file("a.clap");
-        folder.file("c.vst3");
+        let single = folder.file("c.vst3");
+        // The file inside belongs to the bundle.
+        let binary = folder.file("d.vst3/Contents/x86_64-win/d.vst3");
+        let bundle = binary.ancestors().nth(3).unwrap().to_owned();
         let folders = [folder.0.clone(), folder.0.clone(), "missing".into()];
-        assert_eq!(find_clap_files(&folders), [top, nested]);
+        assert_eq!(find_files(&folders, PluginFormat::Clap), [top, nested]);
+        assert_eq!(find_files(&folders, PluginFormat::Vst3), [single, bundle]);
     }
 
     #[test]
     fn reports_files_that_are_not_plugins() {
         let folder = TempFolder::new("dummy");
-        let path = folder.file("dummy.clap");
-        let report = scan_folders(std::slice::from_ref(&folder.0));
-        assert!(report.plugins.is_empty());
-        assert_eq!(report.skipped.len(), 1);
-        assert_eq!(report.skipped[0].name, "dummy.clap");
-        assert_eq!(report.skipped[0].path, path);
-        assert!(matches!(
-            report.skipped[0].reason,
-            PluginError::LoadFailed(_)
-        ));
+        for name in ["dummy.clap", "dummy.vst3", "dummy.txt"] {
+            let path = folder.file(name);
+            let report = scan_file(&path);
+            assert!(report.plugins.is_empty());
+            let [skipped] = report.skipped.as_slice() else {
+                panic!("{report:?}");
+            };
+            assert_eq!((skipped.name.as_str(), &skipped.path), (name, &path));
+            assert!(matches!(skipped.reason, PluginError::LoadFailed(_)));
+        }
+    }
+
+    #[test]
+    fn leaves_out_duplicates() {
+        let report = |format, path: &str| ScanReport {
+            plugins: vec![PluginDescriptor {
+                format,
+                path: path.into(),
+                ..test_plugin::descriptor::<2>()
+            }],
+            skipped: Vec::new(),
+        };
+        let mut all = report(PluginFormat::Clap, "first");
+        all.add(report(PluginFormat::Clap, "second"));
+        all.add(report(PluginFormat::Vst3, "third"));
+        let paths: Vec<_> = all.plugins.iter().map(|plugin| &plugin.path).collect();
+        assert_eq!(paths, [Path::new("first"), Path::new("third")]);
     }
 
     #[test]
@@ -243,6 +311,7 @@ mod tests {
         assert_eq!(
             descriptors(&test_plugin::entry::<2>(), path),
             [PluginDescriptor {
+                format: PluginFormat::Clap,
                 id: "trackrust.test.gain2".into(),
                 name: "Test Gain".into(),
                 vendor: "TrackRust".into(),

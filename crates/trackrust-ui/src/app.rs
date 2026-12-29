@@ -7,7 +7,7 @@ use trackrust_core::message::{
     AudioCommand, AudioEvent, BackendKind, CommandSender, DeviceInfo, EventReceiver, SourceInfo,
     Telemetry, TelemetryReader,
 };
-use trackrust_core::plugin::{ParamInfo, PluginDescriptor, SkippedPlugin};
+use trackrust_core::plugin::{EditorState, ParamInfo, PluginDescriptor, SkippedPlugin};
 
 use crate::{device_panel, plugin_panel, transport, waveform};
 
@@ -29,9 +29,17 @@ pub(crate) struct ViewState {
     pub source: Option<SourceInfo>,
     /// The result of the last scan.
     pub plugins: Option<(Vec<PluginDescriptor>, Vec<SkippedPlugin>)>,
-    /// The plugin in use and its parameters.
-    pub plugin: Option<(PluginDescriptor, Vec<ParamInfo>)>,
+    /// The files that a running scan has finished, and all files.
+    pub scan: Option<(usize, usize)>,
+    pub plugin: Option<LoadedPlugin>,
     pub error: Option<String>,
+}
+
+/// The plugin in use.
+pub(crate) struct LoadedPlugin {
+    pub descriptor: PluginDescriptor,
+    pub params: Vec<ParamInfo>,
+    pub editor: EditorState,
 }
 
 impl TrackRustApp {
@@ -69,8 +77,8 @@ impl ViewState {
     /// Shows the parameter values that the audio thread reports. It only does so for the
     /// first ones, the others keep the value that the user last set.
     fn update_params(&mut self) {
-        if let Some((_, params)) = &mut self.plugin {
-            for (param, value) in params.iter_mut().zip(self.telemetry.params.values()) {
+        if let Some(plugin) = &mut self.plugin {
+            for (param, value) in plugin.params.iter_mut().zip(self.telemetry.params.values()) {
                 param.current = *value;
             }
         }
@@ -80,11 +88,21 @@ impl ViewState {
         match event {
             AudioEvent::DeviceOpened { backend, info } => self.device = Some((backend, info)),
             AudioEvent::SourceLoaded(source) => self.source = Some(source),
+            AudioEvent::PluginScanProgress { done, total } => self.scan = Some((done, total)),
             AudioEvent::PluginsScanned { plugins, skipped } => {
+                self.scan = None;
                 self.plugins = Some((plugins, skipped));
             }
-            AudioEvent::PluginLoaded { descriptor, params } => {
-                self.plugin = Some((descriptor, params));
+            AudioEvent::PluginLoaded {
+                descriptor,
+                params,
+                editor,
+            } => {
+                self.plugin = Some(LoadedPlugin {
+                    descriptor,
+                    params,
+                    editor,
+                });
             }
             AudioEvent::PluginUnloaded => self.plugin = None,
             AudioEvent::Error(error) => self.error = Some(error),
@@ -139,6 +157,7 @@ mod tests {
     use trackrust_core::message::{
         ParamSnapshot, command_channel, event_channel, telemetry_channel,
     };
+    use trackrust_core::plugin::PluginFormat;
 
     #[test]
     fn shows_the_latest_telemetry_and_events() {
@@ -174,6 +193,7 @@ mod tests {
             stepped: false,
         };
         let descriptor = PluginDescriptor {
+            format: PluginFormat::Clap,
             id: "p".into(),
             name: "P".into(),
             vendor: String::new(),
@@ -184,14 +204,28 @@ mod tests {
         view.apply(AudioEvent::PluginLoaded {
             descriptor,
             params: vec![param(1, 0.1), param(2, 0.2)],
+            editor: EditorState::Closed,
         });
         view.telemetry.params = ParamSnapshot::new([0.7]);
         view.update_params();
-        let (_, params) = view.plugin.as_ref().unwrap();
+        let params = &view.plugin.as_ref().unwrap().params;
         assert_eq!((params[0].current, params[1].current), (0.7, 0.2));
 
         view.apply(AudioEvent::PluginUnloaded);
         assert!(view.plugin.is_none());
+    }
+
+    #[test]
+    fn scan_progress_ends_with_the_result() {
+        let mut view = ViewState::default();
+        view.apply(AudioEvent::PluginScanProgress { done: 1, total: 3 });
+        assert_eq!(view.scan, Some((1, 3)));
+        view.apply(AudioEvent::PluginsScanned {
+            plugins: Vec::new(),
+            skipped: Vec::new(),
+        });
+        assert_eq!(view.scan, None);
+        assert!(view.plugins.is_some());
     }
 
     #[test]

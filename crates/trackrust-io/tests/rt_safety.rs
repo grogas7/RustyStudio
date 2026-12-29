@@ -11,6 +11,7 @@ use std::time::Duration;
 use assert_no_alloc::{AllocDisabler, assert_no_alloc};
 use trackrust_core::message::{RtCommand, telemetry_channel};
 use trackrust_core::plugin::test_plugin::{self, GAIN_ID};
+use trackrust_core::plugin::vst3_test_plugin;
 use trackrust_io::audio::{
     AudioBackend, AudioCallback, AudioError, DeviceInfo, PlaybackEngine, render, render_converted,
 };
@@ -190,5 +191,69 @@ fn engine_callback_with_plugin_does_not_allocate() {
     let (_callback, out) = audio.join().unwrap();
     assert_eq!(out[..2], [0.25, 0.25]);
     assert!(telemetry.read().loaded_plugin.is_none());
+    slot.close(processor);
+}
+
+/// The same as for CLAP: more changes than fit into one block, in both directions, with
+/// values that the plugin outputs.
+#[test]
+fn vst3_processor_does_not_allocate() {
+    let (mut slot, mut processor) = vst3_test_plugin::slot(48_000, FRAMES);
+    let input = [0.5_f32; FRAMES];
+    let mut out = [0.0_f32; FRAMES * 2];
+
+    for call in 0..CALLS {
+        for step in 0..200 {
+            let value = if call == CALLS - 1 {
+                0.5
+            } else {
+                f64::from(step) / 200.0
+            };
+            slot.set_param(vst3_test_plugin::GAIN_ID, value).unwrap();
+            slot.set_param(vst3_test_plugin::MODE_ID, 3.0 * value)
+                .unwrap();
+        }
+        // The control thread is too busy to take the plugin's output values.
+        assert_no_alloc(|| {
+            for _ in 0..20 {
+                processor.process(&input, &mut out);
+            }
+        });
+    }
+
+    assert_eq!(out[..2], [0.25, 0.125]);
+    slot.close(processor);
+}
+
+#[test]
+fn engine_callback_with_vst3_plugin_does_not_allocate() {
+    let captured = Arc::new(Mutex::new(None));
+    let backend = CapturingBackend(Arc::clone(&captured));
+    let (writer, mut telemetry) = telemetry_channel();
+    let mut engine = PlaybackEngine::new(Box::new(backend), vec![0.25; 1_000], writer);
+    engine.start().unwrap();
+    let mut callback = captured.lock().unwrap().take().expect("engine started");
+    let mut out = [0.0_f32; FRAMES * 2];
+    engine.send(RtCommand::SetLoop(true)).unwrap();
+    engine.send(RtCommand::Play).unwrap();
+
+    let (mut slot, processor) = vst3_test_plugin::slot(48_000, FRAMES);
+    engine.set_plugin(Some(processor)).unwrap();
+    slot.set_param(vst3_test_plugin::GAIN_ID, 0.5).unwrap();
+    assert_no_alloc(|| {
+        for _ in 0..CALLS {
+            callback(&mut out);
+        }
+    });
+    assert_eq!(out[..2], [0.125, 0.0625]);
+    assert_eq!(telemetry.read().params.values(), [0.5, 0.0]);
+
+    let audio = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(20));
+        assert_no_alloc(|| callback(&mut out));
+        callback
+    });
+    let processor = engine.set_plugin(None).unwrap().expect("plugin returned");
+    let _callback = audio.join().unwrap();
     slot.close(processor);
 }

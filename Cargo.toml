@@ -39,11 +39,13 @@ egui = "=0.38.1"
 eframe = "=0.38.1"
 rfd = "=0.18.0"
 
-# Plugin hosting (clack-plugin only for the test plugin, truce-rack from M3b)
+# Plugin hosting (clack-plugin only for the test plugin). vst3 contains bindings only: the
+# host itself is in trackrust-core, and libloading loads its plugins.
 clack-host = "=0.2.0"
-clack-extensions = { version = "=0.2.0", features = ["audio-ports", "clack-host", "params"] }
+clack-extensions = { version = "=0.2.0", features = ["audio-ports", "clack-host", "gui", "params"] }
 clack-plugin = "=0.2.0"
-truce-rack = "=1.1.5"
+vst3 = "=0.3.0"
+libloading = "=0.8.9"
 
 [package]
 name = "trackrust"
@@ -64,3 +66,12 @@ trackrust-core.workspace = true
 trackrust-io.workspace = true
 trackrust-ui.workspace = true
 eframe.workspace = true
+
+[dev-dependencies]
+# For the VST3 plugin in examples/, which the tests scan.
+trackrust-core = { workspace = true, features = ["test-plugin"] }
+vst3.workspace = true
+
+[[example]]
+name = "test_vst3"
+crate-type = ["cdylib"]

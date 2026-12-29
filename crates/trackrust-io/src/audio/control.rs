@@ -3,13 +3,13 @@
 use std::io;
 use std::path::{Path, PathBuf};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use trackrust_core::message::{
     AudioCommand, AudioEvent, BackendKind, CommandReceiver, EventSender, TelemetryWriter,
 };
 
-use trackrust_core::plugin;
+use trackrust_core::plugin::{self, PluginScan};
 
 use super::{AudioError, Player, Source};
 
@@ -17,11 +17,16 @@ use super::{AudioError, Player, Source};
 /// not wait for this.
 const UPDATE_INTERVAL: Duration = Duration::from_millis(10);
 
+/// The longest that window messages may keep the thread from its other work at a time. Some
+/// plugins repaint their editor without end.
+const MAX_MESSAGE_TIME: Duration = Duration::from_millis(50);
+
 /// Starts the control thread. It opens `initial`, or a test tone if there is none or it
 /// cannot be played, and then handles commands until every sender is gone.
 ///
 /// The thread opens the audio device and loads plugins itself because those are tied to
-/// the thread that created them. For plugins, this is the "main thread" of CLAP.
+/// the thread that created them. For plugins, this is the "main thread" of CLAP and the "UI
+/// thread" of VST3, so it also owns their editor windows.
 pub fn spawn_control_thread(
     initial: Option<PathBuf>,
     commands: CommandReceiver,
@@ -34,6 +39,7 @@ pub fn spawn_control_thread(
             let mut control = Control {
                 player: Player::new(telemetry),
                 events,
+                scan: None,
             };
             control.open(initial.as_deref());
             loop {
@@ -44,23 +50,30 @@ pub fn spawn_control_thread(
                 }
                 control.update();
             }
+            // Closes the editor and unloads the plugin, which has to come before the end of
+            // all plugins.
+            drop(control);
+            plugin::shut_down();
         })
 }
 
-/// Handles all pending messages for windows that ASIO drivers or plugins created on this
-/// thread, such as ASIO4ALL's control panel. Those freeze unless the thread does so, and
-/// many plugins rely on it for timers as well.
+/// Handles pending messages for windows that belong to this thread: plugin editors, and
+/// those that ASIO drivers create, such as ASIO4ALL's control panel. They freeze unless the
+/// thread does so, and many plugins rely on it for timers as well.
 #[cfg(windows)]
 fn handle_window_messages() {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage,
     };
 
+    let start = Instant::now();
     // SAFETY: `message` is valid for writes, and the other functions only read a
     // message that `PeekMessageW` has filled in.
     unsafe {
         let mut message: MSG = std::mem::zeroed();
-        while PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+        while start.elapsed() < MAX_MESSAGE_TIME
+            && PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0
+        {
             TranslateMessage(&message);
             DispatchMessageW(&message);
         }
@@ -70,6 +83,9 @@ fn handle_window_messages() {
 struct Control {
     player: Player,
     events: EventSender,
+    /// The plugin scan that is running, if any. Each file is scanned by a process of its
+    /// own, which this thread only looks after between its other tasks.
+    scan: Option<PluginScan>,
 }
 
 impl Control {
@@ -100,6 +116,36 @@ impl Control {
         if self.player.update_plugin() {
             self.announce_plugin();
         }
+        if self.scan.as_mut().is_some_and(PluginScan::poll) {
+            self.announce_scan();
+        }
+    }
+
+    fn start_scan(&mut self) -> Result<(), AudioError> {
+        if self.scan.is_none() {
+            self.scan = Some(PluginScan::start()?);
+            self.announce_scan();
+        }
+        Ok(())
+    }
+
+    /// Reports the progress of the scan, or its result if it is finished.
+    fn announce_scan(&mut self) {
+        let event = match self.scan.take_if(|scan| scan.is_finished()) {
+            Some(scan) => {
+                let report = scan.into_report();
+                AudioEvent::PluginsScanned {
+                    plugins: report.plugins,
+                    skipped: report.skipped,
+                }
+            }
+            None => {
+                let Some(scan) = &self.scan else { return };
+                let (done, total) = scan.progress();
+                AudioEvent::PluginScanProgress { done, total }
+            }
+        };
+        self.emit(event);
     }
 
     fn handle(&mut self, command: AudioCommand) {
@@ -126,14 +172,7 @@ impl Control {
                 self.announce_plugin();
                 result
             }
-            AudioCommand::ScanPlugins => {
-                let report = plugin::scan();
-                self.emit(AudioEvent::PluginsScanned {
-                    plugins: report.plugins,
-                    skipped: report.skipped,
-                });
-                Ok(())
-            }
+            AudioCommand::ScanPlugins => self.start_scan(),
             AudioCommand::LoadPlugin(descriptor) => {
                 let result = self.player.load_plugin(&descriptor);
                 self.announce_plugin();
@@ -146,6 +185,16 @@ impl Control {
             }
             AudioCommand::SetPluginParam { param_id, value } => {
                 self.player.set_plugin_param(param_id, value)
+            }
+            AudioCommand::OpenPluginEditor => {
+                let result = self.player.open_plugin_editor();
+                self.announce_plugin();
+                result
+            }
+            AudioCommand::ClosePluginEditor => {
+                self.player.close_plugin_editor();
+                self.announce_plugin();
+                Ok(())
             }
             other => match other.real_time() {
                 Some(command) => self.player.engine_mut().send(command),
@@ -174,7 +223,11 @@ impl Control {
 
     fn announce_plugin(&mut self) {
         let event = match self.player.plugin_info() {
-            Some((descriptor, params)) => AudioEvent::PluginLoaded { descriptor, params },
+            Some((descriptor, params, editor)) => AudioEvent::PluginLoaded {
+                descriptor,
+                params,
+                editor,
+            },
             None => AudioEvent::PluginUnloaded,
         };
         self.emit(event);

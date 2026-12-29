@@ -1,6 +1,6 @@
-//! CLAP plugin hosting.
+//! Plugin hosting: CLAP through clack-host and VST3 through the bindings of the `vst3` crate.
 //!
-//! CLAP divides a plugin between two threads, and so does this module. The
+//! Both formats divide a plugin between two threads, and so does this module. The
 //! [`PluginSlot`] stays on the control thread, which creates, activates and destroys the
 //! plugin. Its [`PluginProcessor`] is lent to the audio callback and has to come back
 //! before the plugin can be shut down.
@@ -8,31 +8,66 @@
 //! Only `trackrust-io` may use slots and processors. The UI works with descriptors and
 //! parameter information, and changes parameters by sending commands.
 
+mod clap;
 mod discovery;
+#[cfg_attr(not(windows), path = "editor_window_unsupported.rs")]
+mod editor_window;
+mod scanner;
 mod slot;
 #[cfg(feature = "test-plugin")]
 pub mod test_plugin;
+mod vst3;
 
 use std::fmt;
 use std::path::PathBuf;
 
-pub use discovery::{ScanReport, scan};
-pub use slot::{PluginProcessor, PluginSlot};
+use serde_derive::{Deserialize, Serialize};
+
+pub use discovery::{ScanReport, find_plugin_files, scan_file};
+pub use scanner::{PluginScan, SCAN_ARGUMENT, run_scanner};
+pub use slot::{PluginProcessor, PluginSlot, shut_down};
+#[cfg(feature = "test-plugin")]
+pub use vst3::test_plugin as vst3_test_plugin;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PluginFormat {
+    Clap,
+    Vst3,
+}
+
+impl PluginFormat {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Clap => "CLAP",
+            Self::Vst3 => "VST3",
+        }
+    }
+
+    /// The extension of its files, without the dot.
+    fn extension(self) -> &'static str {
+        match self {
+            Self::Clap => "clap",
+            Self::Vst3 => "vst3",
+        }
+    }
+}
 
 /// A plugin that can be loaded.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginDescriptor {
-    /// Unique and stable, such as `com.example.reverb`.
+    pub format: PluginFormat,
+    /// Unique within the format and stable. Such as `com.example.reverb` for CLAP, and the
+    /// 32 hexadecimal digits of the class ID for VST3.
     pub id: String,
     pub name: String,
     pub vendor: String,
     pub version: String,
-    /// The `.clap` file. One file can contain several plugins.
+    /// The `.clap` file, or the `.vst3` file or folder. One can contain several plugins.
     pub path: PathBuf,
 }
 
 /// Something found by a scan that cannot be used.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SkippedPlugin {
     /// The plugin's name, or its file's name if it could not be loaded.
     pub name: String,
@@ -53,19 +88,32 @@ pub struct ParamInfo {
     pub stepped: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The plugin's own window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditorState {
+    /// The plugin has none.
+    Unavailable,
+    Closed,
+    Open,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PluginError {
-    /// The file is not a CLAP plugin or failed to load.
+    /// The file is not a plugin or failed to load.
     LoadFailed(String),
     /// The file does not contain this plugin.
     NotFound(String),
-    /// The plugin does not have exactly one mono or stereo input and output.
+    /// The plugin does not have exactly one mono or stereo main input and output.
     UnsupportedPorts(String),
     /// The plugin refused to start with the given sample rate and block size.
     ActivationFailed(String),
     UnknownParameter(u32),
     /// Parameter changes arrive faster than the audio thread handles them.
     ParameterQueueFull,
+    /// The plugin's editor window could not be opened.
+    EditorFailed(String),
+    /// The plugin crashed or hung while it was being scanned.
+    ScanFailed(String),
 }
 
 impl fmt::Display for PluginError {
@@ -80,6 +128,8 @@ impl fmt::Display for PluginError {
             Self::ActivationFailed(reason) => write!(f, "could not start the plugin: {reason}"),
             Self::UnknownParameter(id) => write!(f, "the plugin has no parameter {id}"),
             Self::ParameterQueueFull => write!(f, "the plugin is not accepting parameter changes"),
+            Self::EditorFailed(reason) => write!(f, "could not open the editor: {reason}"),
+            Self::ScanFailed(reason) => write!(f, "could not scan the plugin: {reason}"),
         }
     }
 }
