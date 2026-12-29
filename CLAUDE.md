@@ -19,13 +19,23 @@ in `trackrust-core/src/message.rs`:
 - The **audio callback** drains its commands first, renders, then writes `Telemetry`
   (`triple_buffer`).
 
-A plugin (`trackrust-core/src/plugin`) is split the same way. `PluginSlot` stays on the
-control thread, which is CLAP's "main thread" and VST3's "UI thread": it creates, restarts
-and destroys the plugin and owns its editor window. `PluginProcessor` is lent to the audio
-callback and always comes back to be shut down. Ownership moves through `rtrb` queues, as
-do parameter changes. Both are enums over the two backends: `clap.rs` (clack-host) and
-`vst3/` (our own host on the bindings of the `vst3` crate). The UI may use only
-`PluginDescriptor`, `ParamInfo`, `EditorState` and `SkippedPlugin`.
+The control thread owns the `Arrangement` (`trackrust-core/src/arrangement.rs`) through
+`Player`. After every change it builds a complete `ArrangementSnapshot`
+(`trackrust-core/src/mixer.rs`) and sends it as an `Arc` over `rtrb`. The callback swaps it
+in, takes the plugins over from the old snapshot, and sends that back through a second
+queue. **The audio thread never drops a snapshot**, and nobody keeps a second reference to
+one that was sent. Read the documentation of the `mixer` module before changing this. The UI
+has a copy of the arrangement: it shows changes at once, but the control thread's
+`ArrangementChanged` event has the last word.
+
+A plugin (`trackrust-core/src/plugin`) is split between threads as well, and every track can
+have one. `PluginSlot` stays on the control thread, which is CLAP's "main thread" and VST3's
+"UI thread": it creates, restarts and destroys the plugin and owns its editor window.
+`PluginProcessor` is lent to the audio callback as part of a snapshot and always comes back
+to be shut down. Parameter changes go through a queue of their own. Both are enums over the
+two backends: `clap.rs` (clack-host) and `vst3/` (our own host on the bindings of the `vst3`
+crate). The UI may use only `PluginDescriptor`, `ParamInfo`, `EditorState` and
+`SkippedPlugin`.
 
 - **VST3 parameters** have to reach both halves of a plugin: the controller, and the audio
   processor through the queue. That includes edits made in the plugin's own editor.

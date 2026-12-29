@@ -12,6 +12,7 @@
 use std::fmt;
 use std::path::PathBuf;
 
+use crate::arrangement::{Arrangement, TimeSelection};
 use crate::plugin::{EditorState, ParamInfo, PluginDescriptor, SkippedPlugin};
 
 /// A request from the UI to the control thread.
@@ -26,18 +27,62 @@ pub enum AudioCommand {
     Seek(u64),
     SetBufferSize(u32),
     SetBackend(BackendKind),
-    LoadSource(PathBuf),
+    /// Adds an empty track at the end.
+    AddTrack,
+    /// Removes a track with its clips and its plugin.
+    RemoveTrack {
+        track_id: u64,
+    },
+    /// Adds a WAV file to a track. It has to have the device's sample rate.
+    ImportClip {
+        track_id: u64,
+        path: PathBuf,
+        start_beat: f64,
+    },
+    SetTrackGain {
+        track_id: u64,
+        gain: f32,
+    },
+    SetTrackPan {
+        track_id: u64,
+        pan: f32,
+    },
+    SetTrackMute {
+        track_id: u64,
+        mute: bool,
+    },
+    SetTrackSolo {
+        track_id: u64,
+        solo: bool,
+    },
+    /// What to repeat while looping, or `None` for the whole arrangement.
+    SetLoopRange(Option<TimeSelection>),
+    SetBpm(f64),
+    /// The track whose plugin parameters are part of the [`Telemetry`].
+    SelectTrack {
+        track_id: u64,
+    },
     ScanPlugins,
-    /// Replaces the plugin that the source plays through.
-    LoadPlugin(PluginDescriptor),
-    UnloadPlugin,
+    /// Loads a plugin onto a track, in place of the one that is there.
+    SetTrackPlugin {
+        track_id: u64,
+        plugin: PluginDescriptor,
+    },
+    ClearTrackPlugin {
+        track_id: u64,
+    },
     SetPluginParam {
+        track_id: u64,
         param_id: u32,
         value: f64,
     },
-    /// Opens the loaded plugin's own window, or brings it to the front.
-    OpenPluginEditor,
-    ClosePluginEditor,
+    /// Opens the own window of a track's plugin, or brings it to the front.
+    OpenPluginEditor {
+        track_id: u64,
+    },
+    ClosePluginEditor {
+        track_id: u64,
+    },
 }
 
 impl AudioCommand {
@@ -52,13 +97,23 @@ impl AudioCommand {
             Self::Seek(frame) => Some(RtCommand::Seek(*frame)),
             Self::SetBufferSize(_)
             | Self::SetBackend(_)
-            | Self::LoadSource(_)
             | Self::ScanPlugins
-            | Self::LoadPlugin(_)
-            | Self::UnloadPlugin
-            | Self::OpenPluginEditor
-            | Self::ClosePluginEditor => None,
-            // Goes to the audio thread too, but through the plugin slot's own queue.
+            | Self::OpenPluginEditor { .. }
+            | Self::ClosePluginEditor { .. } => None,
+            // Go to the audio thread as part of a snapshot, see the `mixer` module.
+            Self::AddTrack
+            | Self::RemoveTrack { .. }
+            | Self::ImportClip { .. }
+            | Self::SetTrackGain { .. }
+            | Self::SetTrackPan { .. }
+            | Self::SetTrackMute { .. }
+            | Self::SetTrackSolo { .. }
+            | Self::SetLoopRange(_)
+            | Self::SetBpm(_)
+            | Self::SelectTrack { .. }
+            | Self::SetTrackPlugin { .. }
+            | Self::ClearTrackPlugin { .. } => None,
+            // Goes to the audio thread through the plugin slot's own queue.
             Self::SetPluginParam { .. } => None,
         }
     }
@@ -105,7 +160,7 @@ impl BackendKind {
 /// The state of playback after the latest audio callback.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Telemetry {
-    /// The next frame of the source to be rendered.
+    /// The next sample of the arrangement to be rendered.
     pub position: usize,
     /// Buffer latency, see `AudioBackend::reported_latency`.
     pub latency_ms: f32,
@@ -115,9 +170,44 @@ pub struct Telemetry {
     pub sample_rate: u32,
     /// The largest absolute sample value in the latest buffer.
     pub peak: f32,
+    pub bpm: f64,
+    pub track_count: usize,
+    pub levels: TrackLevels,
+    /// The track that `loaded_plugin` and `params` are about. `None` if the selected track
+    /// has no plugin.
+    pub plugin_track: Option<u64>,
     pub loaded_plugin: Option<PluginName>,
-    /// Current values of the loaded plugin's parameters.
+    /// Current values of the plugin's parameters.
     pub params: ParamSnapshot,
+}
+
+/// The levels of the first [`CAPACITY`](Self::CAPACITY) tracks, from 0 to 1 and beyond if
+/// they clip. Fixed in size so that the audio thread can write it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TrackLevels([f32; Self::CAPACITY]);
+
+impl TrackLevels {
+    pub const CAPACITY: usize = 64;
+
+    /// Takes as many of `levels` as fit.
+    pub fn new(levels: impl IntoIterator<Item = f32>) -> Self {
+        let mut all = Self::default();
+        for (to, from) in all.0.iter_mut().zip(levels) {
+            *to = from;
+        }
+        all
+    }
+
+    /// The level of a track, given its place in the arrangement.
+    pub fn get(&self, index: usize) -> f32 {
+        self.0.get(index).copied().unwrap_or(0.0)
+    }
+}
+
+impl Default for TrackLevels {
+    fn default() -> Self {
+        Self([0.0; Self::CAPACITY])
+    }
 }
 
 /// A plugin's name, cut off if it is very long. Stored inline because telemetry is
@@ -201,36 +291,26 @@ pub enum AudioEvent {
         backend: BackendKind,
         info: DeviceInfo,
     },
-    /// A new source is ready to play. Sent once per load.
-    SourceLoaded(SourceInfo),
+    /// The arrangement as it is now. Sent after every change.
+    ArrangementChanged(Arrangement),
     /// A plugin scan is running and has finished `done` of `total` files.
-    PluginScanProgress {
-        done: usize,
-        total: usize,
-    },
+    PluginScanProgress { done: usize, total: usize },
     /// The result of a plugin scan.
     PluginsScanned {
         plugins: Vec<PluginDescriptor>,
         skipped: Vec<SkippedPlugin>,
     },
-    /// A plugin is in use. Sent again if its parameters or its editor change.
+    /// A track has a plugin. Sent again if its parameters or its editor change.
     PluginLoaded {
+        track_id: u64,
         descriptor: PluginDescriptor,
         params: Vec<ParamInfo>,
         editor: EditorState,
     },
-    PluginUnloaded,
+    /// A track has no plugin any more.
+    PluginUnloaded { track_id: u64 },
     /// A command failed. Playback continues as before if it can.
     Error(String),
-}
-
-/// What the UI needs to know to display a source.
-#[derive(Debug, Clone, PartialEq)]
-pub struct SourceInfo {
-    pub name: String,
-    pub frames: usize,
-    /// The largest absolute sample value in each of a number of equal sections.
-    pub peaks: Vec<f32>,
 }
 
 /// A description of the output device and how it is currently configured.
@@ -294,15 +374,30 @@ mod tests {
             AudioCommand::SetLoop(true),
             AudioCommand::Seek(48_000),
             AudioCommand::SetBufferSize(256),
-            AudioCommand::LoadSource("a.wav".into()),
+            AudioCommand::AddTrack,
+            AudioCommand::RemoveTrack { track_id: 1 },
+            AudioCommand::ImportClip {
+                track_id: 1,
+                path: "a.wav".into(),
+                start_beat: 2.5,
+            },
+            AudioCommand::SetTrackGain {
+                track_id: 1,
+                gain: 0.5,
+            },
+            AudioCommand::SetLoopRange(Some(TimeSelection {
+                start: 1.0,
+                end: 2.0,
+            })),
+            AudioCommand::SetBpm(90.0),
             AudioCommand::ScanPlugins,
-            AudioCommand::UnloadPlugin,
+            AudioCommand::ClearTrackPlugin { track_id: 1 },
             AudioCommand::SetPluginParam {
+                track_id: 1,
                 param_id: 3,
                 value: 0.5,
             },
-            AudioCommand::OpenPluginEditor,
-            AudioCommand::ClosePluginEditor,
+            AudioCommand::OpenPluginEditor { track_id: 1 },
         ];
         commands.extend(
             BackendKind::ALL
@@ -344,11 +439,13 @@ mod tests {
         for command in [
             AudioCommand::SetBufferSize(256),
             AudioCommand::SetBackend(BackendKind::Wasapi),
-            AudioCommand::LoadSource("a.wav".into()),
+            AudioCommand::AddTrack,
+            AudioCommand::SetTrackMute {
+                track_id: 1,
+                mute: true,
+            },
             AudioCommand::ScanPlugins,
-            AudioCommand::UnloadPlugin,
-            AudioCommand::OpenPluginEditor,
-            AudioCommand::ClosePluginEditor,
+            AudioCommand::OpenPluginEditor { track_id: 1 },
         ] {
             assert_eq!(command.real_time(), None);
         }
@@ -371,6 +468,13 @@ mod tests {
         assert_eq!(snapshot.values(), [1.0, 3.0]);
         let full = ParamSnapshot::new((0..100).map(f64::from));
         assert_eq!(full.values().len(), ParamSnapshot::CAPACITY);
+    }
+
+    #[test]
+    fn track_levels_hold_a_limited_number_of_values() {
+        let levels = TrackLevels::new((0..100).map(|n| n as f32));
+        assert_eq!((levels.get(3), levels.get(63)), (3.0, 63.0));
+        assert_eq!((levels.get(64), levels.get(9_999)), (0.0, 0.0));
     }
 
     #[test]

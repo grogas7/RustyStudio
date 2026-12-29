@@ -6,12 +6,11 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use trackrust_core::message::{
-    AudioCommand, AudioEvent, BackendKind, CommandReceiver, EventSender, TelemetryWriter,
+    AudioCommand, AudioEvent, CommandReceiver, EventSender, TelemetryWriter,
 };
-
 use trackrust_core::plugin::{self, PluginScan};
 
-use super::{AudioError, Player, Source};
+use super::{AudioError, Player, PluginStatus};
 
 /// How often to let plugins and drivers do their work on the control thread. Commands do
 /// not wait for this.
@@ -21,8 +20,9 @@ const UPDATE_INTERVAL: Duration = Duration::from_millis(10);
 /// plugins repaint their editor without end.
 const MAX_MESSAGE_TIME: Duration = Duration::from_millis(50);
 
-/// Starts the control thread. It opens `initial`, or a test tone if there is none or it
-/// cannot be played, and then handles commands until every sender is gone.
+/// Starts the control thread. It opens an arrangement with a few empty tracks and puts the
+/// WAV file `initial` on the first one, if there is one. Then it handles commands until every
+/// sender is gone.
 ///
 /// The thread opens the audio device and loads plugins itself because those are tied to
 /// the thread that created them. For plugins, this is the "main thread" of CLAP and the "UI
@@ -90,31 +90,42 @@ struct Control {
 
 impl Control {
     fn open(&mut self, initial: Option<&Path>) {
-        if let Some(path) = initial {
-            match Source::load(path).and_then(|source| self.open_source(source)) {
-                Ok(()) => return,
+        let first_track = self.player.arrangement().tracks.first().map(|t| t.id);
+        let mut clip = None;
+        if let (Some(path), Some(track_id)) = (initial, first_track) {
+            match self.player.import_clip(track_id, path, 0.0) {
+                Ok(clip_id) => clip = Some(clip_id),
                 Err(error) => self.report(&error),
             }
         }
-        if let Err(error) = self.open_source(Source::TestTone) {
+        let mut result = self.open_device();
+        if let (Err(error), Some(clip_id)) = (&result, clip) {
+            // Probably no device runs at the file's sample rate. Go on without it.
+            self.report(error);
+            self.player.remove_clip(clip_id);
+            result = self.open_device();
+        }
+        if let Err(error) = result {
             self.report(&error);
         }
+        self.announce_device();
+        self.announce_arrangement_changes();
     }
 
-    fn open_source(&mut self, source: Source) -> Result<(), AudioError> {
+    fn open_device(&mut self) -> Result<(), AudioError> {
         let events = self.events.clone();
-        self.player.open(source, fallback_reporter(events))?;
-        self.announce_device();
-        self.announce_source();
-        Ok(())
+        self.player.open(|backend, error| {
+            let message = format!("Not using {}: {error}", backend.label());
+            let _ = events.send(AudioEvent::Error(message));
+        })
     }
 
     /// Regular work that no command asks for.
     fn update(&mut self) {
         #[cfg(windows)]
         handle_window_messages();
-        if self.player.update_plugin() {
-            self.announce_plugin();
+        for track_id in self.player.update() {
+            self.announce_plugin(track_id);
         }
         if self.scan.as_mut().is_some_and(PluginScan::poll) {
             self.announce_scan();
@@ -158,42 +169,80 @@ impl Control {
             AudioCommand::SetBackend(backend) => {
                 let result = self.player.set_backend(backend);
                 self.announce_device();
-                // The test tone's length depends on the sample rate.
-                self.announce_source();
-                // A plugin that does not support the new sample rate is removed.
-                self.announce_plugin();
+                // Plugins that do not support the new sample rate are removed.
+                self.announce_all_plugins();
                 result
             }
-            AudioCommand::LoadSource(path) => {
-                let report = fallback_reporter(self.events.clone());
-                let result = self.player.load(&path, report);
-                self.announce_device();
-                self.announce_source();
-                self.announce_plugin();
-                result
+            AudioCommand::AddTrack => {
+                self.player.add_track();
+                Ok(())
+            }
+            AudioCommand::RemoveTrack { track_id } => {
+                self.player.remove_track(track_id);
+                self.announce_plugin(track_id);
+                Ok(())
+            }
+            AudioCommand::ImportClip {
+                track_id,
+                path,
+                start_beat,
+            } => self
+                .player
+                .import_clip(track_id, &path, start_beat)
+                .map(|_| ()),
+            AudioCommand::SetTrackGain { track_id, gain } => {
+                self.player
+                    .edit_track(track_id, |track| track.set_gain(gain));
+                Ok(())
+            }
+            AudioCommand::SetTrackPan { track_id, pan } => {
+                self.player.edit_track(track_id, |track| track.set_pan(pan));
+                Ok(())
+            }
+            AudioCommand::SetTrackMute { track_id, mute } => {
+                self.player.edit_track(track_id, |track| track.mute = mute);
+                Ok(())
+            }
+            AudioCommand::SetTrackSolo { track_id, solo } => {
+                self.player.edit_track(track_id, |track| track.solo = solo);
+                Ok(())
+            }
+            AudioCommand::SetLoopRange(range) => {
+                self.player.set_loop_range(range);
+                Ok(())
+            }
+            AudioCommand::SetBpm(bpm) => {
+                self.player.set_bpm(bpm);
+                Ok(())
+            }
+            AudioCommand::SelectTrack { track_id } => {
+                self.player.select_track(track_id);
+                Ok(())
             }
             AudioCommand::ScanPlugins => self.start_scan(),
-            AudioCommand::LoadPlugin(descriptor) => {
-                let result = self.player.load_plugin(&descriptor);
-                self.announce_plugin();
+            AudioCommand::SetTrackPlugin { track_id, plugin } => {
+                let result = self.player.load_plugin(track_id, &plugin);
+                self.announce_plugin(track_id);
                 result
             }
-            AudioCommand::UnloadPlugin => {
-                let result = self.player.unload_plugin();
-                self.announce_plugin();
+            AudioCommand::ClearTrackPlugin { track_id } => {
+                self.player.unload_plugin(track_id);
+                self.announce_plugin(track_id);
+                Ok(())
+            }
+            AudioCommand::SetPluginParam {
+                track_id,
+                param_id,
+                value,
+            } => self.player.set_plugin_param(track_id, param_id, value),
+            AudioCommand::OpenPluginEditor { track_id } => {
+                let result = self.player.open_plugin_editor(track_id);
+                self.announce_plugin(track_id);
                 result
             }
-            AudioCommand::SetPluginParam { param_id, value } => {
-                self.player.set_plugin_param(param_id, value)
-            }
-            AudioCommand::OpenPluginEditor => {
-                let result = self.player.open_plugin_editor();
-                self.announce_plugin();
-                result
-            }
-            AudioCommand::ClosePluginEditor => {
-                self.player.close_plugin_editor();
-                self.announce_plugin();
+            AudioCommand::ClosePluginEditor { track_id } => {
+                self.player.close_plugin_editor(track_id);
+                self.announce_plugin(track_id);
                 Ok(())
             }
             other => match other.real_time() {
@@ -201,6 +250,7 @@ impl Control {
                 None => Ok(()),
             },
         };
+        self.announce_arrangement_changes();
         if let Err(error) = result {
             self.report(&error);
         }
@@ -215,22 +265,38 @@ impl Control {
         }
     }
 
-    fn announce_source(&self) {
-        if self.player.backend().is_some() {
-            self.emit(AudioEvent::SourceLoaded(self.player.source_info()));
+    /// Tells the UI about the arrangement if it has changed. The UI may have shown a change
+    /// already, but this is what counts.
+    fn announce_arrangement_changes(&mut self) {
+        if self.player.take_arrangement_changed() {
+            let arrangement = self.player.arrangement().clone();
+            self.emit(AudioEvent::ArrangementChanged(arrangement));
         }
     }
 
-    fn announce_plugin(&mut self) {
-        let event = match self.player.plugin_info() {
-            Some((descriptor, params, editor)) => AudioEvent::PluginLoaded {
+    fn announce_plugin(&mut self, track_id: u64) {
+        let event = match self.player.plugin_status(track_id) {
+            Some(PluginStatus {
+                descriptor,
+                params,
+                editor,
+            }) => AudioEvent::PluginLoaded {
+                track_id,
                 descriptor,
                 params,
                 editor,
             },
-            None => AudioEvent::PluginUnloaded,
+            None => AudioEvent::PluginUnloaded { track_id },
         };
         self.emit(event);
+    }
+
+    fn announce_all_plugins(&mut self) {
+        let tracks = self.player.arrangement().tracks.iter();
+        let ids: Vec<u64> = tracks.map(|track| track.id).collect();
+        for track_id in ids {
+            self.announce_plugin(track_id);
+        }
     }
 
     fn report(&self, error: &AudioError) {
@@ -240,12 +306,5 @@ impl Control {
     fn emit(&self, event: AudioEvent) {
         // Fails while the UI is shutting down, when nobody needs the event.
         let _ = self.events.send(event);
-    }
-}
-
-fn fallback_reporter(events: EventSender) -> impl FnMut(BackendKind, &AudioError) {
-    move |backend, error| {
-        let message = format!("Switched away from {}: {error}", backend.label());
-        let _ = events.send(AudioEvent::Error(message));
     }
 }

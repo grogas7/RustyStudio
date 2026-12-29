@@ -4,5 +4,7 @@
 //! callback exchange. The UI depends on this crate only, so it cannot reach the
 //! playback engine.
 
+pub mod arrangement;
 pub mod message;
+pub mod mixer;
 pub mod plugin;

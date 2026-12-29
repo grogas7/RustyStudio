@@ -8,7 +8,6 @@ use crate::app::ViewState;
 const BUFFER_SIZES: [u32; 5] = [64, 128, 256, 512, 1024];
 
 pub(crate) fn show(ui: &mut Ui, view: &ViewState, commands: &mut Vec<AudioCommand>) {
-    ui.heading("Device");
     let Some((backend, info)) = &view.device else {
         ui.label("No audio device");
         for backend in BackendKind::ALL {

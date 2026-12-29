@@ -4,8 +4,9 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use trackrust_core::arrangement::beats_to_samples;
 use trackrust_core::message::{RtCommand, telemetry_channel};
-use trackrust_io::audio::{AudioError, PlaybackEngine, Player, Source};
+use trackrust_io::audio::{AudioError, PlaybackEngine, Player};
 
 const LATENCY_TARGET: Duration = Duration::from_millis(10);
 const SMALL_BUFFER_FRAMES: u32 = 128;
@@ -18,16 +19,21 @@ const START_TIMEOUT: Duration = Duration::from_secs(3);
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 
 pub fn run(path: Option<&Path>) -> Result<(), AudioError> {
-    let source = match path {
-        Some(path) => Source::load(path)?,
-        None => Source::TestTone,
-    };
     // Nobody reads the telemetry here.
     let (telemetry, _) = telemetry_channel();
     let mut player = Player::new(telemetry);
-    player.open(source, |backend, error| {
+    let track_id = player.arrangement().tracks[0].id;
+    if let Some(path) = path {
+        player.import_clip(track_id, path, 0.0)?;
+    }
+    player.open(|backend, error| {
         println!("Not using {}, falling back: {error}", backend.label());
     })?;
+    if path.is_none() {
+        player.add_test_tone(track_id)?;
+    }
+    let length = player.arrangement().end_beat();
+    let bpm = player.arrangement().bpm;
     let engine = player.engine_mut();
     print_latency(engine);
 
@@ -43,8 +49,8 @@ pub fn run(path: Option<&Path>) -> Result<(), AudioError> {
     }
 
     engine.send(RtCommand::Play)?;
-    let frames = engine.source().len();
     let sample_rate = engine.device_info().sample_rate;
+    let frames = beats_to_samples(length, bpm, sample_rate);
     let duration = Duration::from_secs_f64(frames as f64 / f64::from(sample_rate));
     let deadline = Instant::now() + duration + START_TIMEOUT;
     while engine.position() < frames {

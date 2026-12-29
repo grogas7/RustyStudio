@@ -1,61 +1,114 @@
 //! Proves that the audio callback path never touches the heap.
 //!
 //! This is an integration test so that its global allocator does not affect the unit
-//! tests. `assert_no_alloc` aborts the test process on a violation. It is inactive in
-//! release builds, so run this without `--release`.
+//! tests. `assert_no_alloc` aborts the test process on a violation, which includes freeing
+//! memory. It is inactive in release builds, so run this without `--release`.
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use assert_no_alloc::{AllocDisabler, assert_no_alloc};
-use trackrust_core::message::{RtCommand, telemetry_channel};
+use trackrust_core::arrangement::{Arrangement, Clip, TimeSelection, samples_to_beats};
+use trackrust_core::message::{RtCommand, TelemetryReader, telemetry_channel};
+use trackrust_core::mixer::{ArrangementSnapshot, ClipSamples, Transport};
 use trackrust_core::plugin::test_plugin::{self, GAIN_ID};
-use trackrust_core::plugin::vst3_test_plugin;
+use trackrust_core::plugin::{PluginProcessor, vst3_test_plugin};
 use trackrust_io::audio::{
-    AudioBackend, AudioCallback, AudioError, DeviceInfo, PlaybackEngine, render, render_converted,
+    AudioBackend, AudioCallback, AudioError, DeviceInfo, PlaybackEngine, render_converted,
 };
 
 #[global_allocator]
 static ALLOCATOR: AllocDisabler = AllocDisabler;
 
+const RATE: u32 = 48_000;
 const FRAMES: usize = 512;
 const CALLS: usize = 100;
+const TRACKS: u64 = 6;
+
+/// Clips of 0.25 that overlap in several ways on every track but the last, which is empty.
+/// Tracks are panned hard left, so that they are played at full level there.
+fn arrangement() -> (Arrangement, ClipSamples) {
+    let mut arrangement = Arrangement::default();
+    let mut samples = ClipSamples::new();
+    for track_id in 1..=TRACKS {
+        arrangement.add_track(track_id);
+    }
+    for track in &mut arrangement.tracks {
+        track.pan = -1.0;
+    }
+    let bpm = arrangement.bpm;
+    for track_id in 1..TRACKS {
+        for (start, frames) in [(0, 1_000), (300, 200), (900, 5_000)] {
+            let id = samples.len() as u64;
+            arrangement.clips.push(Clip {
+                id,
+                track_id,
+                start_beat: samples_to_beats(start, bpm, RATE),
+                length_beats: samples_to_beats(frames, bpm, RATE),
+                source_path: "a.wav".into(),
+                offset_samples: 0,
+                sample_rate: RATE,
+                peak: Arc::default(),
+            });
+            samples.insert(id, Arc::new(vec![0.25; frames]));
+        }
+    }
+    (arrangement, samples)
+}
+
+fn snapshot((arrangement, samples): &(Arrangement, ClipSamples)) -> ArrangementSnapshot {
+    let mut snapshot = ArrangementSnapshot::new(arrangement, samples, RATE).unwrap();
+    snapshot.set_selected(Some(1));
+    snapshot
+}
+
+fn with_plugins(
+    input: &(Arrangement, ClipSamples),
+    plugins: [Option<Box<PluginProcessor>>; 2],
+) -> ArrangementSnapshot {
+    let mut snapshot = snapshot(input);
+    for (track_id, plugin) in (1..).zip(plugins) {
+        // The instance is the same whether the processor is there or still to be taken over.
+        snapshot.set_plugin(track_id, track_id + 10, plugin);
+    }
+    snapshot
+}
 
 #[test]
-fn render_does_not_allocate() {
-    // Not a multiple of the buffer size, so looping wraps in the middle of a buffer.
-    let source = vec![0.25_f32; 1_000];
-    let playhead = AtomicUsize::new(0);
-    let looping = AtomicBool::new(true);
-    let playing = AtomicBool::new(true);
-    let mut out = [0.0_f32; FRAMES];
-
+fn rendering_does_not_allocate() {
+    let mut input = arrangement();
+    input.0.set_loop_range(Some(TimeSelection {
+        start: samples_to_beats(100, input.0.bpm, RATE),
+        // Not a multiple of the buffer size, so looping wraps in the middle of a buffer.
+        end: samples_to_beats(1_777, input.0.bpm, RATE),
+    }));
+    let mut snapshot = snapshot(&input);
+    let mut out = [0.0_f32; FRAMES * 2];
+    let mut position = 0;
     assert_no_alloc(|| {
         for _ in 0..CALLS {
-            render(&source, &playhead, &looping, &playing, &mut out);
+            let transport = Transport {
+                position,
+                playing: true,
+                looping: true,
+            };
+            position = snapshot.render(transport, &mut out);
         }
     });
-
-    assert_eq!(out, [0.25; FRAMES]);
-    assert_eq!(playhead.load(Ordering::Relaxed), CALLS * FRAMES % 1_000);
+    assert!((100..=1_777).contains(&position));
+    assert!(out.iter().any(|sample| *sample > 1.0));
 }
 
 /// Covers devices that do not take `f32`, which includes most ASIO drivers.
 #[test]
 fn sample_conversion_does_not_allocate() {
-    let source = vec![0.25_f32; 1_000];
-    let playhead = AtomicUsize::new(0);
-    let looping = AtomicBool::new(true);
-    let playing = AtomicBool::new(true);
     // Smaller than the output, so that every buffer takes several blocks.
     let mut scratch = [0.0_f32; 200];
     let mut out = [0_i32; FRAMES];
 
     assert_no_alloc(|| {
         for _ in 0..CALLS {
-            let render = |block: &mut [f32]| render(&source, &playhead, &looping, &playing, block);
-            render_converted(render, &mut scratch, &mut out);
+            render_converted(|block| block.fill(0.25), &mut scratch, &mut out);
         }
     });
 
@@ -82,7 +135,7 @@ impl AudioBackend for CapturingBackend {
     fn device_info(&self) -> DeviceInfo {
         DeviceInfo {
             name: "capture".into(),
-            sample_rate: 48_000,
+            sample_rate: RATE,
             channels: 2,
             buffer_size: FRAMES as u32,
             backend_name: "test".into(),
@@ -90,16 +143,23 @@ impl AudioBackend for CapturingBackend {
     }
 }
 
-/// Covers the complete callback of the engine: draining every kind of command from the
-/// rtrb queue, rendering to all channels and writing telemetry to the triple buffer.
-#[test]
-fn engine_callback_does_not_allocate() {
+/// An engine that plays, with its callback in the hands of the test.
+fn playing(snapshot: ArrangementSnapshot) -> (PlaybackEngine, AudioCallback, TelemetryReader) {
     let captured = Arc::new(Mutex::new(None));
     let backend = CapturingBackend(Arc::clone(&captured));
-    let (writer, mut telemetry) = telemetry_channel();
-    let mut engine = PlaybackEngine::new(Box::new(backend), vec![0.25; 1_000], writer);
+    let (writer, telemetry) = telemetry_channel();
+    let mut engine = PlaybackEngine::new(Box::new(backend), snapshot, writer);
     engine.start().unwrap();
-    let mut callback = captured.lock().unwrap().take().expect("engine started");
+    engine.send(RtCommand::Play).unwrap();
+    let callback = captured.lock().unwrap().take().expect("engine started");
+    (engine, callback, telemetry)
+}
+
+/// Covers the complete callback of the engine: draining every kind of command from the rtrb
+/// queue, rendering all tracks and writing telemetry to the triple buffer.
+#[test]
+fn engine_callback_does_not_allocate() {
+    let (mut engine, mut callback, mut telemetry) = playing(snapshot(&arrangement()));
     let mut out = [0.0_f32; FRAMES * 2];
     let mut failed_sends = 0;
 
@@ -119,20 +179,84 @@ fn engine_callback_does_not_allocate() {
     });
 
     assert_eq!(failed_sends, 0);
-    // The last call played 10 frames from frame 990, then reached the end.
-    assert_eq!(out[..20], [0.25; 20]);
-    assert_eq!(out[20..], [0.0; FRAMES * 2 - 20]);
+    // Five tracks of 0.25 on the left, and 0.25 more where the third clip has begun.
+    let left = |frame: usize| out[frame * 2];
+    assert_eq!((left(9), left(10)), (2.5, 1.25));
     let telemetry = *telemetry.read();
-    assert_eq!((telemetry.position, telemetry.peak), (1_000, 0.25));
-    assert!(!telemetry.playing && !telemetry.looping);
+    assert_eq!((telemetry.position, telemetry.peak), (990 + FRAMES, 2.5));
+    assert_eq!(telemetry.track_count, TRACKS as usize);
+    assert!(telemetry.playing && !telemetry.looping);
 }
 
-/// Uses the test plugin that is compiled into the tests, so that no installed plugin is
-/// needed. It shares this allocator. A real plugin brings its own, which this could not
+/// Uses the test plugins that are compiled into the tests, so that no installed plugin is
+/// needed. They share this allocator. A real plugin brings its own, which this could not
 /// observe anyway.
+///
+/// While they play, new snapshots arrive all the time, and the audio thread has to take the
+/// plugins over from the old ones without freeing any of those.
+#[test]
+fn engine_callback_with_plugins_and_new_snapshots_does_not_allocate() {
+    let input = arrangement();
+    let (mut clap, clap_processor) = test_plugin::slot::<2>(RATE, 1024);
+    let (mut vst3, vst3_processor) = vst3_test_plugin::slot(RATE, 1024);
+    let processors = [Some(clap_processor), Some(vst3_processor)];
+    let (mut engine, mut callback, mut telemetry) = playing(with_plugins(&input, processors));
+    engine.send(RtCommand::SetLoop(true)).unwrap();
+    clap.set_param(GAIN_ID, 2.0).unwrap();
+    vst3.set_param(vst3_test_plugin::GAIN_ID, 0.5).unwrap();
+    let mut out = [0.0_f32; FRAMES * 2];
+
+    for _ in 0..CALLS {
+        assert!(engine.is_ready_for_snapshot());
+        engine.set_snapshot(with_plugins(&input, [None, None]));
+        assert_no_alloc(|| {
+            callback(&mut out);
+            callback(&mut out);
+        });
+        for mut retired in engine.take_retired() {
+            let snapshot = Arc::get_mut(&mut retired).unwrap();
+            assert!(snapshot.take_plugins().is_empty());
+        }
+    }
+    engine.send(RtCommand::Seek(0)).unwrap();
+    assert_no_alloc(|| callback(&mut out));
+    // The first track doubled, the second halved, and three without a plugin.
+    assert_eq!(out[0], 0.25 * (2.0 + 0.5 + 3.0));
+    let now = *telemetry.read();
+    assert_eq!(
+        (now.plugin_track, now.params.values()),
+        (Some(1), &[2.0][..])
+    );
+
+    // Giving the plugins back.
+    engine.set_snapshot(snapshot(&input));
+    assert_no_alloc(|| callback(&mut out));
+    assert!(telemetry.read().loaded_plugin.is_none());
+    let mut retired = engine.take_retired().remove(0);
+    let mut returned = Arc::get_mut(&mut retired).unwrap().take_plugins();
+    assert_eq!(returned.len(), 2);
+    vst3.close(returned.remove(1).1);
+    clap.close(returned.remove(0).1);
+}
+
+/// If nobody collects old snapshots, the audio thread must not drop them for lack of room.
+#[test]
+fn a_busy_control_thread_does_not_make_the_callback_free_memory() {
+    let input = arrangement();
+    let (mut engine, mut callback, _telemetry) = playing(snapshot(&input));
+    let mut out = [0.0_f32; FRAMES * 2];
+    for _ in 0..5 {
+        if engine.is_ready_for_snapshot() {
+            engine.set_snapshot(snapshot(&input));
+        }
+        assert_no_alloc(|| callback(&mut out));
+    }
+    assert!(!engine.take_retired().is_empty());
+}
+
 #[test]
 fn plugin_processor_does_not_allocate() {
-    let (mut slot, mut processor) = test_plugin::slot::<2>(48_000, FRAMES);
+    let (mut slot, mut processor) = test_plugin::slot::<2>(RATE, FRAMES);
     let input = [0.5_f32; FRAMES];
     let mut out = [0.0_f32; FRAMES * 2];
 
@@ -153,44 +277,6 @@ fn plugin_processor_does_not_allocate() {
     }
 
     assert_eq!(out[..2], [0.25, 0.125]);
-    slot.close(processor);
-}
-
-#[test]
-fn engine_callback_with_plugin_does_not_allocate() {
-    let captured = Arc::new(Mutex::new(None));
-    let backend = CapturingBackend(Arc::clone(&captured));
-    let (writer, mut telemetry) = telemetry_channel();
-    let mut engine = PlaybackEngine::new(Box::new(backend), vec![0.25; 1_000], writer);
-    engine.start().unwrap();
-    let mut callback = captured.lock().unwrap().take().expect("engine started");
-    let mut out = [0.0_f32; FRAMES * 2];
-    engine.send(RtCommand::SetLoop(true)).unwrap();
-    engine.send(RtCommand::Play).unwrap();
-
-    // Taking a plugin into use and playing through it.
-    let (mut slot, processor) = test_plugin::slot::<2>(48_000, FRAMES);
-    engine.set_plugin(Some(processor)).unwrap();
-    slot.set_param(GAIN_ID, 2.0).unwrap();
-    assert_no_alloc(|| {
-        for _ in 0..CALLS {
-            callback(&mut out);
-        }
-    });
-    assert_eq!(out[..2], [0.5, 0.25]);
-    assert_eq!(telemetry.read().params.values(), [2.0]);
-
-    // Giving it back.
-    let audio = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(20));
-        assert_no_alloc(|| callback(&mut out));
-        // Keeps the callback, and with it the stream, alive.
-        (callback, out)
-    });
-    let processor = engine.set_plugin(None).unwrap().expect("plugin returned");
-    let (_callback, out) = audio.join().unwrap();
-    assert_eq!(out[..2], [0.25, 0.25]);
-    assert!(telemetry.read().loaded_plugin.is_none());
     slot.close(processor);
 }
 
@@ -222,38 +308,5 @@ fn vst3_processor_does_not_allocate() {
     }
 
     assert_eq!(out[..2], [0.25, 0.125]);
-    slot.close(processor);
-}
-
-#[test]
-fn engine_callback_with_vst3_plugin_does_not_allocate() {
-    let captured = Arc::new(Mutex::new(None));
-    let backend = CapturingBackend(Arc::clone(&captured));
-    let (writer, mut telemetry) = telemetry_channel();
-    let mut engine = PlaybackEngine::new(Box::new(backend), vec![0.25; 1_000], writer);
-    engine.start().unwrap();
-    let mut callback = captured.lock().unwrap().take().expect("engine started");
-    let mut out = [0.0_f32; FRAMES * 2];
-    engine.send(RtCommand::SetLoop(true)).unwrap();
-    engine.send(RtCommand::Play).unwrap();
-
-    let (mut slot, processor) = vst3_test_plugin::slot(48_000, FRAMES);
-    engine.set_plugin(Some(processor)).unwrap();
-    slot.set_param(vst3_test_plugin::GAIN_ID, 0.5).unwrap();
-    assert_no_alloc(|| {
-        for _ in 0..CALLS {
-            callback(&mut out);
-        }
-    });
-    assert_eq!(out[..2], [0.125, 0.0625]);
-    assert_eq!(telemetry.read().params.values(), [0.5, 0.0]);
-
-    let audio = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(20));
-        assert_no_alloc(|| callback(&mut out));
-        callback
-    });
-    let processor = engine.set_plugin(None).unwrap().expect("plugin returned");
-    let _callback = audio.join().unwrap();
     slot.close(processor);
 }

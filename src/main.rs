@@ -2,7 +2,7 @@
 //! audio layer.
 //!
 //! ```text
-//! trackrust [file.wav]             open the window
+//! trackrust [file.wav]             open the window, with the file on the first track
 //! trackrust --headless [file.wav]  measure latency without a window
 //! trackrust --scan-plugin <file>   print what a plugin file contains, see `PluginScan`
 //! ```
@@ -17,6 +17,8 @@ use trackrust_core::message::{command_channel, event_channel, telemetry_channel}
 use trackrust_core::plugin::{SCAN_ARGUMENT, run_scanner};
 use trackrust_io::audio::spawn_control_thread;
 use trackrust_ui::TrackRustApp;
+
+const WINDOW_SIZE: [f32; 2] = [1280.0, 720.0];
 
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1).peekable();
@@ -48,10 +50,17 @@ fn run_window(path: Option<PathBuf>) -> Result<(), Box<dyn Error>> {
     let control = spawn_control_thread(path, command_receiver, event_sender, telemetry_writer)?;
 
     let app = TrackRustApp::new(command_sender, event_receiver, telemetry_reader);
+    let options = eframe::NativeOptions {
+        viewport: eframe::egui::ViewportBuilder::default().with_inner_size(WINDOW_SIZE),
+        ..Default::default()
+    };
     eframe::run_native(
         "TrackRust",
-        eframe::NativeOptions::default(),
-        Box::new(|_cc| Ok(Box::new(app))),
+        options,
+        Box::new(|cc| {
+            TrackRustApp::set_up(&cc.egui_ctx);
+            Ok(Box::new(app))
+        }),
     )?;
 
     // Closing the window dropped the command sender, which ends the control thread once

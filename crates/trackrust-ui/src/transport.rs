@@ -1,45 +1,151 @@
-//! The transport bar: play/pause, stop, loop, position and latency.
+//! The bar at the bottom: play, pause, stop, loop, tempo and position.
 
-use egui::{RichText, Ui};
+use egui::{
+    Align2, Color32, DragValue, FontId, Painter, Pos2, Rect, Role, Sense, Stroke, StrokeKind, Ui,
+    WidgetInfo, vec2,
+};
+use trackrust_core::arrangement::{Arrangement, MAX_BPM, MIN_BPM, samples_to_beats};
 use trackrust_core::message::AudioCommand;
 
 use crate::app::ViewState;
+use crate::{icons, theme};
+
+pub(crate) const HEIGHT: f32 = 44.0;
+
+const BUTTON_WIDTH: f32 = 52.0;
+const BUTTON_HEIGHT: f32 = 32.0;
+const DISPLAY_WIDTH: f32 = 216.0;
+
+type Icon = fn(&Painter, Pos2, f32, Color32);
 
 pub(crate) fn show(ui: &mut Ui, view: &ViewState, commands: &mut Vec<AudioCommand>) {
     let telemetry = &view.telemetry;
-    ui.horizontal(|ui| {
-        let (label, command) = if telemetry.playing {
-            ("⏸ Pause", AudioCommand::Pause)
-        } else {
-            ("▶ Play", AudioCommand::Play)
-        };
-        if ui.button(label).clicked() {
-            commands.push(command);
+    let spacing = ui.spacing().item_spacing.x;
+    let width = 4.0 * (BUTTON_WIDTH + spacing) + 12.0 + DISPLAY_WIDTH;
+    ui.horizontal_centered(|ui| {
+        ui.add_space(((ui.available_width() - width) / 2.0).max(0.0));
+        let playing = Some((telemetry.playing, theme::GREEN));
+        if button(ui, "Play", icons::play, theme::GREEN, playing) {
+            commands.push(AudioCommand::Play);
         }
-        if ui.button("⏹ Stop").clicked() {
+        if button(ui, "Pause", icons::pause, theme::TEXT, None) {
+            commands.push(AudioCommand::Pause);
+        }
+        if button(ui, "Stop", icons::stop, theme::TEXT, None) {
             commands.push(AudioCommand::Stop);
         }
-        let mut looping = telemetry.looping;
-        if ui.toggle_value(&mut looping, "🔁 Loop").clicked() {
-            commands.push(AudioCommand::SetLoop(looping));
+        let looping = Some((telemetry.looping, theme::ACCENT));
+        if button(ui, "Loop", icons::repeat, theme::TEXT, looping) {
+            commands.push(AudioCommand::SetLoop(!telemetry.looping));
         }
-        ui.separator();
-        let position = format_position(telemetry.position, telemetry.sample_rate);
-        ui.label(RichText::new(position).monospace().size(18.0));
-        ui.separator();
-        ui.label(format!("Latency: {:.2} ms", telemetry.latency_ms));
-        if let Some(plugin) = &telemetry.loaded_plugin {
-            ui.separator();
-            ui.label(format!("Plugin: {}", plugin.as_str()));
-        }
+        ui.add_space(12.0);
+        display(ui, view, commands);
     });
 }
 
-/// Formats a frame position as `mm:ss.mmm`.
-fn format_position(frames: usize, sample_rate: u32) -> String {
+/// A button with an icon in `color`. If it can be on, `state` says whether it is, and which
+/// colour the button has then.
+fn button(
+    ui: &mut Ui,
+    name: &str,
+    icon: Icon,
+    color: Color32,
+    state: Option<(bool, Color32)>,
+) -> bool {
+    let size = vec2(BUTTON_WIDTH, BUTTON_HEIGHT);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    response.widget_info(|| match state {
+        Some((on, _)) => WidgetInfo::selected(Role::Button, true, on, name),
+        None => WidgetInfo::labeled(Role::Button, true, name),
+    });
+    let stroke = if response.hovered() || response.has_focus() {
+        Stroke::new(1.0, theme::ACCENT)
+    } else {
+        Stroke::NONE
+    };
+    let (fill, color) = match state {
+        Some((true, fill)) => (fill, Color32::WHITE),
+        _ => (theme::BUTTON, color),
+    };
+    ui.painter()
+        .rect(rect, 3.0, fill, stroke, StrokeKind::Inside);
+    icon(ui.painter(), rect.center(), 7.0, color);
+    response.on_hover_text(name).clicked()
+}
+
+/// Tempo and time signature on the left, the position in both units on the right.
+fn display(ui: &mut Ui, view: &ViewState, commands: &mut Vec<AudioCommand>) {
+    let arrangement = &view.arrangement;
+    let telemetry = &view.telemetry;
+    let size = vec2(DISPLAY_WIDTH, HEIGHT - 6.0);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    ui.painter().rect_filled(rect, 3.0, theme::DISPLAY);
+    let (upper, lower) = rect
+        .shrink2(vec2(10.0, 3.0))
+        .split_top_bottom_at_fraction(0.5);
+
+    let small = FontId::proportional(12.0);
+    ui.painter().text(
+        upper.left_center(),
+        Align2::LEFT_CENTER,
+        "BPM",
+        small.clone(),
+        theme::WEAK_TEXT,
+    );
+    let mut bpm = arrangement.bpm;
+    let field = Rect::from_min_size(upper.min + vec2(28.0, 0.0), vec2(58.0, upper.height()));
+    let response = ui
+        .put(
+            field,
+            DragValue::new(&mut bpm)
+                .range(MIN_BPM..=MAX_BPM)
+                .speed(0.25)
+                .fixed_decimals(2),
+        )
+        .accessible_name("Tempo")
+        .on_hover_text("Drag or click to change the tempo");
+    if response.changed() {
+        commands.push(AudioCommand::SetBpm(bpm));
+    }
+    let (count, note_value) = arrangement.time_sig;
+    ui.painter().text(
+        lower.left_center(),
+        Align2::LEFT_CENTER,
+        format!("{count}/{note_value}"),
+        small,
+        theme::TEXT,
+    );
+
+    let bars = format_bars(telemetry.position, telemetry.sample_rate, arrangement);
+    let time = format_time(telemetry.position, telemetry.sample_rate);
+    let large = FontId::monospace(15.0);
+    for (line, text, name) in [(upper, bars, "Position"), (lower, time, "Time")] {
+        let anchor = Align2::RIGHT_CENTER;
+        let color = theme::PLAYHEAD;
+        let drawn = ui
+            .painter()
+            .text(line.right_center(), anchor, &text, large.clone(), color);
+        ui.interact(drawn, ui.scope_id().with(name), Sense::hover())
+            .widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("{name} {text}")));
+    }
+}
+
+/// Formats a position as `bar.beat`, both counted from 1.
+fn format_bars(samples: usize, sample_rate: u32, arrangement: &Arrangement) -> String {
+    // A beat in the display is the note value of the time signature.
+    let (count, note_value) = arrangement.time_sig;
+    let quarters = samples_to_beats(samples, arrangement.bpm, sample_rate);
+    // Without the small addition, rounding would show the last moment of the beat before.
+    let beats = (quarters * f64::from(note_value) / 4.0 + 1e-6) as u64;
+    let count = u64::from(count.max(1));
+    format!("{}.{}", beats / count + 1, beats % count + 1)
+}
+
+/// Formats a position as `mm:ss.mmm`.
+fn format_time(samples: usize, sample_rate: u32) -> String {
     let millis = match sample_rate {
         0 => 0,
-        rate => frames as u128 * 1000 / u128::from(rate),
+        rate => samples as u128 * 1000 / u128::from(rate),
     };
     let (minutes, seconds) = (millis / 60_000, millis / 1000 % 60);
     format!("{minutes:02}:{seconds:02}.{:03}", millis % 1000)
@@ -50,9 +156,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn formats_positions() {
-        assert_eq!(format_position(0, 0), "00:00.000");
-        assert_eq!(format_position(72_024, 48_000), "00:01.500");
-        assert_eq!(format_position(44_100 * 754, 44_100), "12:34.000");
+    fn formats_times() {
+        assert_eq!(format_time(0, 0), "00:00.000");
+        assert_eq!(format_time(72_024, 48_000), "00:01.500");
+        assert_eq!(format_time(44_100 * 754, 44_100), "12:34.000");
+    }
+
+    #[test]
+    fn formats_bars_and_beats() {
+        let mut arrangement = Arrangement::default();
+        // At 120 bpm, a beat is 24000 samples.
+        let show = |samples, arrangement: &Arrangement| format_bars(samples, 48_000, arrangement);
+        assert_eq!(show(0, &arrangement), "1.1");
+        assert_eq!(show(23_999, &arrangement), "1.1");
+        assert_eq!(show(24_000, &arrangement), "1.2");
+        assert_eq!(show(24_000 * 6, &arrangement), "2.3");
+        arrangement.time_sig = (6, 8);
+        assert_eq!(show(24_000, &arrangement), "1.3");
+        assert_eq!(show(24_000 * 3, &arrangement), "2.1");
+        assert_eq!(format_bars(100, 0, &arrangement), "1.1");
     }
 }

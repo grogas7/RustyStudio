@@ -1,24 +1,34 @@
 //! The application window.
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
-use egui::{CentralPanel, Panel, RichText, Ui};
+use egui::{CentralPanel, Color32, Frame, Margin, Panel, Ui, Window};
+use trackrust_core::arrangement::{Arrangement, samples_to_beats};
 use trackrust_core::message::{
-    AudioCommand, AudioEvent, BackendKind, CommandSender, DeviceInfo, EventReceiver, SourceInfo,
-    Telemetry, TelemetryReader,
+    AudioCommand, AudioEvent, BackendKind, CommandSender, DeviceInfo, EventReceiver, Telemetry,
+    TelemetryReader,
 };
 use trackrust_core::plugin::{EditorState, ParamInfo, PluginDescriptor, SkippedPlugin};
 
-use crate::{device_panel, plugin_panel, transport, waveform};
+use crate::timeline::{self, Timeline};
+use crate::{device_panel, plugin_panel, theme, toolbar, transport};
 
 /// How often to look for telemetry and events while nothing is moving.
 const IDLE_REFRESH: Duration = Duration::from_millis(100);
+
+const TOOLBAR_HEIGHT: f32 = 36.0;
 
 pub struct TrackRustApp {
     commands: CommandSender,
     events: EventReceiver,
     telemetry: TelemetryReader,
     view: ViewState,
+    timeline: Timeline,
+    /// Imported files go to this track, and the plugin window belongs to it.
+    selected_track: Option<u64>,
+    show_plugins: bool,
+    show_device: bool,
 }
 
 /// Everything the panels display.
@@ -26,16 +36,18 @@ pub struct TrackRustApp {
 pub(crate) struct ViewState {
     pub telemetry: Telemetry,
     pub device: Option<(BackendKind, DeviceInfo)>,
-    pub source: Option<SourceInfo>,
+    /// A copy of the control thread's arrangement.
+    pub arrangement: Arrangement,
     /// The result of the last scan.
     pub plugins: Option<(Vec<PluginDescriptor>, Vec<SkippedPlugin>)>,
     /// The files that a running scan has finished, and all files.
     pub scan: Option<(usize, usize)>,
-    pub plugin: Option<LoadedPlugin>,
+    /// The plugin of each track that has one.
+    pub track_plugins: BTreeMap<u64, LoadedPlugin>,
     pub error: Option<String>,
 }
 
-/// The plugin in use.
+/// A plugin in use.
 pub(crate) struct LoadedPlugin {
     pub descriptor: PluginDescriptor,
     pub params: Vec<ParamInfo>,
@@ -49,7 +61,18 @@ impl TrackRustApp {
             events,
             telemetry,
             view: ViewState::default(),
+            timeline: Timeline::default(),
+            selected_track: None,
+            show_plugins: false,
+            show_device: false,
         }
+    }
+
+    /// Applies the look of the application. To be called once, before the first frame.
+    pub fn set_up(ctx: &egui::Context) {
+        theme::apply(ctx);
+        // These keys zoom the timeline, not the text.
+        ctx.options_mut(|options| options.zoom_with_keyboard = false);
     }
 
     fn receive(&mut self) {
@@ -58,6 +81,26 @@ impl TrackRustApp {
         }
         self.view.telemetry = *self.telemetry.read();
         self.view.update_params();
+
+        // There is always a selected track, if there are any.
+        let tracks = &self.view.arrangement.tracks;
+        if !tracks
+            .iter()
+            .any(|track| Some(track.id) == self.selected_track)
+        {
+            match tracks.first().map(|track| track.id) {
+                Some(first) => self.select_track(first),
+                None => self.selected_track = None,
+            }
+        }
+    }
+
+    fn select_track(&mut self, track_id: u64) {
+        if self.selected_track != Some(track_id) {
+            self.selected_track = Some(track_id);
+            // Not `send`, which would remove an error message.
+            let _ = self.commands.send(AudioCommand::SelectTrack { track_id });
+        }
     }
 
     fn send(&mut self, commands: Vec<AudioCommand>) {
@@ -66,45 +109,107 @@ impl TrackRustApp {
         }
         self.view.error = None;
         for command in commands {
+            self.view.preview(&command);
             if self.commands.send(command).is_err() {
                 self.view.error = Some("the audio control thread has stopped".into());
             }
         }
     }
+
+    /// Asks for a WAV file to put on the selected track at the playhead. The window waits for
+    /// the dialog, but audio plays on.
+    fn import_wav(&self, frame: &eframe::Frame) -> Option<AudioCommand> {
+        let track_id = self.selected_track?;
+        let path = rfd::FileDialog::new()
+            .set_parent(frame)
+            .add_filter("WAV audio", &["wav"])
+            .pick_file()?;
+        Some(AudioCommand::ImportClip {
+            track_id,
+            path,
+            start_beat: self.view.playhead(),
+        })
+    }
 }
 
 impl ViewState {
+    /// The position in beats.
+    fn playhead(&self) -> f64 {
+        let Telemetry {
+            position,
+            sample_rate,
+            ..
+        } = self.telemetry;
+        samples_to_beats(position, self.arrangement.bpm, sample_rate)
+    }
+
     /// Shows the parameter values that the audio thread reports. It only does so for the
-    /// first ones, the others keep the value that the user last set.
+    /// first ones of the selected track's plugin. The others keep the value that the user
+    /// last set.
     fn update_params(&mut self) {
-        if let Some(plugin) = &mut self.plugin {
+        let track = self.telemetry.plugin_track;
+        if let Some(plugin) = track.and_then(|track| self.track_plugins.get_mut(&track)) {
             for (param, value) in plugin.params.iter_mut().zip(self.telemetry.params.values()) {
                 param.current = *value;
             }
         }
     }
 
+    /// Shows the effect of a command at once, so that sliders follow the pointer without a
+    /// delay. The control thread confirms it with an event.
+    fn preview(&mut self, command: &AudioCommand) {
+        let arrangement = &mut self.arrangement;
+        match *command {
+            AudioCommand::SetTrackGain { track_id, gain } => {
+                if let Some(track) = arrangement.track_mut(track_id) {
+                    track.set_gain(gain);
+                }
+            }
+            AudioCommand::SetTrackPan { track_id, pan } => {
+                if let Some(track) = arrangement.track_mut(track_id) {
+                    track.set_pan(pan);
+                }
+            }
+            AudioCommand::SetTrackMute { track_id, mute } => {
+                if let Some(track) = arrangement.track_mut(track_id) {
+                    track.mute = mute;
+                }
+            }
+            AudioCommand::SetTrackSolo { track_id, solo } => {
+                if let Some(track) = arrangement.track_mut(track_id) {
+                    track.solo = solo;
+                }
+            }
+            AudioCommand::SetBpm(bpm) => arrangement.set_bpm(bpm),
+            _ => {}
+        }
+    }
+
     fn apply(&mut self, event: AudioEvent) {
         match event {
             AudioEvent::DeviceOpened { backend, info } => self.device = Some((backend, info)),
-            AudioEvent::SourceLoaded(source) => self.source = Some(source),
+            AudioEvent::ArrangementChanged(arrangement) => self.arrangement = arrangement,
             AudioEvent::PluginScanProgress { done, total } => self.scan = Some((done, total)),
             AudioEvent::PluginsScanned { plugins, skipped } => {
                 self.scan = None;
                 self.plugins = Some((plugins, skipped));
             }
             AudioEvent::PluginLoaded {
+                track_id,
                 descriptor,
                 params,
                 editor,
             } => {
-                self.plugin = Some(LoadedPlugin {
+                let plugin = LoadedPlugin {
                     descriptor,
                     params,
                     editor,
-                });
+                };
+                self.track_plugins.insert(track_id, plugin);
             }
-            AudioEvent::PluginUnloaded => self.plugin = None,
+            AudioEvent::PluginUnloaded { track_id } => {
+                self.track_plugins.remove(&track_id);
+            }
             AudioEvent::Error(error) => self.error = Some(error),
         }
     }
@@ -114,33 +219,72 @@ impl eframe::App for TrackRustApp {
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         self.receive();
         let mut commands = Vec::new();
+        let bar = |fill| {
+            Frame::new()
+                .fill(fill)
+                .inner_margin(Margin::symmetric(8, 0))
+        };
 
-        Panel::top("transport").show(ui, |ui| transport::show(ui, &self.view, &mut commands));
-        Panel::right("device").show(ui, |ui| device_panel::show(ui, &self.view, &mut commands));
-        Panel::left("plugins").show(ui, |ui| {
-            plugin_panel::browser(ui, &self.view, &mut commands)
-        });
+        let toolbar_request = Panel::top("toolbar")
+            .exact_size(TOOLBAR_HEIGHT)
+            .frame(bar(theme::PANEL))
+            .show(ui, |ui| toolbar::show(ui, &self.view, &mut commands))
+            .inner;
+        Panel::bottom("transport")
+            .exact_size(transport::HEIGHT)
+            .frame(bar(theme::PANEL))
+            .show(ui, |ui| transport::show(ui, &self.view, &mut commands));
+        let mut dismissed = false;
         if let Some(error) = &self.view.error {
-            Panel::bottom("error").show(ui, |ui| {
-                ui.label(RichText::new(error).color(ui.visuals().error_fg_color))
+            let frame =
+                bar(Color32::from_rgb(0x4a, 0x1c, 0x22)).inner_margin(Margin::symmetric(8, 4));
+            Panel::bottom("error").frame(frame).show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    dismissed = ui.small_button("Dismiss").clicked();
+                    ui.colored_label(Color32::from_rgb(0xff, 0xb4, 0xb8), error);
+                });
             });
         }
-        let load = CentralPanel::default()
+        if dismissed {
+            self.view.error = None;
+        }
+        let timeline_request = CentralPanel::default()
+            .frame(Frame::new())
             .show(ui, |ui| {
-                let load = waveform::show(ui, &self.view, &mut commands);
-                plugin_panel::parameters(ui, &mut self.view, &mut commands);
-                load
+                self.timeline
+                    .show(ui, &self.view, self.selected_track, &mut commands)
             })
             .inner;
-        // The window waits for the dialog, but audio plays on.
-        if load
-            && let Some(path) = rfd::FileDialog::new()
-                .set_parent(frame)
-                .add_filter("WAV audio", &["wav"])
-                .pick_file()
-        {
-            commands.push(AudioCommand::LoadSource(path));
+
+        match timeline_request {
+            Some(timeline::Request::SelectTrack(track_id)) => self.select_track(track_id),
+            Some(timeline::Request::ShowPlugins(track_id)) => {
+                self.select_track(track_id);
+                self.show_plugins = true;
+            }
+            None => {}
         }
+        match toolbar_request {
+            Some(toolbar::Request::ImportWav) => commands.extend(self.import_wav(frame)),
+            Some(toolbar::Request::Zoom(zoom)) => {
+                let playhead = self.view.playhead();
+                self.timeline.zoom(zoom, &self.view.arrangement, playhead);
+            }
+            Some(toolbar::Request::ToggleDeviceWindow) => self.show_device = !self.show_device,
+            None => {}
+        }
+        if self.show_plugins {
+            self.show_plugins = self.selected_track.is_some_and(|track_id| {
+                plugin_panel::show(ui, &mut self.view, track_id, &mut commands)
+            });
+        }
+        Window::new("Audio device")
+            .open(&mut self.show_device)
+            .collapsible(false)
+            .resizable(false)
+            .show(ui.ctx(), |ui| {
+                device_panel::show(ui, &self.view, &mut commands)
+            });
 
         self.send(commands);
         if self.view.telemetry.playing {
@@ -155,17 +299,30 @@ impl eframe::App for TrackRustApp {
 mod tests {
     use super::*;
     use trackrust_core::message::{
-        ParamSnapshot, command_channel, event_channel, telemetry_channel,
+        CommandReceiver, EventSender, ParamSnapshot, TelemetryWriter, command_channel,
+        event_channel, telemetry_channel,
     };
     use trackrust_core::plugin::PluginFormat;
 
+    fn app() -> (TrackRustApp, CommandReceiver, EventSender, TelemetryWriter) {
+        let (commands, receiver) = command_channel();
+        let (events, event_receiver) = event_channel();
+        let (writer, reader) = telemetry_channel();
+        let app = TrackRustApp::new(commands, event_receiver, reader);
+        (app, receiver, events, writer)
+    }
+
+    fn arrangement(tracks: &[u64]) -> Arrangement {
+        let mut arrangement = Arrangement::default();
+        for id in tracks {
+            arrangement.add_track(*id);
+        }
+        arrangement
+    }
+
     #[test]
     fn shows_the_latest_telemetry_and_events() {
-        let (commands, _receiver) = command_channel();
-        let (events, event_receiver) = event_channel();
-        let (mut writer, reader) = telemetry_channel();
-        let mut app = TrackRustApp::new(commands, event_receiver, reader);
-
+        let (mut app, _receiver, events, mut writer) = app();
         writer.write(Telemetry {
             position: 5,
             ..Telemetry::default()
@@ -179,6 +336,54 @@ mod tests {
         // A new command clears the error of an earlier one.
         app.send(vec![AudioCommand::Play]);
         assert_eq!(app.view.error, None);
+    }
+
+    #[test]
+    fn there_is_always_a_selected_track() {
+        let (mut app, receiver, events, _writer) = app();
+        app.receive();
+        assert_eq!(app.selected_track, None);
+        let changed = |tracks: &[u64]| {
+            let event = AudioEvent::ArrangementChanged(arrangement(tracks));
+            events.send(event).unwrap();
+        };
+        changed(&[1, 2, 3]);
+        app.receive();
+        assert_eq!(app.selected_track, Some(1));
+        app.select_track(3);
+        app.receive();
+        assert_eq!(app.selected_track, Some(3));
+        // It has been removed.
+        changed(&[2]);
+        app.receive();
+        assert_eq!(app.selected_track, Some(2));
+        changed(&[]);
+        app.receive();
+        assert_eq!(app.selected_track, None);
+        let sent: Vec<_> = receiver.try_iter().collect();
+        let select = |track_id| AudioCommand::SelectTrack { track_id };
+        assert_eq!(sent, [select(1), select(3), select(2)]);
+    }
+
+    #[test]
+    fn changes_show_at_once_but_the_control_thread_decides() {
+        let (mut app, receiver, events, _writer) = app();
+        app.view.arrangement = arrangement(&[1]);
+        let command = AudioCommand::SetTrackGain {
+            track_id: 1,
+            gain: 0.5,
+        };
+        app.send(vec![command.clone(), AudioCommand::SetBpm(90.0)]);
+        assert_eq!(app.view.arrangement.tracks[0].gain, 0.5);
+        assert_eq!(app.view.arrangement.bpm, 90.0);
+        assert_eq!(receiver.try_recv(), Ok(command));
+
+        let confirmed = arrangement(&[1]);
+        events
+            .send(AudioEvent::ArrangementChanged(confirmed.clone()))
+            .unwrap();
+        app.receive();
+        assert_eq!(app.view.arrangement, confirmed);
     }
 
     #[test]
@@ -201,18 +406,26 @@ mod tests {
             path: "p.clap".into(),
         };
         let mut view = ViewState::default();
-        view.apply(AudioEvent::PluginLoaded {
-            descriptor,
-            params: vec![param(1, 0.1), param(2, 0.2)],
-            editor: EditorState::Closed,
-        });
+        for track_id in [1, 2] {
+            view.apply(AudioEvent::PluginLoaded {
+                track_id,
+                descriptor: descriptor.clone(),
+                params: vec![param(1, 0.1), param(2, 0.2)],
+                editor: EditorState::Closed,
+            });
+        }
         view.telemetry.params = ParamSnapshot::new([0.7]);
+        view.telemetry.plugin_track = Some(2);
         view.update_params();
-        let params = &view.plugin.as_ref().unwrap().params;
-        assert_eq!((params[0].current, params[1].current), (0.7, 0.2));
+        let current = |view: &ViewState, track| {
+            let params = &view.track_plugins[&track].params;
+            (params[0].current, params[1].current)
+        };
+        assert_eq!(current(&view, 1), (0.1, 0.2));
+        assert_eq!(current(&view, 2), (0.7, 0.2));
 
-        view.apply(AudioEvent::PluginUnloaded);
-        assert!(view.plugin.is_none());
+        view.apply(AudioEvent::PluginUnloaded { track_id: 2 });
+        assert_eq!(view.track_plugins.len(), 1);
     }
 
     #[test]
@@ -230,8 +443,7 @@ mod tests {
 
     #[test]
     fn reports_a_stopped_control_thread() {
-        let (commands, receiver) = command_channel();
-        let mut app = TrackRustApp::new(commands, event_channel().1, telemetry_channel().1);
+        let (mut app, receiver, _events, _writer) = app();
         drop(receiver);
         app.send(vec![AudioCommand::Play]);
         assert!(app.view.error.is_some());

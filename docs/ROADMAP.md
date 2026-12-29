@@ -346,7 +346,7 @@ As of M1, all in the opt-in ASIO backend:
 
 - Driver reset requests: ASIO4ALL's reset requests are ignored. Changes made in the driver's control panel during playback may need a restart to take effect.
 
-- 48 kHz WAV files: on the development machine ASIO4ALL is configured at 44.1 kHz and there is no resampling yet, so 48 kHz files fall back to WASAPI.
+- 48 kHz WAV files: on the development machine ASIO4ALL is configured at 44.1 kHz and there is no resampling yet, so 48 kHz files cannot be imported while ASIO is in use. Only a file given on the command line falls back to WASAPI.
 
 As of M3a, in plugin hosting:
 

@@ -4,9 +4,9 @@
 
 TrackRust is a digital audio workstation (DAW) written from scratch in Rust,
 with a real-time-safe audio engine and an [egui](https://github.com/emilk/egui)
-interface. It is in early development: so far it plays a single WAV file, optionally
-through a CLAP or VST3 effect plugin, with a transport bar, device settings, a waveform
-view, a slider for each plugin parameter and the plugin's own editor window.
+interface. It is in early development: so far it arranges WAV files on tracks in a zoomable
+timeline and plays them with a gain, pan, mute, solo and one CLAP or VST3 effect plugin per
+track. Clips cannot be edited yet, and projects cannot be saved.
 
 See the [roadmap](docs/ROADMAP.md) for the planned milestones.
 
@@ -16,14 +16,24 @@ Requires Rust 1.95 or newer.
 
 ```sh
 cargo build --workspace
-cargo run                             # opens the window with a test tone
-cargo run -- file.wav                 # opens a WAV at the device sample rate
+cargo run                             # opens the window with four empty tracks
+cargo run -- file.wav                 # puts a WAV file on the first track
 cargo run -- --headless [file.wav]    # measures latency without a window
 ```
 
+### Timeline
+
+- **Import WAV** adds a file to the selected track, at the playhead. The file has to have
+  the sample rate of the audio device, because there is no resampling yet.
+- Click the ruler to move the playhead. Zoom with Ctrl and the mouse wheel, with + and -, or
+  with the buttons, and scroll in time with Shift and the wheel.
+- At the right end of each track are its plugin, pan, gain, level, mute and solo.
+  Double-click pan or gain to reset it. Right-click a track to remove it.
+- The button at the top right opens the settings of the audio device.
+
 ### Plugins
 
-Press Scan to list the CLAP and VST3 plugins in the system's plugin folders, and the CLAP
+Click a track's plugin field and press Scan to list the CLAP and VST3 plugins in the system's plugin folders, and the CLAP
 plugins in the folders named by the `CLAP_PATH` environment variable. `cargo run` adds
 `third_party/clap`, which is git-ignored, so plugins for testing can go there. Only
 plugins with one mono or stereo main input and output are supported so far. VST3 plugins

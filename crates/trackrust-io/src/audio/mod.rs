@@ -1,4 +1,4 @@
-//! Audio output: device backends, the playback engine, its control thread and sources.
+//! Audio output: device backends, the playback engine, its control thread and WAV files.
 
 #[cfg(all(windows, feature = "asio"))]
 mod asio;
@@ -6,20 +6,20 @@ mod backend;
 mod control;
 mod engine;
 mod player;
-mod source;
+mod tone;
 mod wav;
 
 use std::fmt;
 
+use trackrust_core::mixer::SampleRateMismatch;
 use trackrust_core::plugin::PluginError;
 
 #[cfg(all(windows, feature = "asio"))]
 pub use asio::AsioBackend;
 pub use backend::{AudioBackend, AudioCallback, CpalBackend, render_converted};
 pub use control::spawn_control_thread;
-pub use engine::{PlaybackEngine, render};
-pub use player::Player;
-pub use source::Source;
+pub use engine::PlaybackEngine;
+pub use player::{Player, PluginStatus};
 pub use trackrust_core::message::DeviceInfo;
 pub use wav::{WavData, load_wav};
 
@@ -36,11 +36,9 @@ pub enum AudioError {
     },
     /// The WAV file could not be read or decoded.
     WavDecodeError(String),
-    /// The WAV file's sample rate differs from the device's.
-    SampleRateMismatch {
-        file: u32,
-        device: u32,
-    },
+    /// A clip's sample rate differs from the device's.
+    SampleRateMismatch(SampleRateMismatch),
+    TrackNotFound,
     PluginError(PluginError),
 }
 
@@ -53,16 +51,20 @@ impl fmt::Display for AudioError {
                 write!(f, "the device does not support a buffer of {frames} frames")
             }
             Self::WavDecodeError(reason) => write!(f, "could not load WAV: {reason}"),
-            Self::SampleRateMismatch { file, device } => write!(
-                f,
-                "the WAV is {file} Hz but the device runs at {device} Hz (resampling is not supported yet)"
-            ),
+            Self::SampleRateMismatch(error) => error.fmt(f),
+            Self::TrackNotFound => write!(f, "the track does not exist"),
             Self::PluginError(error) => error.fmt(f),
         }
     }
 }
 
 impl std::error::Error for AudioError {}
+
+impl From<SampleRateMismatch> for AudioError {
+    fn from(error: SampleRateMismatch) -> Self {
+        Self::SampleRateMismatch(error)
+    }
+}
 
 impl From<PluginError> for AudioError {
     fn from(error: PluginError) -> Self {
