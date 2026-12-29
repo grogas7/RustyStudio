@@ -28,6 +28,11 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-latest, macos-15]
+        # macOS is disabled for now, because GitHub had no runners for it (an outage), and jobs that wait
+        # in vain make the whole run fail. A condition such as `if: false` would disable Windows as well.
+        # To enable macOS again, remove `exclude` with the entry below it.
+        exclude:
+          - os: macos-15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 

@@ -60,6 +60,10 @@ pub(super) struct OpenProject {
     has_copy: bool,
     recovery: Option<Recovery>,
     preferences: Preferences,
+    /// How often the audio thread did not react in time. Unlike the time itself, this does not depend
+    /// on how busy the computer is.
+    #[cfg(test)]
+    pub waits_in_vain: u32,
 }
 
 impl OpenProject {
@@ -262,6 +266,10 @@ impl Player {
                 return true;
             }
             if !self.engine.is_open() || Instant::now() >= end {
+                #[cfg(test)]
+                {
+                    self.project.waits_in_vain += 1;
+                }
                 return false;
             }
             thread::sleep(Duration::from_millis(1));

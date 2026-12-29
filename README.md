@@ -2,9 +2,9 @@
 
 [![License: GPL v3 or later](https://img.shields.io/badge/License-GPLv3%2B-blue.svg)](LICENSE)
 
-TrackRust is a free digital audio workstation (DAW) for Windows and macOS, written from scratch in
-Rust. It arranges audio and MIDI clips on a timeline, mixes them with effect plugins, buses and
-automation, and has a synthesizer of its own.
+TrackRust is a free digital audio workstation (DAW) for Windows, written from scratch in Rust. A
+package for macOS follows later. It arranges audio and MIDI clips on a timeline, mixes them with
+effect plugins, buses and automation, and has a synthesizer of its own.
 
 ![The edit with audio and MIDI clips, automation and the mixer](docs/images/edit.png)
 
@@ -16,17 +16,16 @@ automation, and has a synthesizer of its own.
 - **Automation** of gain, pan and sends, and of the parameters of plugins and instruments
 - **Effect plugins** in the CLAP and VST3 formats, with their own windows
 - **TrackRust Synth**: four waveforms, an envelope, and a low-pass filter
-- **Low latency**: ASIO and WASAPI on Windows, CoreAudio on macOS
+- **Low latency**: ASIO and WASAPI
 - **Projects** with all settings, a copy that is saved in the background, and recovery after a crash
 
 This is version 0.1.0, the first one. Please read [what it cannot do yet](#known-limitations).
 
 ## Install
 
-Get the package for your system from the
-[releases](https://github.com/grogas7/TrackRust/releases). Neither is signed with a certificate,
-because those cost money every year. So your system warns you about them once. `SHA256SUMS.txt` has the
-checksums of the packages.
+The installer for Windows is available now, from the
+[releases](https://github.com/grogas7/TrackRust/releases). It is not signed with a certificate, because
+those cost money every year, so Windows warns you about it once. `SHA256SUMS.txt` has its checksum.
 
 ### Windows
 
@@ -47,19 +46,8 @@ To remove TrackRust, use **Settings**, **Apps** in Windows. Your settings stay i
 
 ### macOS
 
-macOS 11 or newer, on Apple silicon or Intel. This version has been built and tested automatically, but
-not tried out on a real Mac yet. Please [report](https://github.com/grogas7/TrackRust/issues) what you
-find. VST3 plugins and the windows of plugins are not supported on macOS.
-
-1. Open `TrackRust-0.1.0-macos-universal.dmg` and drag **TrackRust** to **Applications**. Or unpack the
-   ZIP file, which has the same application.
-2. The first time, macOS refuses to open it, because it does not know who made it.
-   - **Up to macOS 14**: right-click TrackRust in Applications, choose **Open**, and then **Open**
-     again.
-   - **macOS 15 and newer**: try to open it once. Then go to **System Settings**, **Privacy &
-     Security**, scroll down to the message about TrackRust, and click **Open Anyway**.
-
-Where this guide says Ctrl, use Cmd.
+There is no package for macOS yet. It follows later. Until then, see
+[Build from source](#macos-future-and-untested).
 
 ## Quick start
 
@@ -245,8 +233,7 @@ and the [changelog](CHANGELOG.md) what has changed.
 
 ## Build from source
 
-Requires [Rust](https://rustup.rs) 1.95 or newer. On Windows, it also takes Visual Studio's C++ tools,
-and on macOS, the command line tools of Xcode.
+Requires [Rust](https://rustup.rs) 1.95 or newer, and Visual Studio's C++ tools.
 
 ```sh
 cargo build --workspace
@@ -266,11 +253,23 @@ powershell -ExecutionPolicy Bypass -File scripts/setup-asio.ps1
 cargo run --release --features asio
 ```
 
-### Packages
+### Installer
 
-`scripts/build-msi.ps1` builds the installer for Windows with [WiX 5](https://wixtoolset.org), and
-`scripts/package-macos.sh` the application for macOS. GitHub does the same for every version, see
-`.github/workflows/release.yml`.
+`scripts/build-msi.ps1` builds the installer for Windows with [WiX 5](https://wixtoolset.org). GitHub
+does the same for every version, see `.github/workflows/release.yml`.
+
+### macOS (future and untested)
+
+macOS is not supported yet. The program can be compiled there with the command line tools of Xcode, and
+its automatic tests have passed, but nobody has used it on a real Mac. VST3 plugins and the windows of
+plugins do not work there, and shortcuts use Cmd in place of Ctrl.
+
+`scripts/package-macos.sh` is meant to build the future package, and has never run. That package will not
+be signed either, so macOS will refuse to open it at first:
+
+- **Up to macOS 14**: right-click TrackRust in Applications, choose **Open**, and then **Open** again.
+- **macOS 15 and newer**: try to open it once. Then go to **System Settings**, **Privacy & Security**,
+  scroll down to the message about TrackRust, and click **Open Anyway**.
 
 ### For developers
 

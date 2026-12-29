@@ -683,7 +683,9 @@ fn a_device_that_does_not_respond_only_costs_the_state() {
     let start = Instant::now();
     fixture.player.save_project(&path).unwrap();
     // It does not wait again for every plugin.
-    assert!(start.elapsed() < Duration::from_secs(1));
+    assert_eq!(fixture.player.project.waits_in_vain, 1);
+    // Generous, because saving can take long on a busy computer.
+    assert!(start.elapsed() < Duration::from_secs(10));
     let project = Project::load(&path).unwrap();
     assert_eq!(project.plugin_states.len(), 4);
     for state in &project.plugin_states {

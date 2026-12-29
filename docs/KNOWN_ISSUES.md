@@ -6,10 +6,11 @@ What does not work, or not in the way you may expect. Most of this is planned fo
 
 ## Installation
 
-- **The packages are not signed.** Windows SmartScreen and macOS Gatekeeper warn about them. The
+- **The installer is not signed.** Windows SmartScreen warns about it. The
   [README](../README.md#install) tells how to go on.
-- **macOS is untested.** The application is built and tested automatically, but nobody has used it on
-  a real Mac yet.
+- **There is no package for macOS yet:** macOS packaging pending runner availability. GitHub had no
+  machines with macOS for it. The program compiles there and its automatic tests have passed, but nobody
+  has used it on a real Mac.
 - There are no packages for Linux.
 
 ## Audio devices

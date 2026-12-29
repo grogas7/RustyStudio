@@ -206,7 +206,8 @@ anything under `third_party/`.
 
 Releases: `CHANGELOG.md` needs a section for the version in `Cargo.toml`. Pushing a tag such as `v0.1.0`
 makes `.github/workflows/release.yml` build the packages (`scripts/build-msi.ps1`,
-`scripts/package-macos.sh`) and publish them. Started by hand, it only builds them.
+`scripts/package-macos.sh`) and publish them. Started by hand, it only builds them. The macOS jobs of
+both workflows are disabled until GitHub has runners for them; comments there tell how to enable them.
 
 Dependencies are pinned to exact versions in `[workspace.dependencies]` in the
 root `Cargo.toml`; member crates reference them with `<name>.workspace = true`.

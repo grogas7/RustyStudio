@@ -308,7 +308,7 @@ Acceptance criteria: A MIDI clip can be played through a built-in instrument.
 
 M8 — Polish, Stability, Packaging (0.1.0)
 
-Status: complete
+Status: complete for Windows; macOS packaging pending runner availability
 
 Depends on: M6 (M7 optional)
 
@@ -334,7 +334,7 @@ Release tagging, release notes, user guide, known issues
 
 Acceptance criteria: Windows and macOS packages work; no allocation in the audio thread.
 
-Note: The macOS package is built by GitHub Actions only. It has not been tried out on a real Mac.
+Note: 0.1.0 was released with the Windows installer only. macOS packaging pending runner availability: GitHub had no macOS runner for the release, so its job is disabled for now. The program has not been tried out on a real Mac.
 
 
 
@@ -350,7 +350,9 @@ What is planned, in no particular order. Each item becomes a milestone of its ow
 
 - Sub-block (sample-accurate) events for the parameters of plugins.
 
-- Linux packaging, and testing the macOS version on real hardware.
+- The macOS package (scripts/package-macos.sh), and testing it on real hardware.
+
+- Linux packaging.
 
 - Full plugin isolation (optional): running loaded plugins out-of-process, so that a crash does not take TrackRust down.
 
