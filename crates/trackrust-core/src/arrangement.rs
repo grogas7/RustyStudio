@@ -11,13 +11,14 @@ use std::sync::Arc;
 use serde_derive::{Deserialize, Serialize};
 
 use crate::master::Master;
+use crate::mixer::{Bus, Send};
 use crate::plugin::PluginDescriptor;
 
 pub const DEFAULT_BPM: f64 = 120.0;
 pub const MIN_BPM: f64 = 20.0;
 pub const MAX_BPM: f64 = 400.0;
 
-/// The loudest a track can be set to: about +6 dB.
+/// The loudest that anything can be set to: about +6 dB.
 pub const MAX_GAIN: f32 = 2.0;
 
 /// The samples that each entry of [`Clip::peak`] covers.
@@ -29,7 +30,7 @@ const MIN_LOOP_BEATS: f64 = 1.0 / 16.0;
 /// Trimming and splitting do not make a clip shorter than this.
 pub const MIN_CLIP_BEATS: f64 = 1.0 / 32.0;
 
-/// The plugin on a track.
+/// The plugin on a track or a bus.
 pub type PluginRef = PluginDescriptor;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -44,6 +45,9 @@ pub struct Track {
     pub mute: bool,
     pub solo: bool,
     pub plugin: Option<PluginRef>,
+    /// To different buses, and at most
+    /// [`MAX_SENDS_PER_TRACK`](crate::mixer::MAX_SENDS_PER_TRACK).
+    pub sends: Vec<Send>,
 }
 
 impl Track {
@@ -56,6 +60,7 @@ impl Track {
             mute: false,
             solo: false,
             plugin: None,
+            sends: Vec::new(),
         }
     }
 
@@ -219,6 +224,8 @@ pub struct Arrangement {
     pub tracks: Vec<Track>,
     /// In the order of their IDs. Where clips overlap, all of them are heard.
     pub clips: Vec<Clip>,
+    /// What the sends of tracks lead to. See the [`mixer`](crate::mixer) for how to change them.
+    pub buses: Vec<Bus>,
     /// What to repeat while looping, or `None` for the whole arrangement.
     pub loop_range: Option<TimeSelection>,
     pub master: Master,
@@ -234,6 +241,7 @@ impl Default for Arrangement {
             time_sig: (4, 4),
             tracks: Vec::new(),
             clips: Vec::new(),
+            buses: Vec::new(),
             loop_range: None,
             master: Master::default(),
             snap: Snap::default(),

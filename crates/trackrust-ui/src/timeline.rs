@@ -337,8 +337,10 @@ impl Timeline {
         self.scroll = self.scroll.clamp(0.0, furthest);
 
         let left = rect.left() + (self.scroll * pixels_per_beat) as f32;
-        // Large enough to be seen in very long arrangements.
-        let width = ((self.visible_beats() * pixels_per_beat) as f32).clamp(24.0, rect.width());
+        // Large enough to be seen in very long arrangements. In a very narrow window, there may
+        // be no room at all.
+        let width = (self.visible_beats() * pixels_per_beat) as f32;
+        let width = width.max(24.0).min(rect.width());
         let thumb = Rect::from_min_size(
             pos2(left.min(rect.right() - width), rect.top()),
             vec2(width, rect.height()),
@@ -764,9 +766,10 @@ fn show_row(
     }
 
     let (controls, right_strip) = controls.split_left_right_at_x(controls.right() - COLOR_STRIP);
-    let level = view.telemetry.levels.get(index);
+    let [left, right] = view.telemetry.levels.get(index);
     let audible = arrangement.is_audible(track);
     let output = view.settings.show_track_outputs;
+    let level = left.max(right);
     let request = track_controls::show(ui, controls, track, audible, level, output, commands);
     let (left_strip, _) = header.split_left_right_at_x(header.left() + COLOR_STRIP);
     for strip in [left_strip, right_strip] {

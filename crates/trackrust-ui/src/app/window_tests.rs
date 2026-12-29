@@ -31,6 +31,8 @@ struct Window {
     telemetry: TelemetryWriter,
     history: UndoStack,
     arrangement: Arrangement,
+    next_bus_id: u64,
+    size: egui::Vec2,
     time: f64,
     /// The texts of the last frame, with their places.
     texts: Vec<(String, Rect)>,
@@ -59,6 +61,8 @@ impl Window {
             telemetry,
             history: UndoStack::default(),
             arrangement,
+            next_bus_id: 1,
+            size: SIZE,
             time: 0.0,
             texts: Vec::new(),
             fills: Vec::new(),
@@ -113,7 +117,7 @@ impl Window {
     fn frame(&mut self, events: Vec<Event>) {
         self.time += 1.0 / 60.0;
         let input = RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SIZE)),
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
             time: Some(self.time),
             events,
             ..RawInput::default()
@@ -226,11 +230,44 @@ impl Window {
         self.frame(Vec::new());
     }
 
+    /// Presses the button at a place, moves the pointer and releases it.
+    fn drag(&mut self, from: Pos2, by: egui::Vec2) {
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        self.frame(vec![Event::PointerMoved(from)]);
+        self.frame(vec![button(from, true)]);
+        for step in 1..=4 {
+            let pos = from + by * (step as f32 / 4.0);
+            self.frame(vec![Event::PointerMoved(pos)]);
+        }
+        self.frame(vec![button(from + by, false)]);
+        self.frame(Vec::new());
+        self.time += 1.0;
+    }
+
     /// Carries out all commands like the control thread, and returns them.
     fn carry_out(&mut self) -> Vec<AudioCommand> {
         let commands: Vec<AudioCommand> = self.commands.try_iter().collect();
         for command in &commands {
             let arrangement = &mut self.arrangement;
+            let result = match command {
+                AudioCommand::AddBus { name } => {
+                    self.next_bus_id += 1;
+                    arrangement.add_bus(self.next_bus_id - 1, name)
+                }
+                AudioCommand::AddSend { track_id, bus_id } => {
+                    arrangement.add_send(*track_id, *bus_id)
+                }
+                _ => Ok(()),
+            };
+            if let Err(error) = result {
+                let error = AudioEvent::Error(error.to_string());
+                self.events.send(error).unwrap();
+            }
             match command {
                 AudioCommand::Edit(command) => self.history.push(command, arrangement).unwrap(),
                 AudioCommand::Undo => {
@@ -250,6 +287,45 @@ impl Window {
                 }
                 AudioCommand::SetMasterGain(gain) => arrangement.master.set_gain(*gain),
                 AudioCommand::SetLimiter(on) => arrangement.master.limiter = *on,
+                AudioCommand::SetTrackGain { track_id, gain } => {
+                    arrangement.track_mut(*track_id).unwrap().set_gain(*gain);
+                }
+                AudioCommand::SetTrackPan { track_id, pan } => {
+                    arrangement.track_mut(*track_id).unwrap().set_pan(*pan);
+                }
+                AudioCommand::SetTrackMute { track_id, mute } => {
+                    arrangement.track_mut(*track_id).unwrap().mute = *mute;
+                }
+                AudioCommand::SetTrackSolo { track_id, solo } => {
+                    arrangement.track_mut(*track_id).unwrap().solo = *solo;
+                }
+                AudioCommand::RemoveBus { bus_id } => {
+                    arrangement.remove_bus(*bus_id).unwrap();
+                }
+                AudioCommand::RenameBus { bus_id, name } => {
+                    arrangement.bus_mut(*bus_id).unwrap().set_name(name);
+                }
+                AudioCommand::SetBusGain { bus_id, gain_db } => {
+                    arrangement.bus_mut(*bus_id).unwrap().set_gain_db(*gain_db);
+                }
+                AudioCommand::SetBusPan { bus_id, pan } => {
+                    arrangement.bus_mut(*bus_id).unwrap().set_pan(*pan);
+                }
+                AudioCommand::SetBusMute { bus_id, mute } => {
+                    arrangement.bus_mut(*bus_id).unwrap().mute = *mute;
+                }
+                AudioCommand::SetBusSolo { bus_id, solo } => {
+                    arrangement.bus_mut(*bus_id).unwrap().solo = *solo;
+                }
+                AudioCommand::SetSend {
+                    track_id,
+                    bus_id,
+                    level_db,
+                    enabled,
+                } => arrangement.set_send(*track_id, *bus_id, *level_db, *enabled),
+                AudioCommand::RemoveSend { track_id, bus_id } => {
+                    arrangement.remove_send(*track_id, *bus_id).unwrap();
+                }
                 _ => {}
             }
         }
@@ -708,3 +784,5 @@ fn is_purple(color: Color32) -> bool {
     let [r, g, b, _] = color.to_array();
     b > r && r > g
 }
+
+mod mixer_tests;

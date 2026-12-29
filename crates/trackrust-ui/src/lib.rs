@@ -10,7 +10,8 @@
 //! consists of the [timeline](timeline) with one row per track and a [toolbar](toolbar) above
 //! it, the [panel on the left](left_panel), the [browser] on the right, and the
 //! [transport bar](transport). A track's gain, pan, mute, solo and plugin are at the right end
-//! of its row, see [`track_controls`]. The [`editor`] turns what the user does to clips into
+//! of its row, see [`track_controls`], and in its strip in the [`mixer`], which can be shown at
+//! the bottom. The [`editor`] turns what the user does to clips into
 //! commands. Everything else that can be asked for, by menu, panel or key, is an
 //! [`Action`](action::Action), which the [`app`] carries out.
 
@@ -22,6 +23,7 @@ mod device_panel;
 mod editor;
 mod icons;
 mod left_panel;
+mod mixer;
 mod plugin_panel;
 mod settings;
 mod settings_page;

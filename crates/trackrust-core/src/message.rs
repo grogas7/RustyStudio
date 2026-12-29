@@ -14,6 +14,7 @@ use std::path::PathBuf;
 
 use crate::arrangement::Arrangement;
 use crate::edit::EditCommand;
+use crate::mixer::{MAX_BUSES, MAX_TRACKS, StripId};
 use crate::plugin::{EditorState, ParamInfo, PluginDescriptor, SkippedPlugin};
 
 /// A request from the UI to the control thread.
@@ -63,9 +64,53 @@ pub enum AudioCommand {
     SetMasterGain(f32),
     /// Turns the limiter of the master on or off.
     SetLimiter(bool),
-    /// The track whose plugin parameters are part of the [`Telemetry`].
-    SelectTrack {
+    /// Adds a bus at the end. Without a name, it gets a number. The control thread gives out
+    /// the ID. Like everything about buses and sends, this is not an edit.
+    AddBus {
+        name: String,
+    },
+    /// Removes a bus with its plugin and all sends to it.
+    RemoveBus {
+        bus_id: u64,
+    },
+    RenameBus {
+        bus_id: u64,
+        name: String,
+    },
+    SetBusGain {
+        bus_id: u64,
+        gain_db: f32,
+    },
+    SetBusPan {
+        bus_id: u64,
+        pan: f32,
+    },
+    SetBusMute {
+        bus_id: u64,
+        mute: bool,
+    },
+    SetBusSolo {
+        bus_id: u64,
+        solo: bool,
+    },
+    /// Lets a track send to a bus, at 0 dB. A track always goes to the master as well.
+    AddSend {
         track_id: u64,
+        bus_id: u64,
+    },
+    SetSend {
+        track_id: u64,
+        bus_id: u64,
+        level_db: f32,
+        enabled: bool,
+    },
+    RemoveSend {
+        track_id: u64,
+        bus_id: u64,
+    },
+    /// The track or bus whose plugin parameters are part of the [`Telemetry`].
+    SelectStrip {
+        strip: StripId,
     },
     ScanPlugins,
     /// Loads a plugin onto a track, in place of the one that is there.
@@ -76,17 +121,25 @@ pub enum AudioCommand {
     ClearTrackPlugin {
         track_id: u64,
     },
+    /// The same for a bus.
+    SetBusPlugin {
+        bus_id: u64,
+        plugin: PluginDescriptor,
+    },
+    ClearBusPlugin {
+        bus_id: u64,
+    },
     SetPluginParam {
-        track_id: u64,
+        strip: StripId,
         param_id: u32,
         value: f64,
     },
-    /// Opens the own window of a track's plugin, or brings it to the front.
+    /// Opens the own window of a plugin, or brings it to the front.
     OpenPluginEditor {
-        track_id: u64,
+        strip: StripId,
     },
     ClosePluginEditor {
-        track_id: u64,
+        strip: StripId,
     },
 }
 
@@ -117,9 +170,21 @@ impl AudioCommand {
             | Self::SetTrackSolo { .. }
             | Self::SetMasterGain(_)
             | Self::SetLimiter(_)
-            | Self::SelectTrack { .. }
+            | Self::AddBus { .. }
+            | Self::RemoveBus { .. }
+            | Self::RenameBus { .. }
+            | Self::SetBusGain { .. }
+            | Self::SetBusPan { .. }
+            | Self::SetBusMute { .. }
+            | Self::SetBusSolo { .. }
+            | Self::AddSend { .. }
+            | Self::SetSend { .. }
+            | Self::RemoveSend { .. }
+            | Self::SelectStrip { .. }
             | Self::SetTrackPlugin { .. }
-            | Self::ClearTrackPlugin { .. } => None,
+            | Self::ClearTrackPlugin { .. }
+            | Self::SetBusPlugin { .. }
+            | Self::ClearBusPlugin { .. } => None,
             // Goes to the audio thread through the plugin slot's own queue.
             Self::SetPluginParam { .. } => None,
         }
@@ -179,30 +244,33 @@ pub struct Telemetry {
     pub peak: f32,
     pub bpm: f64,
     pub track_count: usize,
+    pub bus_count: usize,
     pub levels: TrackLevels,
+    pub bus_levels: BusLevels,
     /// The levels of the left and right side of the master, after its limiter.
     pub master_levels: [f32; 2],
     /// By how much the limiter turns down the master at the moment. Zero if it has nothing to
     /// do.
     pub gain_reduction_db: f32,
-    /// The track that `loaded_plugin` and `params` are about. `None` if the selected track
+    /// The track or bus that `loaded_plugin` and `params` are about. `None` if the selected one
     /// has no plugin.
-    pub plugin_track: Option<u64>,
+    pub plugin_strip: Option<StripId>,
     pub loaded_plugin: Option<PluginName>,
     /// Current values of the plugin's parameters.
     pub params: ParamSnapshot,
 }
 
-/// The levels of the first [`CAPACITY`](Self::CAPACITY) tracks, from 0 to 1 and beyond if
-/// they clip. Fixed in size so that the audio thread can write it.
+/// The levels of up to `N` tracks or buses on the left and right side, from 0 to 1 and beyond
+/// if they clip. Fixed in size so that the audio thread can write it.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct TrackLevels([f32; Self::CAPACITY]);
+pub struct Levels<const N: usize>([[f32; 2]; N]);
 
-impl TrackLevels {
-    pub const CAPACITY: usize = 64;
+pub type TrackLevels = Levels<MAX_TRACKS>;
+pub type BusLevels = Levels<MAX_BUSES>;
 
+impl<const N: usize> Levels<N> {
     /// Takes as many of `levels` as fit.
-    pub fn new(levels: impl IntoIterator<Item = f32>) -> Self {
+    pub fn new(levels: impl IntoIterator<Item = [f32; 2]>) -> Self {
         let mut all = Self::default();
         for (to, from) in all.0.iter_mut().zip(levels) {
             *to = from;
@@ -210,15 +278,15 @@ impl TrackLevels {
         all
     }
 
-    /// The level of a track, given its place in the arrangement.
-    pub fn get(&self, index: usize) -> f32 {
-        self.0.get(index).copied().unwrap_or(0.0)
+    /// The levels of a track or bus, given its place in the arrangement.
+    pub fn get(&self, index: usize) -> [f32; 2] {
+        self.0.get(index).copied().unwrap_or_default()
     }
 }
 
-impl Default for TrackLevels {
+impl<const N: usize> Default for Levels<N> {
     fn default() -> Self {
-        Self([0.0; Self::CAPACITY])
+        Self([[0.0; 2]; N])
     }
 }
 
@@ -314,15 +382,15 @@ pub enum AudioEvent {
         plugins: Vec<PluginDescriptor>,
         skipped: Vec<SkippedPlugin>,
     },
-    /// A track has a plugin. Sent again if its parameters or its editor change.
+    /// A track or bus has a plugin. Sent again if its parameters or its editor change.
     PluginLoaded {
-        track_id: u64,
+        strip: StripId,
         descriptor: PluginDescriptor,
         params: Vec<ParamInfo>,
         editor: EditorState,
     },
-    /// A track has no plugin any more.
-    PluginUnloaded { track_id: u64 },
+    /// A track or bus has no plugin any more.
+    PluginUnloaded { strip: StripId },
     /// A command failed. Playback continues as before if it can.
     Error(String),
 }
@@ -405,12 +473,37 @@ mod tests {
             AudioCommand::SetLimiter(true),
             AudioCommand::ScanPlugins,
             AudioCommand::ClearTrackPlugin { track_id: 1 },
-            AudioCommand::SetPluginParam {
+            AudioCommand::AddBus {
+                name: "Reverb".into(),
+            },
+            AudioCommand::RenameBus {
+                bus_id: 1,
+                name: "Hall".into(),
+            },
+            AudioCommand::SetBusGain {
+                bus_id: 1,
+                gain_db: -3.0,
+            },
+            AudioCommand::AddSend {
                 track_id: 1,
+                bus_id: 1,
+            },
+            AudioCommand::SetSend {
+                track_id: 1,
+                bus_id: 1,
+                level_db: -6.0,
+                enabled: true,
+            },
+            AudioCommand::ClearBusPlugin { bus_id: 1 },
+            AudioCommand::RemoveBus { bus_id: 1 },
+            AudioCommand::SetPluginParam {
+                strip: StripId::Bus(1),
                 param_id: 3,
                 value: 0.5,
             },
-            AudioCommand::OpenPluginEditor { track_id: 1 },
+            AudioCommand::OpenPluginEditor {
+                strip: StripId::Track(1),
+            },
         ];
         commands.extend(
             BackendKind::ALL
@@ -459,8 +552,17 @@ mod tests {
                 track_id: 1,
                 mute: true,
             },
+            AudioCommand::SetSend {
+                track_id: 1,
+                bus_id: 1,
+                level_db: 0.0,
+                enabled: false,
+            },
+            AudioCommand::RemoveBus { bus_id: 1 },
             AudioCommand::ScanPlugins,
-            AudioCommand::OpenPluginEditor { track_id: 1 },
+            AudioCommand::OpenPluginEditor {
+                strip: StripId::Bus(1),
+            },
         ] {
             assert_eq!(command.real_time(), None);
         }
@@ -486,10 +588,13 @@ mod tests {
     }
 
     #[test]
-    fn track_levels_hold_a_limited_number_of_values() {
-        let levels = TrackLevels::new((0..100).map(|n| n as f32));
-        assert_eq!((levels.get(3), levels.get(63)), (3.0, 63.0));
-        assert_eq!((levels.get(64), levels.get(9_999)), (0.0, 0.0));
+    fn levels_hold_a_limited_number_of_values() {
+        let many = || (0..100).map(|n| [n as f32, 0.5]);
+        let levels = TrackLevels::new(many());
+        assert_eq!((levels.get(3), levels.get(63)), ([3.0, 0.5], [63.0, 0.5]));
+        assert_eq!((levels.get(64), levels.get(9_999)), ([0.0; 2], [0.0; 2]));
+        let levels = BusLevels::new(many());
+        assert_eq!((levels.get(15), levels.get(16)), ([15.0, 0.5], [0.0; 2]));
     }
 
     #[test]

@@ -43,18 +43,33 @@ snapshot as after any other change. The audio thread knows nothing of edits or u
 In the UI, `timeline.rs` finds out what the pointer is on, and `editor.rs` turns that into
 commands. One gesture is one command, so that it is one step to undo. Everything else that the
 user can ask for, by menu, panel or key, is an `Action` (`action.rs`), which `app.rs` carries
-out. `app/window_tests.rs` tests the whole window without opening one.
+out. `app/window_tests.rs` tests the whole window without opening one. The strips in `mixer.rs`
+and the rows of the timeline use the same widgets (`track_controls.rs`) and commands.
 
 - **Settings** (`settings.rs`) only affect the UI and are not saved before M6.
 - **Colours** come from `theme::colors()`, never from constants, so that every colour scheme
   works.
 
-The sum of all tracks goes through the `MasterChain` (`trackrust-core/src/master.rs`): gain,
-safety limiter and levels. It is a plain value inside the snapshot, whose state is carried over
-like the gains of tracks.
+The mixer (`trackrust-core/src/mixer.rs`) renders all tracks, then all buses, and then the
+master. Sends copy a track's sound to buses after its fader. `mixer/model.rs` has buses, sends,
+the rules for mute and solo, and the limits (`MAX_TRACKS` and so on). `StripId` is a track or a
+bus: both have their own IDs, plugin and strip.
 
-A plugin (`trackrust-core/src/plugin`) is split between threads as well, and every track can
-have one. `PluginSlot` stays on the control thread, which is CLAP's "main thread" and VST3's
+- **The limits are checked where the arrangement is changed**, in `mixer/model.rs`, which
+  returns a `MixerError`. The arrays in `Telemetry` rely on them.
+- **Buses and sends are not part of the undo history.** A restored track loses its sends to buses
+  that are gone.
+- **What is removed fades out first.** `Player` keeps removed buses and sends in `Leaving`
+  (`player/leaving.rs`) for one more snapshot.
+- **Changing the mixer never creates a plugin again.** `ArrangementSnapshot::take_over` moves
+  the processors from one snapshot to the next.
+
+The sum goes through the `MasterChain` (`trackrust-core/src/master.rs`): gain, safety limiter and
+levels. It is a plain value inside the snapshot, whose state is carried over like the gains of
+tracks.
+
+A plugin (`trackrust-core/src/plugin`) is split between threads as well, and every track and
+every bus can have one. `PluginSlot` stays on the control thread, which is CLAP's "main thread" and VST3's
 "UI thread": it creates, restarts and destroys the plugin and owns its editor window.
 `PluginProcessor` is lent to the audio callback as part of a snapshot and always comes back
 to be shut down. Parameter changes go through a queue of their own. Both are enums over the

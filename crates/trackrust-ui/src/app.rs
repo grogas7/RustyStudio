@@ -10,6 +10,7 @@ use trackrust_core::message::{
     AudioCommand, AudioEvent, BackendKind, CommandSender, DeviceInfo, EventReceiver, Telemetry,
     TelemetryReader,
 };
+use trackrust_core::mixer::StripId;
 use trackrust_core::plugin::{
     EditorState, ParamInfo, PluginDescriptor, SkippedPlugin, plugin_folders,
 };
@@ -17,6 +18,7 @@ use trackrust_core::plugin::{
 use crate::action::{Action, pressed_keys};
 use crate::browser::{self, Browser};
 use crate::left_panel::{self, LeftPanel};
+use crate::mixer::{self, Mixer};
 use crate::settings::{Settings, TrackColors};
 use crate::settings_page::{self, Category};
 use crate::shell::{self, Shell, Tab};
@@ -45,10 +47,21 @@ pub struct TrackRustApp {
     applied_settings: Settings,
     /// Keeps its place and goes on working while another tab is open.
     timeline: Timeline,
-    /// Imported files go to this track, and the plugin window belongs to it.
+    mixer: Mixer,
+    /// Imported files go to this track.
     selected_track: Option<u64>,
-    show_plugins: bool,
+    plugin_window: Option<PluginWindow>,
+    /// The track or bus whose plugin parameters the audio thread reports.
+    reported_strip: Option<StripId>,
     last_command: Option<Instant>,
+}
+
+/// Whose plugin the plugin window shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PluginWindow {
+    /// Follows the selection.
+    SelectedTrack,
+    Bus(u64),
 }
 
 /// Everything the panels display.
@@ -64,8 +77,8 @@ pub(crate) struct ViewState {
     pub plugins: Option<(Vec<PluginDescriptor>, Vec<SkippedPlugin>)>,
     /// The files that a running scan has finished, and all files.
     pub scan: Option<(usize, usize)>,
-    /// The plugin of each track that has one.
-    pub track_plugins: BTreeMap<u64, LoadedPlugin>,
+    /// The plugin of each track and bus that has one.
+    pub loaded_plugins: BTreeMap<StripId, LoadedPlugin>,
     /// Where a scan looks for plugins.
     pub plugin_folders: Vec<PathBuf>,
     pub settings: Settings,
@@ -96,8 +109,10 @@ impl TrackRustApp {
             settings_category: Category::default(),
             applied_settings: Settings::default(),
             timeline: Timeline::default(),
+            mixer: Mixer::default(),
             selected_track: None,
-            show_plugins: false,
+            plugin_window: None,
+            reported_strip: None,
             last_command: None,
         }
     }
@@ -131,19 +146,39 @@ impl TrackRustApp {
             .iter()
             .any(|track| Some(track.id) == self.selected_track)
         {
-            match tracks.first().map(|track| track.id) {
-                Some(first) => self.select_track(first),
-                None => self.selected_track = None,
-            }
+            self.selected_track = tracks.first().map(|track| track.id);
+        }
+        self.select_reported_strip();
+    }
+
+    /// The track or bus whose plugin the plugin window shows, if it is open.
+    fn shown_strip(&self) -> Option<StripId> {
+        match self.plugin_window? {
+            PluginWindow::SelectedTrack => self.selected_track.map(StripId::Track),
+            PluginWindow::Bus(bus_id) => Some(StripId::Bus(bus_id)),
         }
     }
 
-    fn select_track(&mut self, track_id: u64) {
-        if self.selected_track != Some(track_id) {
-            self.selected_track = Some(track_id);
+    /// Lets the audio thread report the parameters that are shown.
+    fn select_reported_strip(&mut self) {
+        let selected = self.selected_track.map(StripId::Track);
+        if let Some(strip) = self.shown_strip().or(selected)
+            && self.reported_strip != Some(strip)
+        {
+            self.reported_strip = Some(strip);
             // Not `send`, which would remove an error message.
-            let _ = self.commands.send(AudioCommand::SelectTrack { track_id });
+            let _ = self.commands.send(AudioCommand::SelectStrip { strip });
         }
+    }
+
+    fn show_plugins(&mut self, strip: StripId) {
+        self.plugin_window = Some(match strip {
+            StripId::Track(track_id) => {
+                self.selected_track = Some(track_id);
+                PluginWindow::SelectedTrack
+            }
+            StripId::Bus(bus_id) => PluginWindow::Bus(bus_id),
+        });
     }
 
     fn send(&mut self, commands: Vec<AudioCommand>) {
@@ -196,7 +231,8 @@ impl TrackRustApp {
             Action::JumpToStart => commands.push(self.timeline.jump(&self.view, false)),
             Action::JumpToEnd => commands.push(self.timeline.jump(&self.view, true)),
             Action::AddTrack => commands.push(AudioCommand::AddTrack),
-            Action::SelectTrack(track_id) => self.select_track(track_id),
+            Action::SelectTrack(track_id) => self.selected_track = Some(track_id),
+            Action::ShowPlugins(strip) => self.show_plugins(strip),
             Action::ImportFile(path) => commands.extend(self.import(path)),
             Action::ScanPlugins => commands.push(AudioCommand::ScanPlugins),
             Action::LoadPlugin(plugin) => commands.extend(
@@ -244,6 +280,16 @@ impl TrackRustApp {
                     let selection = self.timeline.editor.time_selection;
                     transport::show(ui, &self.view, selection, &mut commands);
                 });
+            if self.shell.mixer {
+                Panel::bottom("mixer")
+                    .exact_size(mixer::height(ui.available_height()))
+                    .frame(Frame::new().fill(colors().timeline))
+                    .show(ui, |ui| {
+                        let (view, track) = (&self.view, self.selected_track);
+                        self.mixer
+                            .show(ui, view, track, &mut actions, &mut commands);
+                    });
+            }
         }
         self.show_error(ui);
         match self.shell.tab {
@@ -363,10 +409,9 @@ impl TrackRustApp {
             })
             .inner;
         match request {
-            Some(timeline::Request::SelectTrack(track_id)) => self.select_track(track_id),
+            Some(timeline::Request::SelectTrack(track_id)) => self.selected_track = Some(track_id),
             Some(timeline::Request::ShowPlugins(track_id)) => {
-                self.select_track(track_id);
-                self.show_plugins = true;
+                self.show_plugins(StripId::Track(track_id));
             }
             None => {}
         }
@@ -374,10 +419,12 @@ impl TrackRustApp {
 
     /// What floats above everything else.
     fn show_windows(&mut self, ui: &mut Ui, commands: &mut Vec<AudioCommand>) {
-        if self.show_plugins && self.shell.tab == Tab::Edit {
-            self.show_plugins = self
-                .selected_track
-                .is_some_and(|track_id| plugin_panel::show(ui, &mut self.view, track_id, commands));
+        if self.shell.tab == Tab::Edit && self.plugin_window.is_some() {
+            let mixer = self.shell.mixer;
+            let open = self.shown_strip().is_some_and(|strip| {
+                plugin_panel::show(ui, &mut self.view, strip, mixer, commands)
+            });
+            self.plugin_window = self.plugin_window.filter(|_| open);
         }
         Window::new("Audio device")
             .open(&mut self.shell.device)
@@ -427,11 +474,10 @@ impl ViewState {
     }
 
     /// Shows the parameter values that the audio thread reports. It only does so for the
-    /// first ones of the selected track's plugin. The others keep the value that the user
-    /// last set.
+    /// first ones of one plugin. The others keep the value that the user last set.
     fn update_params(&mut self) {
-        let track = self.telemetry.plugin_track;
-        if let Some(plugin) = track.and_then(|track| self.track_plugins.get_mut(&track)) {
+        let strip = self.telemetry.plugin_strip;
+        if let Some(plugin) = strip.and_then(|strip| self.loaded_plugins.get_mut(&strip)) {
             for (param, value) in plugin.params.iter_mut().zip(self.telemetry.params.values()) {
                 param.current = *value;
             }
@@ -443,8 +489,8 @@ impl ViewState {
     fn preview(&mut self, command: &AudioCommand) {
         let arrangement = &mut self.arrangement;
         match *command {
-            // New clips have to wait for the control thread, which decides on their IDs. If
-            // the command fails here, it will fail there as well, and be reported.
+            // New clips and buses have to wait for the control thread, which decides on their
+            // IDs. If a command fails here, it will fail there as well, and be reported.
             AudioCommand::Edit(ref command) if !command.creates_clips() => {
                 let _ = command.apply(arrangement);
             }
@@ -470,6 +516,46 @@ impl ViewState {
             }
             AudioCommand::SetMasterGain(gain) => arrangement.master.set_gain(gain),
             AudioCommand::SetLimiter(on) => arrangement.master.limiter = on,
+            AudioCommand::RemoveBus { bus_id } => {
+                arrangement.remove_bus(bus_id);
+            }
+            AudioCommand::RenameBus { bus_id, ref name } => {
+                if let Some(bus) = arrangement.bus_mut(bus_id) {
+                    bus.set_name(name);
+                }
+            }
+            AudioCommand::SetBusGain { bus_id, gain_db } => {
+                if let Some(bus) = arrangement.bus_mut(bus_id) {
+                    bus.set_gain_db(gain_db);
+                }
+            }
+            AudioCommand::SetBusPan { bus_id, pan } => {
+                if let Some(bus) = arrangement.bus_mut(bus_id) {
+                    bus.set_pan(pan);
+                }
+            }
+            AudioCommand::SetBusMute { bus_id, mute } => {
+                if let Some(bus) = arrangement.bus_mut(bus_id) {
+                    bus.mute = mute;
+                }
+            }
+            AudioCommand::SetBusSolo { bus_id, solo } => {
+                if let Some(bus) = arrangement.bus_mut(bus_id) {
+                    bus.solo = solo;
+                }
+            }
+            AudioCommand::AddSend { track_id, bus_id } => {
+                let _ = arrangement.add_send(track_id, bus_id);
+            }
+            AudioCommand::SetSend {
+                track_id,
+                bus_id,
+                level_db,
+                enabled,
+            } => arrangement.set_send(track_id, bus_id, level_db, enabled),
+            AudioCommand::RemoveSend { track_id, bus_id } => {
+                arrangement.remove_send(track_id, bus_id);
+            }
             _ => {}
         }
     }
@@ -487,7 +573,7 @@ impl ViewState {
                 self.plugins = Some((plugins, skipped));
             }
             AudioEvent::PluginLoaded {
-                track_id,
+                strip,
                 descriptor,
                 params,
                 editor,
@@ -497,10 +583,10 @@ impl ViewState {
                     params,
                     editor,
                 };
-                self.track_plugins.insert(track_id, plugin);
+                self.loaded_plugins.insert(strip, plugin);
             }
-            AudioEvent::PluginUnloaded { track_id } => {
-                self.track_plugins.remove(&track_id);
+            AudioEvent::PluginUnloaded { strip } => {
+                self.loaded_plugins.remove(&strip);
             }
             AudioEvent::Error(error) => self.error = Some(error),
         }

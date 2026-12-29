@@ -2,7 +2,7 @@
 
 use super::clap::{ClapProcessor, ClapSlot};
 use super::vst3::{self, Vst3Processor, Vst3Slot};
-use super::{EditorState, ParamInfo, PluginDescriptor, PluginError, PluginFormat};
+use super::{EditorState, ParamInfo, PluginDescriptor, PluginError, PluginFormat, PluginInput};
 use crate::message::{ParamSnapshot, PluginName};
 
 /// A plugin instance, on the control thread.
@@ -171,6 +171,16 @@ impl PluginProcessor {
     /// Runs on the audio thread: it does not allocate, lock, perform I/O or panic. What
     /// the plugin itself does is up to the plugin.
     pub fn process(&mut self, input: &[f32], output: &mut [f32]) {
+        self.run(PluginInput::Mono(input), output);
+    }
+
+    /// Like [`process`](Self::process) for `input` that is interleaved stereo itself. A plugin
+    /// with a mono input gets the average of both sides.
+    pub fn process_stereo(&mut self, input: &[f32], output: &mut [f32]) {
+        self.run(PluginInput::Stereo(input), output);
+    }
+
+    fn run(&mut self, input: PluginInput, output: &mut [f32]) {
         match self {
             Self::Clap(processor) => processor.process(input, output),
             Self::Vst3(processor) => processor.process(input, output),

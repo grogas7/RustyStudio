@@ -54,7 +54,7 @@ fn there_is_always_a_selected_track() {
     changed(&[1, 2, 3]);
     app.receive();
     assert_eq!(app.selected_track, Some(1));
-    app.select_track(3);
+    app.selected_track = Some(3);
     app.receive();
     assert_eq!(app.selected_track, Some(3));
     // It has been removed.
@@ -65,7 +65,9 @@ fn there_is_always_a_selected_track() {
     app.receive();
     assert_eq!(app.selected_track, None);
     let sent: Vec<_> = receiver.try_iter().collect();
-    let select = |track_id| AudioCommand::SelectTrack { track_id };
+    let select = |track_id| AudioCommand::SelectStrip {
+        strip: StripId::Track(track_id),
+    };
     assert_eq!(sent, [select(1), select(3), select(2)]);
 }
 
@@ -162,26 +164,28 @@ fn parameters_follow_the_audio_thread() {
         path: "p.clap".into(),
     };
     let mut view = ViewState::default();
-    for track_id in [1, 2] {
+    // A track and a bus with the same ID.
+    let strips = [StripId::Track(1), StripId::Bus(1)];
+    for strip in strips {
         view.apply(AudioEvent::PluginLoaded {
-            track_id,
+            strip,
             descriptor: descriptor.clone(),
             params: vec![param(1, 0.1), param(2, 0.2)],
             editor: EditorState::Closed,
         });
     }
     view.telemetry.params = ParamSnapshot::new([0.7]);
-    view.telemetry.plugin_track = Some(2);
+    view.telemetry.plugin_strip = Some(StripId::Bus(1));
     view.update_params();
-    let current = |view: &ViewState, track| {
-        let params = &view.track_plugins[&track].params;
+    let current = |view: &ViewState, strip| {
+        let params = &view.loaded_plugins[&strip].params;
         (params[0].current, params[1].current)
     };
-    assert_eq!(current(&view, 1), (0.1, 0.2));
-    assert_eq!(current(&view, 2), (0.7, 0.2));
+    assert_eq!(current(&view, strips[0]), (0.1, 0.2));
+    assert_eq!(current(&view, strips[1]), (0.7, 0.2));
 
-    view.apply(AudioEvent::PluginUnloaded { track_id: 2 });
-    assert_eq!(view.track_plugins.len(), 1);
+    view.apply(AudioEvent::PluginUnloaded { strip: strips[1] });
+    assert_eq!(view.loaded_plugins.len(), 1);
 }
 
 #[test]

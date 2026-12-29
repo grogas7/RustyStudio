@@ -12,7 +12,7 @@ mod wav;
 use std::fmt;
 
 use trackrust_core::edit::EditError;
-use trackrust_core::mixer::SampleRateMismatch;
+use trackrust_core::mixer::{MixerError, SampleRateMismatch};
 use trackrust_core::plugin::PluginError;
 
 #[cfg(all(windows, feature = "asio"))]
@@ -41,6 +41,8 @@ pub enum AudioError {
     SampleRateMismatch(SampleRateMismatch),
     TrackNotFound,
     EditError(EditError),
+    /// There is no such track or bus, or a limit is reached.
+    MixerError(MixerError),
     PluginError(PluginError),
 }
 
@@ -56,6 +58,7 @@ impl fmt::Display for AudioError {
             Self::SampleRateMismatch(error) => error.fmt(f),
             Self::TrackNotFound => write!(f, "the track does not exist"),
             Self::EditError(error) => error.fmt(f),
+            Self::MixerError(error) => error.fmt(f),
             Self::PluginError(error) => error.fmt(f),
         }
     }
@@ -72,6 +75,12 @@ impl From<SampleRateMismatch> for AudioError {
 impl From<EditError> for AudioError {
     fn from(error: EditError) -> Self {
         Self::EditError(error)
+    }
+}
+
+impl From<MixerError> for AudioError {
+    fn from(error: MixerError) -> Self {
+        Self::MixerError(error)
     }
 }
 

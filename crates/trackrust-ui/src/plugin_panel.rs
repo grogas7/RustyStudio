@@ -1,54 +1,77 @@
-//! The window for the plugin of a track: a browser and the parameters of the loaded plugin.
+//! The window for the plugin of a track or bus: a browser and the parameters of the loaded
+//! plugin.
 
 use egui::{Button, Id, ScrollArea, Slider, Ui, Window};
 use trackrust_core::message::AudioCommand;
-use trackrust_core::plugin::EditorState;
+use trackrust_core::mixer::StripId;
+use trackrust_core::plugin::{EditorState, PluginDescriptor};
 
 use crate::app::{LoadedPlugin, ViewState};
 
-/// Below the first tracks, next to their names.
-const POSITION: [f32; 2] = [116.0, 220.0];
-const SIZE: [f32; 2] = [620.0, 420.0];
+/// Where the window opens, and how large it is: below the first tracks, next to their names.
+const PLACE: ([f32; 2], [f32; 2]) = ([116.0, 220.0], [620.0, 420.0]);
+/// The same if the mixer is there, which would be behind it otherwise.
+const PLACE_ABOVE_MIXER: ([f32; 2], [f32; 2]) = ([116.0, 84.0], [620.0, 330.0]);
 const BROWSER_WIDTH: f32 = 230.0;
 
-/// Shows the window for a track. Returns whether it stays open.
+/// Shows the window for a track or bus. Returns whether it stays open.
 pub(crate) fn show(
     ui: &Ui,
     view: &mut ViewState,
-    track_id: u64,
+    strip: StripId,
+    above_mixer: bool,
     commands: &mut Vec<AudioCommand>,
 ) -> bool {
-    let Some(track) = view.arrangement.track(track_id) else {
+    let Some(name) = view.arrangement.strip_name(strip) else {
         return false;
     };
     let mut open = true;
-    Window::new(format!("Plugin on {}", track.name))
+    let (position, size) = if above_mixer {
+        PLACE_ABOVE_MIXER
+    } else {
+        PLACE
+    };
+    Window::new(format!("Plugin on {name}"))
         // The window stays where it is when another track is selected.
         .id(Id::unique("plugin window"))
         .open(&mut open)
         .collapsible(false)
-        .default_pos(POSITION)
-        .default_size(SIZE)
+        .default_pos(position)
+        .default_size(size)
         .show(ui.ctx(), |ui| {
             let height = ui.available_height();
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
                     ui.set_width(BROWSER_WIDTH);
                     ui.set_height(height);
-                    browser(ui, view, track_id, commands);
+                    browser(ui, view, strip, commands);
                 });
                 ui.separator();
                 ui.vertical(|ui| {
                     ui.set_height(height);
-                    parameters(ui, view, track_id, commands);
+                    parameters(ui, view, strip, commands);
                 });
             });
         });
     open
 }
 
+fn load(strip: StripId, plugin: PluginDescriptor) -> AudioCommand {
+    match strip {
+        StripId::Track(track_id) => AudioCommand::SetTrackPlugin { track_id, plugin },
+        StripId::Bus(bus_id) => AudioCommand::SetBusPlugin { bus_id, plugin },
+    }
+}
+
+fn unload(strip: StripId) -> AudioCommand {
+    match strip {
+        StripId::Track(track_id) => AudioCommand::ClearTrackPlugin { track_id },
+        StripId::Bus(bus_id) => AudioCommand::ClearBusPlugin { bus_id },
+    }
+}
+
 /// Lists the installed plugins.
-fn browser(ui: &mut Ui, view: &ViewState, track_id: u64, commands: &mut Vec<AudioCommand>) {
+fn browser(ui: &mut Ui, view: &ViewState, strip: StripId, commands: &mut Vec<AudioCommand>) {
     if ui
         .add_enabled(view.scan.is_none(), Button::new("Scan"))
         .on_hover_text("Looks into every installed CLAP and VST3 plugin, in separate processes")
@@ -66,7 +89,7 @@ fn browser(ui: &mut Ui, view: &ViewState, track_id: u64, commands: &mut Vec<Audi
         ui.label("No usable plugins found");
     }
 
-    let active = view.track_plugins.get(&track_id);
+    let active = view.loaded_plugins.get(&strip);
     ScrollArea::vertical().id_salt("browser").show(ui, |ui| {
         for plugin in plugins {
             ui.push_id((plugin.format, &plugin.id), |ui| {
@@ -78,18 +101,15 @@ fn browser(ui: &mut Ui, view: &ViewState, track_id: u64, commands: &mut Vec<Audi
                 if let Some(active) = active.filter(|active| active.descriptor == *plugin) {
                     ui.horizontal(|ui| {
                         if ui.button("Unload").clicked() {
-                            commands.push(AudioCommand::ClearTrackPlugin { track_id });
+                            commands.push(unload(strip));
                         }
-                        editor_button(ui, active.editor, track_id, commands);
+                        editor_button(ui, active.editor, strip, commands);
                     });
                 } else if ui
                     .add_enabled(view.device.is_some(), Button::new("Load"))
                     .clicked()
                 {
-                    commands.push(AudioCommand::SetTrackPlugin {
-                        track_id,
-                        plugin: plugin.clone(),
-                    });
+                    commands.push(load(strip, plugin.clone()));
                 }
             });
         }
@@ -111,13 +131,13 @@ fn browser(ui: &mut Ui, view: &ViewState, track_id: u64, commands: &mut Vec<Audi
 fn editor_button(
     ui: &mut Ui,
     editor: EditorState,
-    track_id: u64,
+    strip: StripId,
     commands: &mut Vec<AudioCommand>,
 ) {
     let (text, command) = match editor {
-        EditorState::Open => ("Close Editor", AudioCommand::ClosePluginEditor { track_id }),
+        EditorState::Open => ("Close Editor", AudioCommand::ClosePluginEditor { strip }),
         EditorState::Closed | EditorState::Unavailable => {
-            ("Open Editor", AudioCommand::OpenPluginEditor { track_id })
+            ("Open Editor", AudioCommand::OpenPluginEditor { strip })
         }
     };
     let available = editor != EditorState::Unavailable;
@@ -131,12 +151,12 @@ fn editor_button(
 }
 
 /// Shows a slider for each parameter of the loaded plugin.
-fn parameters(ui: &mut Ui, view: &mut ViewState, track_id: u64, commands: &mut Vec<AudioCommand>) {
+fn parameters(ui: &mut Ui, view: &mut ViewState, strip: StripId, commands: &mut Vec<AudioCommand>) {
     let Some(LoadedPlugin {
         descriptor, params, ..
-    }) = view.track_plugins.get_mut(&track_id)
+    }) = view.loaded_plugins.get_mut(&strip)
     else {
-        ui.weak("No plugin is loaded on this track");
+        ui.weak("No plugin is loaded here");
         return;
     };
     ui.heading(&descriptor.name);
@@ -160,7 +180,7 @@ fn parameters(ui: &mut Ui, view: &mut ViewState, track_id: u64, commands: &mut V
                     }
                     if ui.add(slider).changed() {
                         commands.push(AudioCommand::SetPluginParam {
-                            track_id,
+                            strip,
                             param_id: param.id,
                             value: param.current,
                         });

@@ -5,9 +5,9 @@
 TrackRust is a digital audio workstation (DAW) written from scratch in Rust,
 with a real-time-safe audio engine and an [egui](https://github.com/emilk/egui)
 interface. It is in early development: so far it arranges and edits WAV files on tracks in a
-zoomable timeline, with undo, and plays them with a gain, pan, mute, solo and one CLAP or VST3
-effect plugin per track, through a master gain and a limiter. Neither projects nor settings can
-be saved yet.
+zoomable timeline, with undo, and mixes them: tracks and buses with sends in between, each with
+a gain, pan, mute, solo and one CLAP or VST3 effect plugin, and a master with a limiter. Neither
+projects nor settings can be saved yet.
 
 See the [roadmap](docs/ROADMAP.md) for the planned milestones.
 
@@ -37,6 +37,22 @@ and in the other tabs. Entries that are greyed out wait for a later milestone.
   all tracks. The limiter keeps it from clipping, and is on at first. "GR" shows by how many
   decibels it turns the sound down. It is a safety net, not a tool for mastering.
 - Drag or click the tempo in the **Tempo** row or in the transport bar to change it.
+
+### Mixer
+
+Press M to show or hide the mixer. It has a strip for every track, then one for every bus, and
+the master at the right end. The strips of tracks and the controls in the timeline are the same
+thing in two places.
+
+- **+ Bus** adds a bus, for example for a reverb that several tracks share. Click the plugin
+  field of its strip to load one. Double-click its name to rename it.
+- **+ Send** in the strip of a track sends its sound to a bus as well, after its fader. Drag the
+  bar to change the level, click the box to turn the send off for a while, and the cross to
+  remove it. The track itself always goes to the master.
+- Soloing a track silences the other tracks, but not the buses, so it is heard with its reverb.
+  Soloing a bus silences the other buses, but not the tracks.
+- Drag or click the number below a fader for exact values.
+- There can be up to 64 tracks and 16 buses, with 4 sends per track and 64 in total.
 
 ### Timeline
 
@@ -69,15 +85,16 @@ and in the other tabs. Entries that are greyed out wait for a later milestone.
 | W, End | Jump to the start or end of the selected clips, or of everything |
 | F5 | Zoom to fit |
 | B | Show or hide the browser |
+| M | Show or hide the mixer |
 | Ctrl+Q | Quit |
 
 The same commands are in the menu of a clip. Right-click an empty lane to paste there. Undo
-covers clips, tracks, tempo, loop range and snapping, but not the settings at the right end of
-a track or of the master, nor plugins.
+covers clips, tracks, tempo, loop range and snapping, but nothing in the mixer: neither the
+settings of tracks, buses and the master, nor sends and plugins.
 
 ### Plugins
 
-Click a track's plugin field and press Scan, or scan in the browser, to list the CLAP and VST3 plugins in the system's plugin folders, and the CLAP
+Click the plugin field of a track or bus and press Scan, or scan in the browser, to list the CLAP and VST3 plugins in the system's plugin folders, and the CLAP
 plugins in the folders named by the `CLAP_PATH` environment variable. `cargo run` adds
 `third_party/clap`, which is git-ignored, so plugins for testing can go there. Only
 plugins with one mono or stereo main input and output are supported so far. VST3 plugins

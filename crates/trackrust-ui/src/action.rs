@@ -5,6 +5,7 @@
 use std::path::PathBuf;
 
 use egui::{Event, Key, Ui};
+use trackrust_core::mixer::StripId;
 use trackrust_core::plugin::PluginDescriptor;
 
 use crate::app::ViewState;
@@ -39,6 +40,8 @@ pub(crate) enum Action {
     ScanPlugins,
     /// Puts a plugin on the selected track.
     LoadPlugin(PluginDescriptor),
+    /// Opens the window for the plugin of a track or bus.
+    ShowPlugins(StripId),
 }
 
 impl Action {
@@ -53,7 +56,7 @@ impl Action {
             Self::SelectAllClips => editing && !arrangement.clips.is_empty(),
             Self::ClearSelection => editing && has_selection,
             Self::Zoom(_) | Self::JumpToStart | Self::JumpToEnd => editing,
-            Self::Toggle(Pane::Left | Pane::Browser) => editing,
+            Self::Toggle(Pane::Left | Pane::Browser | Pane::Mixer) => editing,
             Self::ImportWav | Self::ImportFile(_) | Self::LoadPlugin(_) => {
                 !arrangement.tracks.is_empty()
             }
@@ -75,6 +78,7 @@ impl Action {
             Self::Zoom(Zoom::Out) => "-",
             Self::Zoom(Zoom::Fit) => "F5",
             Self::Toggle(Pane::Browser) => "B",
+            Self::Toggle(Pane::Mixer) => "M",
             Self::JumpToStart => "W",
             Self::JumpToEnd => "End",
             Self::AddTrack => "T",
@@ -84,7 +88,7 @@ impl Action {
 }
 
 /// Every shortcut that works, for the settings page.
-pub(crate) const SHORTCUTS: [(&str, &str); 22] = [
+pub(crate) const SHORTCUTS: [(&str, &str); 23] = [
     ("Space", "Play or pause"),
     ("S", "Split the clip under the pointer, or at the playhead"),
     ("Delete, Backspace", "Delete the selected clips"),
@@ -112,6 +116,7 @@ pub(crate) const SHORTCUTS: [(&str, &str); 22] = [
     ("Shift+wheel", "Scroll in time"),
     ("Wheel", "Scroll through the tracks"),
     ("B", "Show or hide the browser"),
+    ("M", "Show or hide the mixer"),
     ("Ctrl+Q", "Quit"),
 ];
 
@@ -138,6 +143,7 @@ pub(crate) fn pressed_keys(ui: &Ui, shell: &Shell) -> Vec<Action> {
             _ if typing || shell.about => None,
             (Key::A, true, false) if editing => Some(Action::SelectAllClips),
             (Key::B, false, false) if editing => Some(Action::Toggle(Pane::Browser)),
+            (Key::M, false, false) if editing => Some(Action::Toggle(Pane::Mixer)),
             (Key::F5, false, false) if editing => Some(Action::Zoom(Zoom::Fit)),
             (Key::W, false, false) if editing => Some(Action::JumpToStart),
             (Key::End, false, false) if editing => Some(Action::JumpToEnd),

@@ -14,7 +14,7 @@ use trackrust_core::arrangement::{
 use trackrust_core::edit::{Clipboard, EditCommand};
 use trackrust_core::master::LIMITER_CEILING;
 use trackrust_core::message::{RtCommand, TelemetryReader, telemetry_channel};
-use trackrust_core::mixer::{ArrangementSnapshot, ClipSamples, Transport};
+use trackrust_core::mixer::{ArrangementSnapshot, ClipSamples, StripId, Transport};
 use trackrust_core::plugin::test_plugin::{self, GAIN_ID};
 use trackrust_core::plugin::{PluginProcessor, vst3_test_plugin};
 use trackrust_core::undo::UndoStack;
@@ -65,7 +65,7 @@ fn arrangement() -> (Arrangement, ClipSamples) {
 
 fn snapshot((arrangement, samples): &(Arrangement, ClipSamples)) -> ArrangementSnapshot {
     let mut snapshot = ArrangementSnapshot::new(arrangement, samples, RATE).unwrap();
-    snapshot.set_selected(Some(1));
+    snapshot.set_selected(Some(StripId::Track(1)));
     snapshot
 }
 
@@ -76,7 +76,7 @@ fn with_plugins(
     let mut snapshot = snapshot(input);
     for (track_id, plugin) in (1..).zip(plugins) {
         // The instance is the same whether the processor is there or still to be taken over.
-        snapshot.set_plugin(track_id, track_id + 10, plugin);
+        snapshot.set_plugin(StripId::Track(track_id), track_id + 10, plugin);
     }
     snapshot
 }
@@ -261,8 +261,8 @@ fn engine_callback_with_plugins_and_new_snapshots_does_not_allocate() {
     assert_eq!(out[0], 0.25 * (2.0 + 0.5 + 3.0));
     let now = *telemetry.read();
     assert_eq!(
-        (now.plugin_track, now.params.values()),
-        (Some(1), &[2.0][..])
+        (now.plugin_strip, now.params.values()),
+        (Some(StripId::Track(1)), &[2.0][..])
     );
 
     // Giving the plugins back.
@@ -274,6 +274,87 @@ fn engine_callback_with_plugins_and_new_snapshots_does_not_allocate() {
     assert_eq!(returned.len(), 2);
     vst3.close(returned.remove(1).1);
     clap.close(returned.remove(0).1);
+}
+
+/// The complete signal flow: two tracks, a send to a bus with a plugin, and the limiter. Every
+/// setting of the mixer changes while it plays, and buses and sends come and go.
+#[test]
+fn the_whole_mixer_does_not_allocate() {
+    let mut input = arrangement();
+    for track_id in 3..=TRACKS {
+        input.0.remove_track(track_id);
+    }
+    input.0.master.limiter = true;
+    input.0.set_loop_range(Some(TimeSelection {
+        start: 0.0,
+        end: samples_to_beats(1_000, input.0.bpm, RATE),
+    }));
+    input.0.add_bus(1, "Reverb").unwrap();
+    input.0.add_send(1, 1).unwrap();
+    let (mut slot, processor) = test_plugin::slot::<2>(RATE, 1024);
+    slot.set_param(GAIN_ID, 2.0).unwrap();
+    let snapshot = |input: &(Arrangement, ClipSamples), processor| {
+        let mut snapshot = ArrangementSnapshot::new(&input.0, &input.1, RATE).unwrap();
+        snapshot.set_plugin(StripId::Bus(1), 7, processor);
+        snapshot.set_selected(Some(StripId::Bus(1)));
+        snapshot
+    };
+    let (mut engine, mut callback, mut telemetry) = playing(snapshot(&input, Some(processor)));
+    engine.send(RtCommand::SetLoop(true)).unwrap();
+    let mut out = [0.0_f32; FRAMES * 2];
+    assert_no_alloc(|| {
+        for _ in 0..CALLS {
+            callback(&mut out);
+        }
+    });
+    let now = *telemetry.read();
+    assert_eq!((now.track_count, now.bus_count), (2, 1));
+    assert_eq!(now.plugin_strip, Some(StripId::Bus(1)));
+    // All of it is panned to the left. The clips are at 0.25 or 0.5, doubled by the plugin.
+    let [left, right] = now.bus_levels.get(0);
+    assert!((0.5..=1.0).contains(&left) && right == 0.0, "{left}");
+    assert!((0.25..=0.5).contains(&now.levels.get(1)[0]));
+    assert!(now.gain_reduction_db > 0.0);
+
+    for call in 0..CALLS {
+        let db = -(call as f32) / 10.0;
+        let (mixer, on) = (&mut input.0, call % 3 == 0);
+        mixer.buses[0].set_gain_db(db);
+        mixer.buses[0].set_pan(db / 10.0);
+        mixer.buses[0].mute = call % 7 == 0;
+        mixer.buses[0].solo = on;
+        mixer.tracks[1].solo = call % 5 == 0;
+        mixer.set_send(1, 1, db, !on);
+        if on {
+            mixer.add_bus(2, "Delay").unwrap();
+            mixer.add_send(1, 2).unwrap();
+            mixer.add_send(2, 2).unwrap();
+        } else {
+            mixer.remove_bus(2);
+        }
+        engine.set_snapshot(snapshot(&input, None));
+        assert_no_alloc(|| {
+            callback(&mut out);
+            callback(&mut out);
+        });
+        assert!(out.iter().all(|sample| sample.abs() <= LIMITER_CEILING));
+        for mut retired in engine.take_retired() {
+            let snapshot = Arc::get_mut(&mut retired).unwrap();
+            assert!(snapshot.take_plugins().is_empty());
+        }
+        let now = *telemetry.read();
+        assert_eq!(now.bus_count, 1 + usize::from(on));
+        assert_eq!(now.params.values(), [2.0]);
+    }
+
+    // The bus goes, and its plugin comes back.
+    input.0.remove_bus(1).unwrap();
+    engine.set_snapshot(snapshot(&input, None));
+    assert_no_alloc(|| callback(&mut out));
+    let mut retired = engine.take_retired().remove(0);
+    let mut returned = Arc::get_mut(&mut retired).unwrap().take_plugins();
+    assert_eq!(returned.len(), 1);
+    slot.close(returned.remove(0).1);
 }
 
 /// Edits happen on the control thread. All that the audio thread gets is another snapshot,

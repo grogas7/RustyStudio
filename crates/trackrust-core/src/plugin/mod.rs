@@ -35,6 +35,56 @@ pub enum PluginFormat {
     Vst3,
 }
 
+/// The sound that goes into a plugin.
+#[derive(Debug, Clone, Copy)]
+enum PluginInput<'a> {
+    /// Every channel of the plugin gets the same.
+    Mono(&'a [f32]),
+    /// Interleaved. A plugin with a single channel gets the average of both sides.
+    Stereo(&'a [f32]),
+}
+
+impl<'a> PluginInput<'a> {
+    fn frames(self) -> usize {
+        match self {
+            Self::Mono(samples) => samples.len(),
+            Self::Stereo(samples) => samples.len() / 2,
+        }
+    }
+
+    /// Divides it into blocks of up to `max_frames`.
+    fn blocks(self, max_frames: usize) -> impl Iterator<Item = Self> {
+        let (samples, size) = match self {
+            Self::Mono(samples) => (samples, max_frames),
+            Self::Stereo(samples) => (samples, max_frames * 2),
+        };
+        samples.chunks(size).map(move |block| match self {
+            Self::Mono(_) => Self::Mono(block),
+            Self::Stereo(_) => Self::Stereo(block),
+        })
+    }
+
+    /// Writes what the plugin gets on one of its `channels`.
+    fn write_channel(self, channel: usize, channels: usize, to: &mut [f32]) {
+        match self {
+            Self::Mono(samples) => {
+                for (to, from) in to.iter_mut().zip(samples) {
+                    *to = *from;
+                }
+            }
+            Self::Stereo(samples) => {
+                for (to, [left, right]) in to.iter_mut().zip(samples.as_chunks::<2>().0) {
+                    *to = match (channels, channel) {
+                        (1, _) => (left + right) / 2.0,
+                        (_, 0) => *left,
+                        _ => *right,
+                    };
+                }
+            }
+        }
+    }
+}
+
 impl PluginFormat {
     pub fn label(self) -> &'static str {
         match self {

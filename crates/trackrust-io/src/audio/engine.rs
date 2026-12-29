@@ -13,8 +13,8 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use trackrust_core::message::{
-    DeviceInfo, RtCommand, RtCommandReceiver, RtCommandSender, Telemetry, TelemetryWriter,
-    TrackLevels, rt_command_channel,
+    BusLevels, DeviceInfo, RtCommand, RtCommandReceiver, RtCommandSender, Telemetry,
+    TelemetryWriter, TrackLevels, rt_command_channel,
 };
 use trackrust_core::mixer::{ArrangementSnapshot, MAX_BLOCK_FRAMES, Transport};
 use trackrust_core::plugin::PluginProcessor;
@@ -104,7 +104,9 @@ impl State {
             looping,
         } = self.transport();
         let (bpm, track_count) = (snapshot.bpm(), snapshot.track_count());
+        let bus_count = snapshot.bus_count();
         let levels = TrackLevels::new(snapshot.levels());
+        let bus_levels = BusLevels::new(snapshot.bus_levels());
         let master = *snapshot.master();
         let plugin = snapshot.selected_plugin();
         Telemetry {
@@ -117,10 +119,12 @@ impl State {
             peak,
             bpm,
             track_count,
+            bus_count,
             levels,
+            bus_levels,
             master_levels: master.levels(),
             gain_reduction_db: master.gain_reduction_db(),
-            plugin_track: plugin.map(|(track, _)| track),
+            plugin_strip: plugin.map(|(strip, _)| strip),
             loaded_plugin: plugin.map(|(_, plugin)| plugin.name()),
             params: plugin
                 .map(|(_, plugin)| plugin.params())
@@ -484,7 +488,7 @@ mod tests {
     use std::thread;
     use trackrust_core::arrangement::{Arrangement, Clip, samples_to_beats};
     use trackrust_core::message::{TelemetryReader, telemetry_channel};
-    use trackrust_core::mixer::ClipSamples;
+    use trackrust_core::mixer::{ClipSamples, StripId};
     use trackrust_core::plugin::test_plugin::{self, GAIN_ID};
 
     const RATE: u32 = 48_000;
@@ -509,7 +513,7 @@ mod tests {
         });
         let samples = ClipSamples::from([(1, Arc::new(source.to_vec()))]);
         let mut snapshot = ArrangementSnapshot::new(&arrangement, &samples, RATE).unwrap();
-        snapshot.set_selected(Some(1));
+        snapshot.set_selected(Some(StripId::Track(1)));
         snapshot
     }
 
@@ -587,7 +591,7 @@ mod tests {
             peak: 0.3,
             bpm: 120.0,
             track_count: 1,
-            levels: TrackLevels::new([0.3]),
+            levels: TrackLevels::new([[0.3, 0.0]]),
             master_levels: [0.3, 0.0],
             ..Telemetry::default()
         };
@@ -682,7 +686,7 @@ mod tests {
         let (mut engine, device, mut telemetry) = started(&[0.1; 8]);
         let with_plugin = |processor| {
             let mut snapshot = snapshot(&[0.1; 8]);
-            snapshot.set_plugin(1, 5, processor);
+            snapshot.set_plugin(StripId::Track(1), 5, processor);
             snapshot
         };
         engine.set_snapshot(with_plugin(Some(plugin)));
@@ -690,7 +694,7 @@ mod tests {
         slot.set_param(GAIN_ID, 2.0).unwrap();
         assert_eq!(device.run(), [0.2]);
         let now = *telemetry.read();
-        assert_eq!(now.plugin_track, Some(1));
+        assert_eq!(now.plugin_strip, Some(StripId::Track(1)));
         assert_eq!(now.loaded_plugin.unwrap().as_str(), "Test Gain");
         assert_eq!(now.params.values(), [2.0]);
 

@@ -31,6 +31,7 @@ pub(crate) enum Tab {
 pub(crate) enum Pane {
     Left,
     Browser,
+    Mixer,
     /// The window with the settings of the audio device.
     Device,
 }
@@ -43,6 +44,7 @@ pub(crate) struct Shell {
     pub edit_open: bool,
     pub left: bool,
     pub browser: bool,
+    pub mixer: bool,
     pub device: bool,
     pub about: bool,
 }
@@ -54,6 +56,7 @@ impl Default for Shell {
             edit_open: true,
             left: true,
             browser: true,
+            mixer: false,
             device: false,
             about: false,
         }
@@ -79,6 +82,7 @@ impl Shell {
                 let visible = match pane {
                     Pane::Left => &mut self.left,
                     Pane::Browser => &mut self.browser,
+                    Pane::Mixer => &mut self.mixer,
                     Pane::Device => &mut self.device,
                 };
                 *visible = !*visible;
@@ -118,6 +122,7 @@ pub(crate) fn show_menus(
             };
             let left = show_or_hide(shell.left, "Left Panel");
             let browser = show_or_hide(shell.browser, "Browser");
+            let mixer = show_or_hide(shell.mixer, "Mixer");
             let device = show_or_hide(shell.device, "Device Settings");
             use Entry::{Do, Later, Separator};
             menu(
@@ -151,7 +156,7 @@ pub(crate) fn show_menus(
                     Separator,
                     Do(&left, Action::Toggle(Pane::Left)),
                     Do(&browser, Action::Toggle(Pane::Browser)),
-                    Later("Show Mixer", "(M5)"),
+                    Do(&mixer, Action::Toggle(Pane::Mixer)),
                     Do(&device, Action::Toggle(Pane::Device)),
                 ],
             );
@@ -371,10 +376,10 @@ mod tests {
     #[test]
     fn panes_can_be_shown_and_hidden() {
         let mut shell = Shell::default();
-        for pane in [Pane::Left, Pane::Browser, Pane::Device] {
+        for pane in [Pane::Left, Pane::Browser, Pane::Mixer, Pane::Device] {
             shell.perform(&Action::Toggle(pane));
         }
-        assert!(!shell.left && !shell.browser && shell.device);
+        assert!(!shell.left && !shell.browser && shell.mixer && shell.device);
         shell.perform(&Action::Toggle(Pane::Browser));
         assert!(shell.browser);
         shell.perform(&Action::ShowAbout);

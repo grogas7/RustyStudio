@@ -20,7 +20,7 @@ use clack_host::prelude::*;
 
 use super::discovery::descriptors;
 use super::editor_window::EditorWindow;
-use super::{EditorState, ParamInfo, PluginDescriptor, PluginError};
+use super::{EditorState, ParamInfo, PluginDescriptor, PluginError, PluginInput};
 use crate::message::{ParamSnapshot, PluginName};
 
 /// Parameter changes that can wait for the audio thread.
@@ -442,14 +442,9 @@ impl ClapProcessor {
         self.feedback.values
     }
 
-    /// Runs mono `input` through the plugin and writes interleaved stereo to `output`,
-    /// which holds two samples per input sample. Every input channel of the plugin gets
-    /// the same signal. A mono result goes to both sides, and a failing plugin is silent.
-    ///
-    /// Runs on the audio thread: it does not allocate, lock, perform I/O or panic. What
-    /// the plugin itself does is up to the plugin.
-    pub fn process(&mut self, input: &[f32], output: &mut [f32]) {
-        let blocks = input.chunks(self.max_block_size);
+    /// See [`PluginProcessor::process`](super::PluginProcessor::process).
+    pub(super) fn process(&mut self, input: PluginInput, output: &mut [f32]) {
+        let blocks = input.blocks(self.max_block_size);
         for (input, output) in blocks.zip(output.chunks_mut(self.max_block_size * 2)) {
             if self.process_block(input).is_none() {
                 output.fill(0.0);
@@ -467,10 +462,12 @@ impl ClapProcessor {
     }
 
     /// Processes one block into `self.output`. Returns `None` if the plugin fails.
-    fn process_block(&mut self, input: &[f32]) -> Option<()> {
-        let frames = input.len();
-        for channel in self.input.chunks_mut(self.max_block_size) {
-            channel.get_mut(..frames)?.copy_from_slice(input);
+    fn process_block(&mut self, input: PluginInput) -> Option<()> {
+        let frames = input.frames();
+        let channels = self.input.chunks_mut(self.max_block_size);
+        let count = channels.len();
+        for (index, channel) in channels.enumerate() {
+            input.write_channel(index, count, channel.get_mut(..frames)?);
         }
         self.output.fill(0.0);
 
@@ -671,6 +668,24 @@ mod tests {
         let mut out = [9.0; 4];
         processor.process(&[1.0, 0.5], &mut out);
         assert_eq!(out, [1.0, 1.0, 0.5, 0.5]);
+        slot.close(processor);
+    }
+
+    #[test]
+    fn both_sides_of_stereo_stay_apart_unless_the_plugin_is_mono() {
+        // More than one block.
+        let input: Vec<f32> = (0..BLOCK * 2 + 1).flat_map(|i| [i as f32, 100.0]).collect();
+        let mut out = vec![9.0; input.len()];
+        let (slot, mut processor) = test_plugin::slot::<2>(48_000, BLOCK);
+        processor.process_stereo(&input, &mut out);
+        let expected: Vec<f32> = (0..BLOCK * 2 + 1).flat_map(|i| [i as f32, 50.0]).collect();
+        assert_eq!(out, expected);
+        slot.close(processor);
+
+        let (slot, mut processor) = test_plugin::slot::<1>(48_000, BLOCK);
+        let mut out = [9.0; 4];
+        processor.process_stereo(&[1.0, 0.5, 0.0, 0.5], &mut out);
+        assert_eq!(out, [0.75, 0.75, 0.25, 0.25]);
         slot.close(processor);
     }
 

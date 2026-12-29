@@ -59,7 +59,7 @@ use vst3::Steinberg::{
 use vst3::{ComPtr, ComWrapper, Interface};
 
 use super::editor_window::EditorWindow;
-use super::{EditorState, ParamInfo, PluginDescriptor, PluginError};
+use super::{EditorState, ParamInfo, PluginDescriptor, PluginError, PluginInput};
 use crate::message::{ParamSnapshot, PluginName};
 use host::{Frame, Host, ParamChange, ParamChanges, Stream, dimensions};
 
@@ -843,8 +843,8 @@ impl Vst3Processor {
     }
 
     /// See [`PluginProcessor::process`](super::PluginProcessor::process).
-    pub fn process(&mut self, input: &[f32], output: &mut [f32]) {
-        let blocks = input.chunks(self.max_block_size);
+    pub(super) fn process(&mut self, input: PluginInput, output: &mut [f32]) {
+        let blocks = input.blocks(self.max_block_size);
         for (input, output) in blocks.zip(output.chunks_mut(self.max_block_size * 2)) {
             if self.process_block(input).is_none() {
                 output.fill(0.0);
@@ -860,9 +860,9 @@ impl Vst3Processor {
     }
 
     /// Processes one block into `self.output`. Returns `None` if the plugin fails.
-    fn process_block(&mut self, input: &[f32]) -> Option<()> {
+    fn process_block(&mut self, input: PluginInput) -> Option<()> {
         self.input.fill(input);
-        self.output.fill(&[]);
+        self.output.fill(PluginInput::Mono(&[]));
 
         self.changes_in.clear();
         self.changes_out.clear();
@@ -890,7 +890,7 @@ impl Vst3Processor {
             processMode: kRealtime as i32,
             symbolicSampleSize: kSample32 as i32,
             // At most `max_block_size`, which `activate` has checked.
-            numSamples: input.len() as i32,
+            numSamples: input.frames() as i32,
             numInputs: self.input.buses.len() as i32,
             numOutputs: self.output.buses.len() as i32,
             inputs: self.input.as_mut_ptr(),
@@ -904,7 +904,7 @@ impl Vst3Processor {
         // SAFETY: Everything that `data` points to is valid until after the call, with room
         // for `numSamples` samples in every channel. The plugin is active.
         let result = unsafe { self.processor.process(&mut data) };
-        self.steady_time += input.len() as i64;
+        self.steady_time += input.frames() as i64;
 
         for change in self.changes_out.iter() {
             self.feedback.set(change);
@@ -948,14 +948,12 @@ impl BusBuffers {
         }
     }
 
-    /// Copies `input` to every channel of the main bus. Everything else becomes silent.
-    fn fill(&mut self, input: &[f32]) {
+    /// Copies `input` to the main bus. Everything else becomes silent.
+    fn fill(&mut self, input: PluginInput) {
         self.samples.fill(0.0);
         let channels = self.samples.chunks_mut(self.max_block_size);
-        for channel in channels.take(self.main_channels) {
-            for (to, from) in channel.iter_mut().zip(input) {
-                *to = *from;
-            }
+        for (index, channel) in channels.take(self.main_channels).enumerate() {
+            input.write_channel(index, self.main_channels, channel);
         }
     }
 
@@ -1020,7 +1018,7 @@ mod tests {
 
     fn run(processor: &mut Vst3Processor) -> [f32; 2] {
         let mut out = [9.0; 2];
-        processor.process(&[1.0], &mut out);
+        processor.process(PluginInput::Mono(&[1.0]), &mut out);
         out
     }
 
@@ -1183,8 +1181,19 @@ mod tests {
         let (slot, mut processor) = loaded();
         let input: Vec<f32> = (0..BLOCK * 2 + 1).map(|i| i as f32).collect();
         let mut out = vec![9.0; input.len() * 2];
-        processor.process(&input, &mut out);
+        processor.process(PluginInput::Mono(&input), &mut out);
         let expected: Vec<f32> = input.iter().flat_map(|s| [*s, *s / 2.0]).collect();
+        assert_eq!(out, expected);
+        slot.close(processor);
+    }
+
+    #[test]
+    fn both_sides_of_stereo_stay_apart() {
+        let (slot, mut processor) = loaded();
+        let input: Vec<f32> = (0..BLOCK * 2 + 1).flat_map(|i| [i as f32, 100.0]).collect();
+        let mut out = vec![9.0; input.len()];
+        processor.process(PluginInput::Stereo(&input), &mut out);
+        let expected: Vec<f32> = (0..BLOCK * 2 + 1).flat_map(|i| [i as f32, 50.0]).collect();
         assert_eq!(out, expected);
         slot.close(processor);
     }

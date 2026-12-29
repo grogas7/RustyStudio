@@ -1,12 +1,14 @@
 //! The controls at the right end of a track's row: plugin, pan, gain, level, mute, solo and
-//! whether the track can be heard.
+//! whether the track can be heard. The [mixer](crate::mixer) consists of the same controls.
 
+use egui::text::LayoutJob;
 use egui::{
-    Align2, Color32, CursorIcon, FontId, Id, Rect, Response, Role, Sense, Stroke, StrokeKind, Ui,
-    WidgetInfo, accesskit, pos2, vec2,
+    Align2, Color32, CursorIcon, DragValue, FontId, Id, Rect, Response, Role, Sense, Stroke,
+    StrokeKind, Ui, UiBuilder, WidgetInfo, accesskit, pos2, vec2,
 };
 use trackrust_core::arrangement::{MAX_GAIN, Track};
 use trackrust_core::message::AudioCommand;
+use trackrust_core::mixer::{MAX_DB, SILENCE_DB, db_to_gain, gain_to_db};
 
 use crate::icons;
 use crate::theme::colors;
@@ -74,10 +76,14 @@ pub(crate) fn show(
     } = Columns::new(rect);
     let id = Id::unique("track controls").with(track.id);
 
-    let request = plugin_chip(ui, plugin, id.with("plugin"), track);
+    let name = track.plugin.as_ref().map(|plugin| &*plugin.name);
+    let request = plugin_chip(ui, plugin, id.with("plugin"), &track.name, name)
+        .on_hover_text("Choose a plugin for this track")
+        .clicked()
+        .then_some(Request::ShowPlugins);
 
     let (pan_rect, gain_rect) = fader.split_top_bottom_at_y(fader.top() + PAN_HEIGHT);
-    if let Some(pan) = pan_slider(ui, pan_rect, id.with("pan"), track) {
+    if let Some(pan) = pan_slider(ui, pan_rect, id.with("pan"), &track.name, track.pan) {
         commands.push(AudioCommand::SetTrackPan {
             track_id: track.id,
             pan,
@@ -110,32 +116,49 @@ pub(crate) fn show(
         });
     }
 
-    if !show_output {
-        return request;
+    if show_output {
+        speaker(
+            ui,
+            monitor,
+            id.with("monitor"),
+            "track",
+            audible,
+            track.mute,
+        );
     }
+    request
+}
+
+/// Shows whether a track or bus, which is the `kind`, can be heard, and explains why not.
+pub(crate) fn speaker(ui: &Ui, rect: Rect, id: Id, kind: &str, audible: bool, muted: bool) {
     let color = if audible {
         colors().text
     } else {
         colors().raised
     };
-    icons::speaker(ui.painter(), monitor.center(), 8.0, color, audible);
-    ui.interact(monitor, id.with("monitor"), Sense::hover())
-        .on_hover_text(match (audible, track.mute) {
-            (true, _) => "This track can be heard",
-            (false, true) => "Silent because it is muted",
-            (false, false) => "Silent because another track is soloed",
+    icons::speaker(ui.painter(), rect.center(), 8.0, color, audible);
+    ui.interact(rect, id, Sense::hover())
+        .on_hover_text(match (audible, muted) {
+            (true, _) => format!("This {kind} can be heard"),
+            (false, true) => "Silent because it is muted".into(),
+            (false, false) => format!("Silent because another {kind} is soloed"),
         });
-    request
 }
 
-fn plugin_chip(ui: &mut Ui, rect: Rect, id: Id, track: &Track) -> Option<Request> {
+/// Shows the name of the plugin of the track or bus with the name `owner`, if there is one.
+pub(crate) fn plugin_chip(
+    ui: &Ui,
+    rect: Rect,
+    id: Id,
+    owner: &str,
+    plugin: Option<&str>,
+) -> Response {
     let response = ui.interact(rect, id, Sense::click());
-    let name = track.plugin.as_ref().map(|plugin| plugin.name.as_str());
     response.widget_info(|| {
-        let label = format!("Plugin of {}: {}", track.name, name.unwrap_or("None"));
+        let label = format!("Plugin of {owner}: {}", plugin.unwrap_or("None"));
         WidgetInfo::labeled(Role::Button, true, label)
     });
-    let (fill, text) = match name {
+    let (fill, text) = match plugin {
         Some(_) => (colors().raised, colors().strong_text),
         None => (colors().lane, colors().weak_text),
     };
@@ -146,60 +169,68 @@ fn plugin_chip(ui: &mut Ui, rect: Rect, id: Id, track: &Track) -> Option<Request
     };
     let painter = ui.painter();
     painter.rect(rect, 6.0, fill, stroke, StrokeKind::Inside);
-    let galley = painter.layout(
-        name.unwrap_or("None").to_owned(),
-        FontId::proportional(11.5),
-        text,
-        rect.width() - 10.0,
-    );
+    let name = plugin.unwrap_or("None").to_owned();
+    let font = FontId::proportional(11.5);
+    let mut job = LayoutJob::simple(name, font, text, rect.width() - 10.0);
+    // Ends with dots if there is not enough room, such as in the mixer.
+    job.wrap.max_rows = (rect.height() / 15.0).max(1.0) as usize;
+    job.wrap.break_anywhere = job.wrap.max_rows == 1;
+    let galley = painter.layout_job(job);
     let position = Align2::CENTER_CENTER.anchor_size(rect.center(), galley.size());
     painter
         .with_clip_rect(rect.intersect(painter.clip_rect()))
         .galley(position.min, galley, text);
     response
-        .on_hover_text("Choose a plugin for this track")
-        .clicked()
-        .then_some(Request::ShowPlugins)
 }
 
-/// Returns a new pan if the user changes it.
-fn pan_slider(ui: &mut Ui, rect: Rect, id: Id, track: &Track) -> Option<f32> {
+/// Returns a new pan if the user changes it. `owner` is the name of the track or bus.
+pub(crate) fn pan_slider(ui: &Ui, rect: Rect, id: Id, owner: &str, pan: f32) -> Option<f32> {
     let response = ui
         .interact(rect, id, Sense::click_and_drag())
         .on_hover_and_drag_cursor(CursorIcon::ResizeHorizontal);
-    let name = format!("Pan of {}", track.name);
-    response.widget_info(|| WidgetInfo::slider(true, track.pan.into(), &name));
+    let name = format!("Pan of {owner}");
+    response.widget_info(|| WidgetInfo::slider(true, pan.into(), &name));
 
-    ui.painter().rect_filled(rect, 2.0, colors().display);
-    let track_range = rect.x_range().shrink(4.0);
-    let x = egui::lerp(track_range, (track.pan + 1.0) / 2.0);
-    let marker = Rect::from_center_size(pos2(x, rect.center().y), vec2(3.0, rect.height() - 3.0));
-    ui.painter().rect_filled(marker, 1.0, colors().fader_line);
-
-    let new = dragged_to(&response).map(|pointer| {
-        let pan = egui::remap(pointer.x, track_range, -1.0..=1.0).clamp(-1.0, 1.0);
+    let range = rect.x_range().shrink(4.0);
+    let dragged = dragged_to(&response).map(|pointer| {
+        let pan = egui::remap(pointer.x, range, -1.0..=1.0).clamp(-1.0, 1.0);
         // Makes the centre easy to hit.
         if pan.abs() < 0.06 { 0.0 } else { pan }
     });
-    let percent = (track.pan.abs() * 100.0).round();
-    let position = match track.pan {
+    let new = slider_change(ui, &response, pan, dragged, 0.0);
+    let pan = new.unwrap_or(pan);
+
+    ui.painter().rect_filled(rect, 2.0, colors().display);
+    let x = egui::lerp(range, (pan + 1.0) / 2.0);
+    let marker = Rect::from_center_size(pos2(x, rect.center().y), vec2(3.0, rect.height() - 3.0));
+    ui.painter().rect_filled(marker, 1.0, colors().fader_line);
+    let percent = (pan.abs() * 100.0).round();
+    let position = match pan {
         pan if pan < 0.0 => format!("{percent}% left"),
         pan if pan > 0.0 => format!("{percent}% right"),
         _ => "centre".into(),
     };
-    finish_slider(ui, response, &format!("Pan: {position}"), new, 0.0)
+    show_slider_value(response, &format!("Pan: {position}"));
+    new
 }
 
 /// Returns a new gain if the user changes it.
-pub(crate) fn gain_fader(ui: &mut Ui, rect: Rect, id: Id, name: &str, gain: f32) -> Option<f32> {
+pub(crate) fn gain_fader(ui: &Ui, rect: Rect, id: Id, name: &str, gain: f32) -> Option<f32> {
     let response = ui
         .interact(rect, id, Sense::click_and_drag())
         .on_hover_and_drag_cursor(CursorIcon::ResizeVertical);
     response.widget_info(|| WidgetInfo::slider(true, gain.into(), name));
 
+    let inside = rect.shrink(2.0);
+    let dragged = dragged_to(&response).map(|pointer| {
+        let position = egui::remap(pointer.y, inside.bottom()..=inside.top(), 0.0..=1.0);
+        fader_gain(position)
+    });
+    let new = slider_change(ui, &response, gain, dragged, 1.0);
+    let gain = new.unwrap_or(gain);
+
     let painter = ui.painter();
     painter.rect_filled(rect, 2.0, colors().display);
-    let inside = rect.shrink(2.0);
     let y = egui::lerp(inside.bottom()..=inside.top(), fader_position(gain));
     painter.rect_filled(inside.with_min_y(y), 1.0, colors().fader_fill);
     painter.hline(
@@ -207,12 +238,88 @@ pub(crate) fn gain_fader(ui: &mut Ui, rect: Rect, id: Id, name: &str, gain: f32)
         y.max(inside.top() + 1.0),
         (2.0, colors().fader_line),
     );
+    show_slider_value(response, &format!("Gain: {}", decibels(gain)));
+    new
+}
 
-    let new = dragged_to(&response).map(|pointer| {
-        let position = egui::remap(pointer.y, inside.bottom()..=inside.top(), 0.0..=1.0);
+/// The level of a send: like a fader, but from left to right and with `label` in it. Returns
+/// a new gain if the user changes it.
+pub(crate) fn send_slider(
+    ui: &Ui,
+    rect: Rect,
+    id: Id,
+    name: &str,
+    label: &str,
+    gain: f32,
+    enabled: bool,
+) -> Option<f32> {
+    let response = ui
+        .interact(rect, id, Sense::click_and_drag())
+        .on_hover_and_drag_cursor(CursorIcon::ResizeHorizontal);
+    response.widget_info(|| WidgetInfo::slider(true, gain.into(), name));
+
+    let inside = rect.shrink(1.0);
+    let dragged = dragged_to(&response).map(|pointer| {
+        let position = egui::remap(pointer.x, inside.left()..=inside.right(), 0.0..=1.0);
         fader_gain(position)
     });
-    finish_slider(ui, response, &format!("Gain: {}", decibels(gain)), new, 1.0)
+    let new = slider_change(ui, &response, gain, dragged, 1.0);
+    let gain = new.unwrap_or(gain);
+
+    let painter = ui.painter();
+    painter.rect_filled(rect, 2.0, colors().display);
+    let x = egui::lerp(inside.left()..=inside.right(), fader_position(gain));
+    let (fill, text) = if enabled {
+        (colors().fader_fill, colors().text)
+    } else {
+        (colors().raised.gamma_multiply(0.4), colors().weak_text)
+    };
+    painter.rect_filled(inside.with_max_x(x), 1.0, fill);
+    if enabled {
+        let x = x.clamp(inside.left() + 1.0, inside.right() - 1.0);
+        painter.vline(x, inside.y_range(), (2.0, colors().fader_line));
+    }
+    painter
+        .with_clip_rect(inside.intersect(painter.clip_rect()))
+        .text(
+            inside.left_center() + vec2(4.0, 0.0),
+            Align2::LEFT_CENTER,
+            label,
+            FontId::proportional(10.5),
+            text,
+        );
+    show_slider_value(response, &format!("{label}: {}", decibels(gain)));
+    new
+}
+
+/// A gain in decibels, for exact values. It can be dragged as well. Returns a new gain if the
+/// user changes it.
+pub(crate) fn gain_field(ui: &mut Ui, rect: Rect, name: &str, gain: f32) -> Option<f32> {
+    let mut db = gain_to_db(gain);
+    let value = DragValue::new(&mut db)
+        .range(SILENCE_DB..=MAX_DB)
+        .speed(0.1)
+        .custom_formatter(|db, _| {
+            if db <= f64::from(SILENCE_DB) {
+                "silent".into()
+            } else {
+                format!("{db:+.1} dB")
+            }
+        })
+        .custom_parser(|text| text.trim().trim_end_matches("dB").trim().parse().ok());
+    let mut changed = false;
+    ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
+        ui.style_mut().override_font_id = Some(FontId::proportional(11.0));
+        ui.spacing_mut().button_padding.x = 1.0;
+        // As high as it is given, even if that is less than usual.
+        ui.spacing_mut().interact_size = rect.size();
+        changed = ui
+            .add_sized(rect.size(), value)
+            .accessible_name(format!("{name} in decibels"))
+            .on_hover_text("Drag or click to change the gain")
+            .changed();
+    });
+    changed.then(|| db_to_gain(db))
 }
 
 /// Where the pointer is, if it is moving a slider.
@@ -222,12 +329,12 @@ fn dragged_to(response: &Response) -> Option<egui::Pos2> {
         .flatten()
 }
 
-/// Adds what both sliders have in common: a tooltip, a reset by double click, and changes by
-/// assistive technology.
-fn finish_slider(
+/// The new value of a slider: from dragging it, from a double click, which resets it, or from
+/// assistive technology. `None` if it stays as it is.
+fn slider_change(
     ui: &Ui,
-    response: Response,
-    tooltip: &str,
+    response: &Response,
+    value: f32,
     dragged: Option<f32>,
     default: f32,
 ) -> Option<f32> {
@@ -244,12 +351,17 @@ fn finish_slider(
             .last()
     });
     let reset = response.double_clicked().then_some(default);
+    // Values that are converted to decibels and back are not exactly the same.
+    let is_new = |new: &f32| (new - value).abs() > 1e-5;
+    requested.or(reset).or(dragged).filter(is_new)
+}
+
+fn show_slider_value(response: Response, text: &str) {
     if response.dragged() {
-        response.show_tooltip_text(tooltip);
+        response.show_tooltip_text(text);
     } else {
-        response.on_hover_text(format!("{tooltip}\nDouble-click to reset"));
+        response.on_hover_text(format!("{text}\nDouble-click to reset"));
     }
-    requested.or(reset).or(dragged)
 }
 
 /// How far up the fader is for a gain. The curve leaves most of the way to the range that is
@@ -273,7 +385,15 @@ pub(crate) fn decibels(gain: f32) -> String {
     }
 }
 
-/// Shows how loud the track is right now, on a scale in decibels.
+/// The levels of the left and right side next to each other.
+pub(crate) fn paint_levels(ui: &Ui, rect: Rect, levels: [f32; 2]) {
+    let (left, right) = rect.split_left_right_at_fraction(0.5);
+    for (side, level) in [left, right].into_iter().zip(levels) {
+        paint_level(ui, side.shrink2(vec2(0.5, 0.0)), level);
+    }
+}
+
+/// Shows how loud something is right now, on a scale in decibels.
 pub(crate) fn paint_level(ui: &Ui, rect: Rect, level: f32) {
     const LOWEST: f32 = -60.0;
     let painter = ui.painter();
@@ -310,6 +430,30 @@ pub(crate) fn toggle(ui: &mut Ui, rect: Rect, id: Id, letter: &str, name: &str, 
         if on { Color32::WHITE } else { colors().text },
     );
     response.on_hover_text(name).clicked()
+}
+
+/// The switch for the limiter of the master, and by how much it turns the sound down at the
+/// moment. Returns whether it is to be on, if the user changes that.
+pub(crate) fn limiter(ui: &mut Ui, rect: Rect, id: Id, on: bool, reduction: f32) -> Option<bool> {
+    let (switch, rest) = rect.split_left_right_at_x(rect.left() + 34.0);
+    let name = "Limiter of the master";
+    let clicked = toggle(ui, switch, id.with("limiter"), "LIM", name, on);
+    if on {
+        let text = format!("GR {reduction:.1}");
+        let color = if reduction >= 0.05 {
+            colors().red
+        } else {
+            colors().weak_text
+        };
+        let font = FontId::proportional(11.0);
+        let anchor = Align2::CENTER_CENTER;
+        let drawn = ui.painter().text(rest.center(), anchor, &text, font, color);
+        let label = format!("Gain reduction {reduction:.1}");
+        ui.interact(drawn, id.with("gain reduction"), Sense::hover())
+            .on_hover_text("Gain reduction: how many decibels the limiter takes away right now")
+            .widget_info(|| WidgetInfo::labeled(Role::Label, true, &label));
+    }
+    clicked.then_some(!on)
 }
 
 #[cfg(test)]

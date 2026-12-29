@@ -228,6 +228,8 @@ egui: piano roll (note editing), mixer panel (channel strips, VU meters)
 
 Acceptance criteria: A multi-track mix can be built with automation and MIDI.
 
+Note: M5 is done in two parts. M5a has the mixer panel, buses, sends and channel strips. M5b has automation, MIDI input, MIDI clips and the piano roll.
+
 Note: M5 covers MIDI recording and the piano roll. Audio input recording (input device selection, monitoring, latency compensation) is not in 0.1; it is planned for post-0.1 (0.2) as a future milestone.
 
 
@@ -388,9 +390,21 @@ As of M4c, in the application shell, settings and master:
 
 - File New, Open, Save and Save As are disabled until M6.
 
-- MIDI, step clip, mixer and input items are disabled placeholders until M5.
+- MIDI, step clip and input items are disabled placeholders until M5b.
 
-- The Record button in the transport bar is a disabled placeholder until M5.
+- The Record button in the transport bar is a disabled placeholder until M5b.
+
+As of M5a, in the mixer:
+
+- Every track and every bus has a single plugin slot. Several plugins in a row are not planned for 0.1.
+
+- There can be at most 64 tracks, 16 buses, 4 sends per track and 64 sends in total.
+
+- Changes to buses and sends are not undoable. Removing a bus also removes its plugin and all sends to it. A track that is restored by undo only gets its sends to buses that still exist.
+
+- All tracks and buses go to the master. Sends are always taken after the fader, and buses cannot send to other buses.
+
+- There is no compensation for the latency of plugins, so a bus with such a plugin is heard later than the tracks that send to it.
 
 What to Carry Over from TrackNest
 

@@ -50,7 +50,7 @@ const ENTRIES: [Entry; 28] = {
         Separator,
         Do("Zoom to fit", Action::Zoom(Zoom::Fit)),
         Later("Show or hide big input meters", "F12", "(M5)"),
-        Later("Show or hide Mixer", "M", "(M5)"),
+        Do("Show or hide Mixer", Action::Toggle(Pane::Mixer)),
         Later("Show or hide plugins", "V", "(M5)"),
         Later("Show or hide inputs", "SHIFT + F12", "(M5)"),
         Do("Show or hide Browser", Action::Toggle(Pane::Browser)),

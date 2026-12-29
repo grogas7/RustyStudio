@@ -53,24 +53,28 @@ impl UndoStack {
         Ok(())
     }
 
-    /// Undoes the last step. Returns whether there was one.
+    /// Undoes the last step. Returns whether there was one. If that does not work, it remains
+    /// the next step to undo.
     pub fn undo(&mut self, arrangement: &mut Arrangement) -> Result<bool, EditError> {
-        let Some(command) = self.undo.pop_back() else {
+        let Some(command) = self.undo.back() else {
             return Ok(false);
         };
         let redo = command.inverse(arrangement)?;
         command.apply(arrangement)?;
+        self.undo.pop_back();
         self.redo.push(redo);
         Ok(true)
     }
 
-    /// Repeats the step that was undone last. Returns whether there was one.
+    /// Repeats the step that was undone last. Returns whether there was one. If that does not
+    /// work, it remains the next step to redo.
     pub fn redo(&mut self, arrangement: &mut Arrangement) -> Result<bool, EditError> {
-        let Some(command) = self.redo.pop() else {
+        let Some(command) = self.redo.last() else {
             return Ok(false);
         };
         let undo = command.inverse(arrangement)?;
         command.apply(arrangement)?;
+        self.redo.pop();
         self.undo.push_back(undo);
         Ok(true)
     }

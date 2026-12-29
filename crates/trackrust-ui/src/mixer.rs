@@ -1,0 +1,685 @@
+//! The mixer at the bottom of the edit: a strip for every track and every bus, which scroll
+//! sideways, and the master, which stays at the right end.
+//!
+//! The strips have no state of their own. They show the same [`Arrangement`] as the rows of
+//! the timeline and send the same commands, so both always agree.
+
+use egui::{
+    Align2, Button, Color32, FontId, Id, Key, Popup, Rect, Role, ScrollArea, Sense, Stroke,
+    StrokeKind, TextEdit, Ui, UiBuilder, WidgetInfo, pos2, vec2,
+};
+use trackrust_core::arrangement::{Arrangement, Track};
+use trackrust_core::message::AudioCommand;
+use trackrust_core::mixer::{Bus, MAX_BUSES, Send, StripId, db_to_gain, gain_to_db};
+
+use crate::action::Action;
+use crate::app::ViewState;
+use crate::theme::{self, colors};
+use crate::track_controls::{
+    gain_fader, gain_field, limiter, paint_levels, pan_slider, plugin_chip, send_slider, speaker,
+    toggle,
+};
+use crate::widgets::icon;
+
+const HEIGHT: f32 = 284.0;
+/// The faders are still usable at this height, and everything else is as high as ever.
+const MIN_HEIGHT: f32 = 230.0;
+/// What the mixer leaves for the timeline, if there is any choice.
+const TIMELINE_HEIGHT: f32 = 240.0;
+
+const MARGIN: f32 = 4.0;
+const SPACING: f32 = 2.0;
+const STRIP_WIDTH: f32 = 94.0;
+const MASTER_WIDTH: f32 = 104.0;
+/// The area for adding buses.
+const BUSES_WIDTH: f32 = 58.0;
+/// The scroll bar is below the strips.
+const SCROLL_BAR_HEIGHT: f32 = 9.0;
+
+const COLOR_HEIGHT: f32 = 3.0;
+const HEADER_HEIGHT: f32 = 18.0;
+const CHIP_HEIGHT: f32 = 20.0;
+const SEND_HEIGHT: f32 = 14.0;
+/// Room for all sends that a track can have, and for the button to add one.
+const SENDS_HEIGHT: f32 = 4.0 * (SEND_HEIGHT + 1.0) + 14.0;
+const PAN_HEIGHT: f32 = 10.0;
+const FIELD_HEIGHT: f32 = 16.0;
+const OUTPUT_HEIGHT: f32 = 13.0;
+
+/// How high the mixer is if there is room for `available`.
+pub(crate) fn height(available: f32) -> f32 {
+    (available - TIMELINE_HEIGHT).clamp(MIN_HEIGHT, HEIGHT)
+}
+
+/// What stays the same from one frame to the next.
+#[derive(Default)]
+pub(crate) struct Mixer {
+    /// The bus whose name is being edited, and the text so far.
+    renaming: Option<(u64, String)>,
+}
+
+/// What a track and a bus have in common.
+struct Strip<'a> {
+    id: StripId,
+    name: &'a str,
+    color: Color32,
+    plugin: Option<&'a str>,
+    gain: f32,
+    pan: f32,
+    mute: bool,
+    solo: bool,
+    audible: bool,
+    levels: [f32; 2],
+}
+
+impl<'a> Strip<'a> {
+    fn of_track(view: &ViewState, index: usize, track: &'a Track) -> Self {
+        Self {
+            id: StripId::Track(track.id),
+            name: &track.name,
+            color: view.track_colors.get(track.id),
+            plugin: track.plugin.as_ref().map(|plugin| &*plugin.name),
+            gain: track.gain,
+            pan: track.pan,
+            mute: track.mute,
+            solo: track.solo,
+            audible: view.arrangement.is_audible(track),
+            levels: view.telemetry.levels.get(index),
+        }
+    }
+
+    fn of_bus(view: &ViewState, index: usize, bus: &'a Bus) -> Self {
+        Self {
+            id: StripId::Bus(bus.id),
+            name: &bus.name,
+            color: colors().accent,
+            plugin: bus.plugin.as_ref().map(|plugin| &*plugin.name),
+            gain: db_to_gain(bus.gain_db),
+            pan: bus.pan,
+            mute: bus.mute,
+            solo: bus.solo,
+            audible: view.arrangement.is_bus_audible(bus),
+            levels: view.telemetry.bus_levels.get(index),
+        }
+    }
+
+    fn set_gain(&self, gain: f32) -> AudioCommand {
+        match self.id {
+            StripId::Track(track_id) => AudioCommand::SetTrackGain { track_id, gain },
+            StripId::Bus(bus_id) => AudioCommand::SetBusGain {
+                bus_id,
+                gain_db: gain_to_db(gain),
+            },
+        }
+    }
+
+    fn set_pan(&self, pan: f32) -> AudioCommand {
+        match self.id {
+            StripId::Track(track_id) => AudioCommand::SetTrackPan { track_id, pan },
+            StripId::Bus(bus_id) => AudioCommand::SetBusPan { bus_id, pan },
+        }
+    }
+
+    fn toggle_mute(&self) -> AudioCommand {
+        let mute = !self.mute;
+        match self.id {
+            StripId::Track(track_id) => AudioCommand::SetTrackMute { track_id, mute },
+            StripId::Bus(bus_id) => AudioCommand::SetBusMute { bus_id, mute },
+        }
+    }
+
+    fn toggle_solo(&self) -> AudioCommand {
+        let solo = !self.solo;
+        match self.id {
+            StripId::Track(track_id) => AudioCommand::SetTrackSolo { track_id, solo },
+            StripId::Bus(bus_id) => AudioCommand::SetBusSolo { bus_id, solo },
+        }
+    }
+
+    fn egui_id(&self) -> Id {
+        Id::unique("mixer strip").with(self.id)
+    }
+}
+
+/// Where the parts of a strip are. All strips have the same rows, so that they line up.
+struct Rows {
+    color: Rect,
+    header: Rect,
+    plugin: Rect,
+    sends: Rect,
+    pan: Rect,
+    fader: Rect,
+    levels: Rect,
+    /// To the right of the levels.
+    side: Rect,
+    field: Rect,
+    output: Rect,
+}
+
+impl Rows {
+    fn new(strip: Rect) -> Self {
+        let (color, rest) = strip.split_top_bottom_at_y(strip.top() + COLOR_HEIGHT);
+        let area = rest.shrink2(vec2(MARGIN, 1.0));
+        let mut top = area.top();
+        let mut next = |height: f32| {
+            let row = Rect::from_x_y_ranges(area.x_range(), top..=top + height);
+            top += height + 3.0;
+            row
+        };
+        let header = next(HEADER_HEIGHT);
+        let plugin = next(CHIP_HEIGHT);
+        let sends = next(SENDS_HEIGHT);
+        let pan = next(PAN_HEIGHT);
+        let output = area.with_min_y(area.bottom() - OUTPUT_HEIGHT);
+        let field = Rect::from_x_y_ranges(
+            area.x_range(),
+            output.top() - FIELD_HEIGHT - 1.0..=output.top() - 1.0,
+        );
+        let middle = Rect::from_x_y_ranges(area.x_range(), top..=field.top() - 3.0);
+        let (fader, rest) = middle.split_left_right_at_x(middle.left() + middle.width() * 0.34);
+        let (levels, side) = rest.split_left_right_at_x(rest.left() + 24.0);
+        Self {
+            color,
+            header,
+            plugin,
+            sends,
+            pan,
+            fader,
+            levels: levels.with_min_x(levels.left() + 4.0),
+            side: side.with_min_x(side.left() + 4.0),
+            field,
+            output,
+        }
+    }
+}
+
+impl Mixer {
+    /// `selected` is the track that gets imported files.
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        view: &ViewState,
+        selected: Option<u64>,
+        actions: &mut Vec<Action>,
+        commands: &mut Vec<AudioCommand>,
+    ) {
+        let area = ui.available_rect_before_wrap().shrink(MARGIN);
+        let (rest, master) = area.split_left_right_at_x(area.right() - MASTER_WIDTH);
+        // As high as the strips, which have a scroll bar below them.
+        let master = master.with_max_y(master.bottom() - SCROLL_BAR_HEIGHT);
+        let (strips, buses) = rest.split_left_right_at_x(rest.right() - BUSES_WIDTH);
+        ui.scope_builder(UiBuilder::new().max_rect(strips), |ui| {
+            ui.set_clip_rect(strips.intersect(ui.clip_rect()));
+            self.show_strips(ui, view, selected, actions, commands);
+        });
+        show_buses_area(ui, buses, &view.arrangement, commands);
+        show_master(ui, master, view, commands);
+    }
+
+    fn show_strips(
+        &mut self,
+        ui: &mut Ui,
+        view: &ViewState,
+        selected: Option<u64>,
+        actions: &mut Vec<Action>,
+        commands: &mut Vec<AudioCommand>,
+    ) {
+        let arrangement = &view.arrangement;
+        let height = ui.available_height() - SCROLL_BAR_HEIGHT;
+        // The wheel scrolls sideways, as there is no other direction.
+        ui.style_mut().always_scroll_the_only_direction = true;
+        ui.spacing_mut().item_spacing.x = SPACING;
+        ScrollArea::horizontal().auto_shrink(false).show(ui, |ui| {
+            ui.horizontal_top(|ui| {
+                let next = |ui: &mut Ui| {
+                    let (_, rect) = ui.allocate_space(vec2(STRIP_WIDTH, height));
+                    Some(rect).filter(|rect| ui.is_rect_visible(*rect))
+                };
+                for (index, track) in arrangement.tracks.iter().enumerate() {
+                    if let Some(rect) = next(ui) {
+                        let strip = Strip::of_track(view, index, track);
+                        let selected = selected == Some(track.id);
+                        let rows = show_strip(ui, rect, &strip, selected, actions, commands);
+                        show_track_name(ui, rows.header, track, selected, actions);
+                        show_sends(ui, rows.sends, arrangement, track, commands);
+                    }
+                }
+                for (index, bus) in arrangement.buses.iter().enumerate() {
+                    if let Some(rect) = next(ui) {
+                        let strip = Strip::of_bus(view, index, bus);
+                        let rows = show_strip(ui, rect, &strip, false, actions, commands);
+                        self.show_bus_name(ui, rows.header, bus, commands);
+                        show_senders(ui, rows.sends, arrangement, bus);
+                    }
+                }
+            });
+        });
+    }
+
+    /// The name of a bus, which can be changed by a double click, and a button to remove it.
+    fn show_bus_name(
+        &mut self,
+        ui: &mut Ui,
+        rect: Rect,
+        bus: &Bus,
+        commands: &mut Vec<AudioCommand>,
+    ) {
+        if let Some((_, text)) = self.renaming.as_mut().filter(|(id, _)| *id == bus.id) {
+            let edit = TextEdit::singleline(text)
+                .font(FontId::proportional(12.0))
+                .margin(vec2(2.0, 1.0));
+            let response = ui.put(rect, edit).accessible_name("New name of the bus");
+            if response.lost_focus() {
+                let name = text.trim().to_owned();
+                self.renaming = None;
+                let cancelled = ui.input(|input| input.key_pressed(Key::Escape));
+                if !cancelled && !name.is_empty() && name != bus.name {
+                    let bus_id = bus.id;
+                    commands.push(AudioCommand::RenameBus { bus_id, name });
+                }
+            } else if !response.has_focus() {
+                response.request_focus();
+            }
+            return;
+        }
+
+        let bus_id = bus.id;
+        let id = Id::unique("bus").with(bus_id);
+        let (name, cross) = rect.split_left_right_at_x(rect.right() - 14.0);
+        let response = ui.interact(name, id, Sense::click());
+        response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &bus.name));
+        paint_name(ui, name, &bus.name);
+        let remove = ui.interact(cross, id.with("remove"), Sense::click());
+        remove.widget_info(|| {
+            WidgetInfo::labeled(Role::Button, true, format!("Remove {}", bus.name))
+        });
+        paint_cross(ui, cross, remove.hovered());
+
+        let mut rename = response.double_clicked();
+        let mut removed = remove
+            .on_hover_text("Removes the bus with its plugin and all sends to it")
+            .clicked();
+        response.context_menu(|ui| {
+            rename |= ui.button("Rename Bus").clicked();
+            removed |= ui.button("Remove Bus").clicked();
+        });
+        response.on_hover_text("Double-click to rename");
+        if rename {
+            self.renaming = Some((bus_id, bus.name.clone()));
+        }
+        if removed {
+            commands.push(AudioCommand::RemoveBus { bus_id });
+        }
+    }
+}
+
+/// Everything that tracks and buses have in common. Returns where the rest belongs.
+fn show_strip(
+    ui: &mut Ui,
+    rect: Rect,
+    strip: &Strip,
+    selected: bool,
+    actions: &mut Vec<Action>,
+    commands: &mut Vec<AudioCommand>,
+) -> Rows {
+    let rows = Rows::new(rect);
+    let id = strip.egui_id();
+    ui.painter().rect_filled(rect, 2.0, colors().header);
+    ui.painter().rect_filled(rows.color, 1.0, strip.color);
+    if selected {
+        let stroke = Stroke::new(1.0, colors().accent);
+        let painter = ui.painter();
+        painter.rect_stroke(rect, 2.0, stroke, StrokeKind::Inside);
+    }
+
+    let chip = plugin_chip(ui, rows.plugin, id.with("plugin"), strip.name, strip.plugin);
+    let hint = match strip.id {
+        StripId::Track(_) => "Choose a plugin for this track",
+        StripId::Bus(_) => "Choose a plugin for this bus",
+    };
+    if chip.on_hover_text(hint).clicked() {
+        actions.push(Action::ShowPlugins(strip.id));
+    }
+    let pan = pan_slider(ui, rows.pan, id.with("pan"), strip.name, strip.pan);
+    commands.extend(pan.map(|pan| strip.set_pan(pan)));
+
+    let name = format!("Gain of {}", strip.name);
+    let gain = gain_fader(ui, rows.fader, id.with("gain"), &name, strip.gain);
+    let typed = gain_field(ui, rows.field, &name, strip.gain);
+    commands.extend(gain.or(typed).map(|gain| strip.set_gain(gain)));
+    paint_levels(ui, rows.levels, strip.levels);
+
+    let button = |index: f32| {
+        let size = vec2(rows.side.width(), 20.0);
+        Rect::from_min_size(rows.side.min + vec2(0.0, index * 21.0), size)
+    };
+    let name = format!("Mute {}", strip.name);
+    if toggle(ui, button(0.0), id.with("mute"), "M", &name, strip.mute) {
+        commands.push(strip.toggle_mute());
+    }
+    let name = format!("Solo {}", strip.name);
+    if toggle(ui, button(1.0), id.with("solo"), "S", &name, strip.solo) {
+        commands.push(strip.toggle_solo());
+    }
+    if rows.side.height() > 62.0 {
+        let kind = match strip.id {
+            StripId::Track(_) => "track",
+            StripId::Bus(_) => "bus",
+        };
+        let place = button(2.0);
+        speaker(
+            ui,
+            place,
+            id.with("speaker"),
+            kind,
+            strip.audible,
+            strip.mute,
+        );
+    }
+    show_output(ui, rows.output, id, strip.name, "Master");
+    rows
+}
+
+/// Where the sound goes. That cannot be chosen: everything goes to the master.
+fn show_output(ui: &Ui, rect: Rect, id: Id, name: &str, output: &str) {
+    let font = FontId::proportional(10.0);
+    let center = rect.center();
+    let text = format!("{} {output}", icon::CLOSED);
+    let color = colors().weak_text;
+    let painter = ui.painter();
+    painter.text(center, Align2::CENTER_CENTER, text, font, color);
+    ui.interact(rect, id.with("output"), Sense::hover())
+        .widget_info(|| {
+            WidgetInfo::labeled(Role::Label, true, format!("Output of {name}: {output}"))
+        });
+}
+
+fn paint_name(ui: &Ui, rect: Rect, name: &str) {
+    let painter = ui.painter();
+    painter.with_clip_rect(rect.intersect(ui.clip_rect())).text(
+        rect.left_center() + vec2(2.0, 0.0),
+        Align2::LEFT_CENTER,
+        name,
+        FontId::proportional(12.5),
+        colors().text,
+    );
+}
+
+fn paint_cross(ui: &Ui, rect: Rect, lit: bool) {
+    let color = if lit {
+        colors().strong_text
+    } else {
+        colors().weak_text
+    };
+    let font = FontId::proportional(12.0);
+    let anchor = Align2::CENTER_CENTER;
+    ui.painter()
+        .text(rect.center(), anchor, icon::CLOSE, font, color);
+}
+
+/// A click selects the track, as in the timeline.
+fn show_track_name(ui: &Ui, rect: Rect, track: &Track, selected: bool, actions: &mut Vec<Action>) {
+    let id = Id::unique("mixer track").with(track.id);
+    let response = ui.interact(rect, id, Sense::click());
+    response.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, &track.name));
+    if selected || response.hovered() {
+        ui.painter().rect_filled(rect, 2.0, colors().raised);
+    }
+    paint_name(ui, rect, &track.name);
+    if response.clicked() {
+        actions.push(Action::SelectTrack(track.id));
+    }
+}
+
+/// The sends of a track, and a button to add one.
+fn show_sends(
+    ui: &mut Ui,
+    rect: Rect,
+    arrangement: &Arrangement,
+    track: &Track,
+    commands: &mut Vec<AudioCommand>,
+) {
+    let mut top = rect.top();
+    for send in &track.sends {
+        let row = Rect::from_x_y_ranges(rect.x_range(), top..=top + SEND_HEIGHT);
+        top += SEND_HEIGHT + 1.0;
+        if let Some(bus) = arrangement.bus(send.bus_id) {
+            show_send(ui, row, track, bus, send, commands);
+        }
+    }
+
+    let place = rect.with_min_y(rect.bottom() - 14.0);
+    let button = Button::new("+ Send").corner_radius(2.0);
+    let response = ui
+        .scope_builder(UiBuilder::new().max_rect(place), |ui| {
+            ui.style_mut().override_font_id = Some(FontId::proportional(10.5));
+            ui.spacing_mut().button_padding = vec2(2.0, 0.0);
+            ui.spacing_mut().interact_size.y = place.height();
+            ui.add_sized(place.size(), button)
+        })
+        .inner
+        .accessible_name(format!("Add a send to {}", track.name))
+        .on_hover_text("Also sends this track to a bus, after its fader");
+    Popup::menu(&response)
+        .style(theme::menu_style)
+        .show(|ui| show_send_menu(ui, arrangement, track, commands));
+}
+
+/// One line: whether it is on, a slider for the level with the name of the bus in it, and a
+/// button to remove it.
+fn show_send(
+    ui: &mut Ui,
+    row: Rect,
+    track: &Track,
+    bus: &Bus,
+    send: &Send,
+    commands: &mut Vec<AudioCommand>,
+) {
+    let (track_id, bus_id) = (track.id, bus.id);
+    let id = Id::unique("send").with((track_id, bus_id));
+    let (check, rest) = row.split_left_right_at_x(row.left() + 12.0);
+    let (slider, cross) = rest.split_left_right_at_x(rest.right() - 12.0);
+    let set = |level_db, enabled| AudioCommand::SetSend {
+        track_id,
+        bus_id,
+        level_db,
+        enabled,
+    };
+    let name = format!("Send of {} to {}", track.name, bus.name);
+
+    let response = ui.interact(check, id.with("on"), Sense::click());
+    response.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, send.enabled, &name));
+    let square = Rect::from_center_size(check.center(), vec2(9.0, 9.0));
+    let fill = if send.enabled {
+        colors().check
+    } else {
+        colors().display
+    };
+    let stroke = Stroke::new(1.0, colors().weak_text);
+    let painter = ui.painter();
+    painter.rect(square, 2.0, fill, stroke, StrokeKind::Inside);
+    if response.on_hover_text("Turns the send on or off").clicked() {
+        commands.push(set(send.level_db, !send.enabled));
+    }
+
+    let gain = db_to_gain(send.level_db);
+    let level = format!("Level of the send of {} to {}", track.name, bus.name);
+    let slider = slider.shrink2(vec2(1.0, 0.0));
+    let new = send_slider(
+        ui,
+        slider,
+        id.with("level"),
+        &level,
+        &bus.name,
+        gain,
+        send.enabled,
+    );
+    commands.extend(new.map(|gain| set(gain_to_db(gain), send.enabled)));
+
+    let remove = ui.interact(cross, id.with("remove"), Sense::click());
+    remove.widget_info(|| {
+        let label = format!("Remove the send of {} to {}", track.name, bus.name);
+        WidgetInfo::labeled(Role::Button, true, label)
+    });
+    paint_cross(ui, cross, remove.hovered());
+    if remove.on_hover_text("Removes the send").clicked() {
+        commands.push(AudioCommand::RemoveSend { track_id, bus_id });
+    }
+}
+
+/// The buses that a track can send to.
+fn show_send_menu(
+    ui: &mut Ui,
+    arrangement: &Arrangement,
+    track: &Track,
+    commands: &mut Vec<AudioCommand>,
+) {
+    ui.set_min_width(110.0);
+    for bus in &arrangement.buses {
+        let is_new = track.send(bus.id).is_none();
+        let entry = ui.add_enabled(is_new, Button::new(&bus.name));
+        if entry
+            .on_disabled_hover_text("The track already sends to this bus")
+            .clicked()
+        {
+            commands.push(AudioCommand::AddSend {
+                track_id: track.id,
+                bus_id: bus.id,
+            });
+        }
+    }
+    if arrangement.buses.is_empty() {
+        ui.weak("There is no bus yet");
+        if ui.button("Add Bus").clicked() {
+            commands.push(add_bus(arrangement));
+        }
+    }
+}
+
+/// How many tracks send to a bus, in the place where tracks have their sends.
+fn show_senders(ui: &Ui, rect: Rect, arrangement: &Arrangement, bus: &Bus) {
+    let senders = arrangement.tracks.iter();
+    let count = senders.filter(|track| track.send(bus.id).is_some()).count();
+    let text = match count {
+        0 => "no sends yet".into(),
+        1 => "from 1 track".into(),
+        count => format!("from {count} tracks"),
+    };
+    let font = FontId::proportional(10.5);
+    let anchor = Align2::CENTER_CENTER;
+    ui.painter()
+        .text(rect.center(), anchor, text, font, colors().weak_text);
+}
+
+fn add_bus(arrangement: &Arrangement) -> AudioCommand {
+    AudioCommand::AddBus {
+        name: arrangement.new_bus_name(),
+    }
+}
+
+/// The button to add a bus. It works even if there are too many, and the answer is an error
+/// message that says so.
+fn show_buses_area(
+    ui: &mut Ui,
+    rect: Rect,
+    arrangement: &Arrangement,
+    commands: &mut Vec<AudioCommand>,
+) {
+    let painter = ui.painter();
+    let center = rect.center().x;
+    let text = |y: f32, text: &str, color| {
+        let font = FontId::proportional(11.5);
+        painter.text(pos2(center, y), Align2::CENTER_CENTER, text, font, color);
+    };
+    text(rect.top() + 12.0, "Buses", colors().text);
+    let count = format!("{} of {MAX_BUSES}", arrangement.buses.len());
+    text(rect.top() + 56.0, &count, colors().weak_text);
+    let place = Rect::from_center_size(pos2(center, rect.top() + 34.0), vec2(48.0, 20.0));
+    if ui
+        .put(place, Button::new("+ Bus"))
+        .accessible_name("Add a bus")
+        .on_hover_text("Adds a bus that tracks can send to, for example for a reverb")
+        .clicked()
+    {
+        commands.push(add_bus(arrangement));
+    }
+}
+
+fn show_master(ui: &mut Ui, rect: Rect, view: &ViewState, commands: &mut Vec<AudioCommand>) {
+    let master = view.arrangement.master;
+    let telemetry = &view.telemetry;
+    let rows = Rows::new(rect);
+    let id = Id::unique("mixer master");
+    ui.painter().rect_filled(rect, 2.0, colors().global_header);
+    ui.painter().rect_filled(rows.color, 1.0, colors().text);
+    paint_name(ui, rows.header, "Master");
+
+    let reduction = telemetry.gain_reduction_db;
+    let on = limiter(ui, rows.plugin, id, master.limiter, reduction);
+    commands.extend(on.map(AudioCommand::SetLimiter));
+
+    let name = "Gain of Master";
+    let gain = gain_fader(ui, rows.fader, id.with("gain"), name, master.gain);
+    let typed = gain_field(ui, rows.field, name, master.gain);
+    commands.extend(gain.or(typed).map(AudioCommand::SetMasterGain));
+    paint_levels(ui, rows.levels, telemetry.master_levels);
+    if master.limiter {
+        paint_reduction(ui, rows.side, reduction);
+    }
+    show_output(ui, rows.output, id, "the master", "Device");
+}
+
+/// What the limiter takes away, from the top downwards.
+fn paint_reduction(ui: &Ui, rect: Rect, db: f32) {
+    /// Fills the whole bar.
+    const LARGEST: f32 = 12.0;
+    let bar = rect.with_max_x(rect.left() + 8.0);
+    ui.painter().rect_filled(bar, 2.0, colors().display);
+    let inside = bar.shrink(2.0);
+    let height = inside.height() * (db / LARGEST).clamp(0.0, 1.0);
+    let filled = inside.with_max_y(inside.top() + height);
+    ui.painter().rect_filled(filled, 1.0, colors().red);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_timeline_keeps_some_room() {
+        assert_eq!(height(700.0), HEIGHT);
+        assert_eq!(height(500.0), 260.0);
+        // In a very small window, the timeline has to make do with less.
+        assert_eq!(height(300.0), MIN_HEIGHT);
+    }
+
+    #[test]
+    fn the_parts_of_a_strip_do_not_overlap() {
+        for height in [MIN_HEIGHT, HEIGHT] {
+            let height = height - 2.0 * MARGIN - SCROLL_BAR_HEIGHT;
+            let strip = Rect::from_min_size(pos2(10.0, 20.0), vec2(STRIP_WIDTH, height));
+            let rows = Rows::new(strip);
+            let parts = [
+                rows.color,
+                rows.header,
+                rows.plugin,
+                rows.sends,
+                rows.pan,
+                rows.fader,
+                rows.levels,
+                rows.side,
+                rows.field,
+                rows.output,
+            ];
+            for (index, part) in parts.iter().enumerate() {
+                assert!(part.is_positive() && strip.contains_rect(*part), "{index}");
+                for other in &parts[..index] {
+                    let common = part.intersect(*other);
+                    assert!(!common.is_positive(), "{index}: {part} and {other}");
+                }
+            }
+            // Room for both buttons.
+            assert!(rows.side.height() >= 40.0, "{}", rows.side.height());
+        }
+    }
+}

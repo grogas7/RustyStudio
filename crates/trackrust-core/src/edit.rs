@@ -10,6 +10,7 @@ use std::fmt;
 use serde_derive::{Deserialize, Serialize};
 
 use crate::arrangement::{Arrangement, Clip, SnapGrid, TimeSelection, Track};
+use crate::mixer::MixerError;
 
 /// A change to an [`Arrangement`].
 ///
@@ -56,7 +57,8 @@ pub enum EditCommand {
     PutClips {
         clips: Vec<Clip>,
     },
-    /// Adds a track with its clips.
+    /// Adds a track with its clips. Leaves out its sends to buses that do not exist any more,
+    /// because buses are not part of the history.
     InsertTrack {
         /// How many tracks are above it.
         index: usize,
@@ -99,6 +101,8 @@ pub enum EditError {
     CannotSplitThere,
     /// Not a number, or a loop without a length.
     InvalidTime,
+    /// A new track is beyond the limits of the mixer.
+    Mixer(MixerError),
 }
 
 impl fmt::Display for EditError {
@@ -108,6 +112,7 @@ impl fmt::Display for EditError {
             Self::TrackNotFound => "the track does not exist",
             Self::CannotSplitThere => "the clip cannot be split there",
             Self::InvalidTime => "the time is not valid",
+            Self::Mixer(error) => return error.fmt(f),
         })
     }
 }
@@ -202,7 +207,13 @@ impl EditCommand {
                 clips,
             } => {
                 let index = (*index).min(arrangement.tracks.len());
-                arrangement.tracks.insert(index, track.clone());
+                let mut track = track.clone();
+                let exists = |id| arrangement.bus(id).is_some();
+                track.sends.retain(|send| exists(send.bus_id));
+                arrangement
+                    .check_new_track(&track)
+                    .map_err(EditError::Mixer)?;
+                arrangement.tracks.insert(index, track);
                 put_clips(arrangement, clips);
             }
             Self::RemoveTrack { track_id } => {

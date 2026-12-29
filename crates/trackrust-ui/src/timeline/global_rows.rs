@@ -2,8 +2,7 @@
 //! markers, tempo and master.
 
 use egui::{
-    Align2, Color32, DragValue, FontId, Id, Rangef, Rect, Role, Sense, Ui, UiBuilder, WidgetInfo,
-    pos2, vec2,
+    Align2, DragValue, FontId, Id, Rangef, Rect, Role, Sense, Ui, UiBuilder, WidgetInfo, pos2, vec2,
 };
 use trackrust_core::arrangement::{MAX_BPM, MIN_BPM};
 use trackrust_core::edit::EditCommand;
@@ -16,11 +15,6 @@ use crate::track_controls::{self, Columns};
 
 const ROW_HEIGHT: f32 = 30.0;
 pub(super) const HEIGHT: f32 = 3.0 * (ROW_HEIGHT + ROW_SPACING);
-
-/// What counts as silence in the field for the gain, in decibels.
-const SILENCE_DB: f64 = -60.0;
-/// Twice the amplitude, which is [`MAX_GAIN`](trackrust_core::arrangement::MAX_GAIN).
-const MAX_DB: f64 = 6.02;
 
 /// `rect` goes from the names on the left to the controls on the right, which begin after
 /// `lanes`.
@@ -137,101 +131,17 @@ fn show_master(ui: &mut Ui, rect: Rect, view: &ViewState, commands: &mut Vec<Aud
     let master = view.arrangement.master;
     let telemetry = &view.telemetry;
     let columns = Columns::new(rect);
-
-    let (limiter, reduction) = columns
-        .plugin
-        .split_left_right_at_x(columns.plugin.left() + 34.0);
     let id = Id::unique("master");
-    let name = "Limiter of the master";
-    if track_controls::toggle(ui, limiter, id.with("limiter"), "LIM", name, master.limiter) {
-        commands.push(AudioCommand::SetLimiter(!master.limiter));
-    }
-    if master.limiter {
-        show_reduction(ui, reduction, telemetry.gain_reduction_db);
-    }
+    let reduction = telemetry.gain_reduction_db;
+    let limiter = track_controls::limiter(ui, columns.plugin, id, master.limiter, reduction);
+    commands.extend(limiter.map(AudioCommand::SetLimiter));
 
     let name = "Gain of Master";
-    let fader = columns.fader;
-    if let Some(gain) = track_controls::gain_fader(ui, fader, id.with("gain"), name, master.gain) {
-        commands.push(AudioCommand::SetMasterGain(gain));
-    }
-    let (left, right) = columns.level.split_left_right_at_fraction(0.5);
-    for (side, level) in [left, right].into_iter().zip(telemetry.master_levels) {
-        track_controls::paint_level(ui, side.shrink2(vec2(0.5, 0.0)), level);
-    }
-
+    let gain = id.with("gain");
+    let new = track_controls::gain_fader(ui, columns.fader, gain, name, master.gain);
+    track_controls::paint_levels(ui, columns.level, telemetry.master_levels);
     // The fader is small here, so there is a field for exact values as well.
     let field = columns.toggles.union(columns.monitor);
-    let mut db = gain_to_db(master.gain);
-    let mut changed = false;
-    let value = DragValue::new(&mut db)
-        .range(SILENCE_DB..=MAX_DB)
-        .speed(0.1)
-        .custom_formatter(|db, _| {
-            if db <= SILENCE_DB {
-                "silent".into()
-            } else {
-                format!("{db:+.1} dB")
-            }
-        })
-        .custom_parser(|text| text.trim().trim_end_matches("dB").trim().parse().ok());
-    ui.scope_builder(UiBuilder::new().max_rect(field), |ui| {
-        ui.style_mut().override_font_id = Some(FontId::proportional(11.0));
-        ui.spacing_mut().button_padding.x = 1.0;
-        changed = ui
-            .add_sized(field.size(), value)
-            .accessible_name("Gain of Master in decibels")
-            .on_hover_text("Drag or click to change the gain of the master")
-            .changed();
-    });
-    if changed {
-        commands.push(AudioCommand::SetMasterGain(db_to_gain(db)));
-    }
-}
-
-/// By how much the limiter turns the sound down at the moment.
-fn show_reduction(ui: &Ui, rect: Rect, db: f32) {
-    let text = format!("GR {db:.1}");
-    let color: Color32 = if db >= 0.05 {
-        colors().red
-    } else {
-        colors().weak_text
-    };
-    let font = FontId::proportional(11.0);
-    let drawn = ui
-        .painter()
-        .text(rect.center(), Align2::CENTER_CENTER, &text, font, color);
-    ui.interact(drawn, Id::unique("gain reduction"), Sense::hover())
-        .on_hover_text("Gain reduction: how many decibels the limiter takes away right now")
-        .widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("Gain reduction {db:.1}")));
-}
-
-fn gain_to_db(gain: f32) -> f64 {
-    (20.0 * f64::from(gain).max(1e-9).log10()).max(SILENCE_DB)
-}
-
-fn db_to_gain(db: f64) -> f32 {
-    if db <= SILENCE_DB {
-        0.0
-    } else {
-        10.0_f64.powf(db / 20.0) as f32
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use trackrust_core::arrangement::MAX_GAIN;
-
-    #[test]
-    fn gains_convert_to_decibels_and_back() {
-        assert_eq!(gain_to_db(1.0), 0.0);
-        assert!((gain_to_db(0.5) + 6.02).abs() < 0.01);
-        assert_eq!(gain_to_db(0.0), SILENCE_DB);
-        assert_eq!(db_to_gain(SILENCE_DB), 0.0);
-        assert!((db_to_gain(MAX_DB) - MAX_GAIN).abs() < 0.001);
-        for gain in [0.01, 0.3, 1.0, 1.7] {
-            assert!((db_to_gain(gain_to_db(gain)) - gain).abs() < 1e-5);
-        }
-    }
+    let typed = track_controls::gain_field(ui, field, name, master.gain);
+    commands.extend(new.or(typed).map(AudioCommand::SetMasterGain));
 }
