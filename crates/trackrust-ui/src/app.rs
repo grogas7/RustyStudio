@@ -21,6 +21,7 @@ use trackrust_core::project::PROJECT_EXTENSION;
 
 use crate::action::{Action, pressed_keys};
 use crate::browser::{self, Browser};
+use crate::instrument_panel::InstrumentPanels;
 use crate::left_panel::{self, LeftPanel};
 use crate::mixer::{self, Mixer};
 use crate::piano_roll::{self, PianoRoll};
@@ -78,6 +79,7 @@ pub struct TrackRustApp {
     /// Imported files go to this track.
     selected_track: Option<u64>,
     plugin_window: Option<PluginWindow>,
+    instrument_panels: InstrumentPanels,
     /// The track or bus whose plugin parameters the audio thread reports.
     reported_strip: Option<StripId>,
     last_command: Option<Instant>,
@@ -163,6 +165,7 @@ impl TrackRustApp {
             record_hint: transport::RecordHint::default(),
             selected_track: None,
             plugin_window: None,
+            instrument_panels: InstrumentPanels::default(),
             reported_strip: None,
             last_command: None,
         }
@@ -249,6 +252,7 @@ impl TrackRustApp {
         self.piano_roll.forget_project();
         self.selected_track = None;
         self.plugin_window = None;
+        self.instrument_panels = InstrumentPanels::default();
         self.reported_strip = None;
         self.view.loaded_plugins.clear();
         self.view.track_colors = TrackColors::default();
@@ -336,7 +340,7 @@ impl TrackRustApp {
             Some(_) => None,
             None => Some(AudioCommand::SetTrackInstrument {
                 track_id,
-                instrument: Some(InstrumentRef::TestSynth),
+                instrument: Some(InstrumentRef::Synth),
             }),
         };
         let insert = AudioCommand::Edit(EditCommand::AddMidiClip {
@@ -366,7 +370,12 @@ impl TrackRustApp {
     }
 
     /// Carries out an action. If it takes a dialog, that is returned.
-    fn perform(&mut self, action: Action, commands: &mut Vec<AudioCommand>) -> Option<Dialog> {
+    fn perform(
+        &mut self,
+        ctx: &Context,
+        action: Action,
+        commands: &mut Vec<AudioCommand>,
+    ) -> Option<Dialog> {
         self.shell.perform(&action);
         if self.shell.mixer {
             self.piano_roll.close();
@@ -419,6 +428,10 @@ impl TrackRustApp {
             }
             Action::SelectTrack(track_id) => self.selected_track = Some(track_id),
             Action::ShowPlugins(strip) => self.show_plugins(strip),
+            Action::ShowInstrument(track_id) => {
+                self.selected_track = Some(track_id);
+                self.instrument_panels.open(ctx, track_id);
+            }
             Action::ToggleAutomation(owner) => self.timeline.automation.toggle(owner),
             Action::ShowAutomation(target) => self.timeline.automation.open(target),
             Action::ImportFile(path) => commands.extend(self.import(path)),
@@ -524,7 +537,7 @@ impl TrackRustApp {
 
         let mut dialog = None;
         for action in actions {
-            dialog = self.perform(action, &mut commands).or(dialog);
+            dialog = self.perform(ui.ctx(), action, &mut commands).or(dialog);
         }
         self.save_settings();
         self.steps.extend(self.projects.show(ui));
@@ -692,6 +705,9 @@ impl TrackRustApp {
             Some(timeline::Request::ShowPlugins(track_id)) => {
                 self.show_plugins(StripId::Track(track_id));
             }
+            Some(timeline::Request::ShowInstrument(track_id)) => {
+                actions.push(Action::ShowInstrument(track_id));
+            }
             Some(timeline::Request::EditNotes { track_id, clip_id }) => {
                 self.selected_track = Some(track_id);
                 self.edit_notes(clip_id);
@@ -713,6 +729,10 @@ impl TrackRustApp {
                 plugin_panel::show(ui, &mut self.view, strip, mixer, actions, commands)
             });
             self.plugin_window = self.plugin_window.filter(|_| open);
+        }
+        if self.shell.tab == Tab::Edit {
+            let panels = &mut self.instrument_panels;
+            panels.show(ui, &self.view, actions, commands);
         }
         Window::new("Audio device")
             .open(&mut self.shell.device)
@@ -811,8 +831,15 @@ impl ViewState {
                 track_id,
                 instrument,
             } => {
+                arrangement.set_instrument(track_id, instrument);
+            }
+            AudioCommand::SetInstrumentParam {
+                track_id,
+                param_id,
+                value,
+            } => {
                 if let Some(track) = arrangement.track_mut(track_id) {
-                    track.instrument = instrument;
+                    track.instrument_params.set(param_id, value);
                 }
             }
             AudioCommand::SetMasterGain(gain) => arrangement.master.set_gain(gain),

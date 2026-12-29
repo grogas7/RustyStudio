@@ -28,6 +28,8 @@
 //!   first moment of a sound that is to be faded in.
 //! - A parameter of a plugin gets the value at the beginning of the block, once per block and
 //!   only if it has changed. Smoothing the steps is up to the plugin.
+//! - A parameter of an [instrument](crate::instrument) reaches the value at the end of the block
+//!   on a straight line, like a gain.
 //!
 //! While not playing, the values that the user has set apply. The change from one to the other
 //! is a fade as well.
@@ -56,7 +58,8 @@
 //! - **It is not armed any more**, so it would not get to know when a key is let go of. This is the
 //!   same.
 //! - **Anything else**, such as gains, mute, sends, buses, automation, or the clips of another
-//!   track. The notes go on as if nothing had happened.
+//!   track. The notes go on as if nothing had happened. The parameters of an instrument do not
+//!   even take a new snapshot, see [`instrument`](crate::instrument).
 //!
 //! Every track has a fingerprint of its clips for this, which the control thread calculates with
 //! the snapshot. So it does not matter which command has led to the change,
@@ -237,6 +240,7 @@ impl ArrangementSnapshot {
                 });
                 let mut state = TrackState::new(track, arrangement, clips, sends.collect());
                 if track.instrument.is_some() {
+                    state.instrument_automation = instrument_lanes(arrangement, track.id);
                     state.notes = note_events(arrangement, track.id, to_samples);
                     state.contents = contents(arrangement, track.id, &state.notes, to_samples);
                 }
@@ -530,6 +534,19 @@ fn active_lane(arrangement: &Arrangement, target: AutomationTarget) -> Option<Au
     lane.filter(|lane| lane.is_active()).cloned()
 }
 
+/// The lanes for the instrument of a track that do anything, with the IDs of the parameters.
+fn instrument_lanes(arrangement: &Arrangement, id: u64) -> Vec<(u32, AutomationLane)> {
+    let lanes = arrangement.automation.iter();
+    let lanes = lanes.filter(|lane| lane.is_active());
+    let lanes = lanes.filter_map(|lane| match lane.target {
+        AutomationTarget::InstrumentParam { track_id, param_id } if track_id == id => {
+            Some((param_id, lane.clone()))
+        }
+        _ => None,
+    });
+    lanes.collect()
+}
+
 /// Which time a block covers while playing, for evaluating automation.
 #[derive(Debug, Clone, Copy)]
 struct BlockTime {
@@ -550,7 +567,7 @@ struct PluginState {
 /// A value that can only be reached by whoever has exclusive access to it.
 ///
 /// An `Arc` may only move to another thread if its contents can be shared between threads.
-/// Plugin processors cannot, but there is nothing that a shared reference to this would allow.
+/// The processors of plugins and instruments cannot, but there is nothing that a shared reference to this would allow.
 struct Exclusive<T>(T);
 
 // SAFETY: `&Exclusive` gives no access to the value at all.
@@ -717,6 +734,8 @@ struct TrackState {
     /// Whether it gets what MIDI devices send.
     armed: bool,
     instrument: Option<InstrumentState>,
+    /// With the IDs of the instrument's parameters.
+    instrument_automation: Vec<(u32, AutomationLane)>,
     /// What the instrument plays, in the order of samples.
     notes: Vec<NoteEvent>,
     /// See [`contents`]. Only for tracks with an instrument.
@@ -740,6 +759,7 @@ impl TrackState {
             clips,
             armed: track.armed,
             instrument: None,
+            instrument_automation: Vec::new(),
             notes: Vec::new(),
             contents: 0,
             sends,
@@ -771,9 +791,10 @@ impl TrackState {
                 clip.add_to(segment, input);
             }
         }
-        let instrument = self.instrument.as_mut();
-        let sound =
-            instrument.and_then(|instrument| instrument.render(input, segments, &self.notes));
+        let sound = self.instrument.as_mut().and_then(|instrument| {
+            instrument.automate(time, &self.instrument_automation);
+            instrument.render(input, segments, &self.notes)
+        });
         let plugin = self.strip.plugin.as_mut();
         let processor = plugin.and_then(|plugin| plugin.processor.get_mut().as_mut());
         if let Some(sound) = sound {

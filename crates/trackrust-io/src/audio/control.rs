@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use trackrust_core::arrangement::Track;
 use trackrust_core::message::{
     AudioCommand, AudioEvent, BackendKind, CommandReceiver, EventSender, Preferences,
     ProjectStatus, TelemetryWriter,
@@ -319,8 +318,15 @@ impl Control {
                 track_id,
                 instrument,
             } => {
-                let set = |track: &mut Track| track.instrument = instrument;
-                self.player.edit_track(track_id, set);
+                self.player.set_instrument(track_id, instrument);
+                Ok(())
+            }
+            AudioCommand::SetInstrumentParam {
+                track_id,
+                param_id,
+                value,
+            } => {
+                self.player.set_instrument_param(track_id, param_id, value);
                 Ok(())
             }
             AudioCommand::StartRecord => self.player.start_recording(),

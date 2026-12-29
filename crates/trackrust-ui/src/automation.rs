@@ -21,7 +21,9 @@ use trackrust_core::message::AudioCommand;
 use trackrust_core::mixer::{StripId, gain_to_db};
 use trackrust_core::plugin::ParamInfo;
 
+use crate::action::Action;
 use crate::app::ViewState;
+use crate::instrument_panel;
 use crate::theme::{self, colors};
 use crate::timeline::{COLOR_STRIP, Scale, drag_origin, paint_grid};
 use crate::track_controls::toggle;
@@ -373,11 +375,17 @@ struct Axis {
     bottom: f32,
     /// Whether only whole numbers are valid.
     stepped: bool,
+    logarithmic: bool,
 }
 
 impl Axis {
     fn new(range: Option<ParamRange>, area: Rect) -> Self {
-        let ParamRange { min, max, stepped } = range.unwrap_or_default();
+        let ParamRange {
+            min,
+            max,
+            stepped,
+            logarithmic,
+        } = range.unwrap_or_default();
         Self {
             min,
             // Some plugins have parameters with only one value.
@@ -385,12 +393,17 @@ impl Axis {
             top: area.top() + PADDING,
             bottom: area.bottom() - PADDING,
             stepped,
+            logarithmic,
         }
     }
 
     fn y(&self, value: f64) -> f32 {
-        let part = ((value - self.min) / (self.max - self.min)) as f32;
-        egui::lerp(self.bottom..=self.top, part.clamp(0.0, 1.0))
+        let part = if self.logarithmic {
+            (value / self.min).ln() / (self.max / self.min).ln()
+        } else {
+            (value - self.min) / (self.max - self.min)
+        };
+        egui::lerp(self.bottom..=self.top, (part as f32).clamp(0.0, 1.0))
     }
 
     /// The value at a height. Rounded to as many decimals as can be told apart, and to zero if
@@ -401,6 +414,12 @@ impl Axis {
             return self.min;
         } else if part >= 1.0 {
             return self.max;
+        }
+        if self.logarithmic {
+            // Three digits are as many as can be told apart.
+            let value = self.min * (self.max / self.min).powf(part);
+            let digits = 10.0_f64.powf(2.0 - value.log10().floor());
+            return ((value * digits).round() / digits).clamp(self.min, self.max);
         }
         let range = self.max - self.min;
         let value = self.min + part * range;
@@ -423,6 +442,8 @@ pub(crate) struct ParamRange {
     pub max: f64,
     /// Whether only whole numbers are valid.
     pub stepped: bool,
+    /// Whether equal ratios are equally far apart. All values are above zero then.
+    pub logarithmic: bool,
 }
 
 impl Default for ParamRange {
@@ -431,7 +452,27 @@ impl Default for ParamRange {
             min: 0.0,
             max: 1.0,
             stepped: false,
+            logarithmic: false,
         }
+    }
+}
+
+/// Opens the lane of a parameter. For the windows with parameters, in front of each of them.
+pub(crate) fn automation_button(
+    ui: &mut Ui,
+    view: &ViewState,
+    target: AutomationTarget,
+    name: &str,
+    actions: &mut Vec<Action>,
+) {
+    let button = Button::new("A").selected(view.is_automated(target));
+    if ui
+        .add(button)
+        .accessible_name(format!("Automation of {name}"))
+        .on_hover_text("Shows the automation of this parameter in the timeline")
+        .clicked()
+    {
+        actions.push(Action::ShowAutomation(target));
     }
 }
 
@@ -450,6 +491,12 @@ impl ViewState {
             let owner = lane.target.plugin_param().map(|(owner, _)| owner);
             owner == Some(strip) && lane.is_active()
         })
+    }
+
+    /// Whether any parameter of the instrument of a track does.
+    pub fn has_automated_instrument(&self, track_id: u64) -> bool {
+        let mut lanes = self.arrangement.automation.iter();
+        lanes.any(|lane| lane.target.is_of_instrument(track_id) && lane.is_active())
     }
 
     /// The value that automation gives a parameter right now. `None` if it does not, or if
@@ -481,6 +528,10 @@ impl ViewState {
             AutomationTarget::TrackPluginParam { .. } | AutomationTarget::BusPluginParam { .. } => {
                 self.param_info(target)?.current
             }
+            AutomationTarget::InstrumentParam { track_id, param_id } => {
+                let track = arrangement.track(track_id)?;
+                track.instrument_params.get(param_id)?
+            }
         })
     }
 
@@ -493,10 +544,12 @@ impl ViewState {
     /// `None` if the plugin does not have the parameter, or not yet.
     fn range(&self, target: AutomationTarget) -> Option<ParamRange> {
         if let Some((min, max)) = target.range() {
+            let info = target.instrument_param();
             return Some(ParamRange {
                 min,
                 max,
-                stepped: false,
+                stepped: info.is_some_and(|info| !info.choices.is_empty()),
+                logarithmic: info.is_some_and(|info| info.logarithmic),
             });
         }
         let info = self.param_info(target)?;
@@ -504,6 +557,7 @@ impl ViewState {
             min: info.min,
             max: info.max,
             stepped: info.stepped,
+            logarithmic: false,
         })
     }
 
@@ -524,6 +578,11 @@ impl ViewState {
                     Some(name) if !name.is_empty() => name.to_owned(),
                     _ => format!("Parameter {param_id}"),
                 }
+            }
+            // Tracks have a gain as well.
+            AutomationTarget::InstrumentParam { .. } => {
+                let name = target.instrument_param().map(|info| info.name);
+                format!("Synth {}", name.unwrap_or_default())
             }
         }
     }
@@ -554,6 +613,10 @@ impl ViewState {
                     Some(range) if range.stepped => format!("{value:.0}"),
                     _ => format!("{value:.3}"),
                 }
+            }
+            AutomationTarget::InstrumentParam { .. } => {
+                let info = target.instrument_param();
+                info.map_or(String::new(), |info| instrument_panel::format(info, value))
             }
         }
     }
@@ -601,6 +664,17 @@ pub(crate) fn show_parameters(
         for send in &track.sends {
             let bus_id = send.bus_id;
             entry(ui, AutomationTarget::TrackSendLevel { track_id, bus_id });
+        }
+    }
+    if let StripId::Track(track_id) = strip
+        && let Some(track) = view.arrangement.track(track_id)
+        && let Some(instrument) = track.instrument
+    {
+        ui.separator();
+        ui.weak(instrument.name());
+        for info in instrument.params() {
+            let param_id = info.id;
+            entry(ui, AutomationTarget::InstrumentParam { track_id, param_id });
         }
     }
     if let Some(plugin) = view.loaded_plugins.get(&strip) {
@@ -743,7 +817,12 @@ mod tests {
     fn heights_convert_to_values_and_back() {
         let area = Rect::from_min_size(pos2(0.0, 100.0), vec2(100.0, LANE_HEIGHT));
         let axis = |min, max, stepped| {
-            let range = ParamRange { min, max, stepped };
+            let range = ParamRange {
+                min,
+                max,
+                stepped,
+                logarithmic: false,
+            };
             Axis::new(Some(range), area)
         };
         let gain = axis(-60.0, 6.0206, false);
@@ -766,6 +845,23 @@ mod tests {
         assert!(normal.value(normal.y(0.01)) > 0.0);
         // A parameter with a single value.
         assert_eq!(axis(2.0, 2.0, false).value(area.bottom()), 2.0);
+
+        // A frequency: every octave, and every factor of ten, has the same height.
+        let cutoff = Axis::new(
+            Some(ParamRange {
+                min: 20.0,
+                max: 20_000.0,
+                stepped: false,
+                logarithmic: true,
+            }),
+            area,
+        );
+        assert!((cutoff.y(200.0) - egui::lerp(cutoff.bottom..=cutoff.top, 1.0 / 3.0)).abs() < 1e-3);
+        for value in [20.0, 55.5, 440.0, 2_000.0, 20_000.0] {
+            let found = cutoff.value(cutoff.y(value));
+            assert!((found / value - 1.0).abs() < 0.005, "{found}");
+        }
+        assert_eq!((cutoff.value(0.0), cutoff.value(999.0)), (20_000.0, 20.0));
     }
 
     #[test]

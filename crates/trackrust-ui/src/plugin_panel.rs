@@ -9,6 +9,7 @@ use trackrust_core::plugin::{EditorState, PluginDescriptor};
 
 use crate::action::Action;
 use crate::app::{LoadedPlugin, ViewState};
+use crate::automation::automation_button;
 
 /// Where the window opens, and how large it is: below the first tracks, next to their names.
 const PLACE: ([f32; 2], [f32; 2]) = ([116.0, 220.0], [620.0, 420.0]);
@@ -185,15 +186,7 @@ fn parameters(
                 ui.push_id(param.id, |ui| {
                     ui.horizontal(|ui| {
                         let target = AutomationTarget::param(strip, param.id);
-                        let automate = Button::new("A").selected(view.is_automated(target));
-                        if ui
-                            .add(automate)
-                            .accessible_name(format!("Automation of {}", param.name))
-                            .on_hover_text("Shows the automation of this parameter in the timeline")
-                            .clicked()
-                        {
-                            actions.push(Action::ShowAutomation(target));
-                        }
+                        automation_button(ui, view, target, &param.name, actions);
                         // What automation does is only shown. The value set by hand returns.
                         let mut value = view.automated_value(target).unwrap_or(param.current);
                         let mut slider =

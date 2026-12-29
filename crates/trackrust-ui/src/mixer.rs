@@ -282,7 +282,10 @@ impl Mixer {
                         show_track_name(ui, rows.header, track, selected, actions);
                         let id = strip.egui_id();
                         let chip = id.with("instrument");
-                        commands.extend(instrument_chip(ui, rows.instrument, chip, track));
+                        let rect = rows.instrument;
+                        if instrument_chip(ui, rect, chip, view, track, commands) {
+                            actions.push(Action::ShowInstrument(track.id));
+                        }
                         let ([.., arm], _) = rows.buttons();
                         commands.extend(arm_button(ui, arm, id.with("arm"), track));
                         show_sends(ui, rows.sends, view, track, commands);

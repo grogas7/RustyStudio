@@ -1,10 +1,11 @@
 //! How the notes of a track are played. See the [module](super) above for the rules.
 
 use crate::arrangement::Arrangement;
+use crate::automation::AutomationLane;
 use crate::instrument::InstrumentProcessor;
 use crate::midi::MidiEvent;
 
-use super::{MAX_BLOCK_FRAMES, Segments};
+use super::{BlockTime, Exclusive, MAX_BLOCK_FRAMES, Segments};
 
 /// The beginning or the end of a note.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -61,7 +62,7 @@ pub(super) fn note_events(
 pub(super) struct InstrumentState {
     instance: u64,
     /// `None` until the snapshot has taken it over from the previous one.
-    processor: Option<Box<InstrumentProcessor>>,
+    processor: Exclusive<Option<Box<InstrumentProcessor>>>,
     /// Whether it has been removed, and fades out within the next block.
     leaving: bool,
     /// Its sound together with that of the clips. Interleaved stereo, [`MAX_BLOCK_FRAMES`] long.
@@ -72,21 +73,21 @@ impl InstrumentState {
     pub fn new(instance: u64, processor: Option<Box<InstrumentProcessor>>, leaving: bool) -> Self {
         Self {
             instance,
-            processor,
+            processor: Exclusive(processor),
             leaving,
             sound: vec![0.0; MAX_BLOCK_FRAMES * 2],
         }
     }
 
     pub fn into_processor(self) -> Option<(u64, Box<InstrumentProcessor>)> {
-        Some((self.instance, self.processor?))
+        Some((self.instance, self.processor.0?))
     }
 
     /// Takes the instrument over from the previous snapshot if it is the same one. The notes that
     /// sound go on, unless they are to be `released`.
     pub fn take_over(&mut self, old: &mut Self, released: bool) {
-        if self.instance == old.instance && self.processor.is_none() {
-            std::mem::swap(&mut self.processor, &mut old.processor);
+        if self.instance == old.instance && self.processor.get_mut().is_none() {
+            std::mem::swap(self.processor.get_mut(), old.processor.get_mut());
             if released {
                 self.release();
             }
@@ -95,14 +96,27 @@ impl InstrumentState {
 
     /// Lets go of all notes.
     pub fn release(&mut self) {
-        if let Some(processor) = &mut self.processor {
+        if let Some(processor) = self.processor.get_mut() {
             processor.all_notes_off();
         }
     }
 
     pub fn play(&mut self, event: MidiEvent) {
-        if let Some(processor) = &mut self.processor {
+        if let Some(processor) = self.processor.get_mut() {
             processor.handle(event);
+        }
+    }
+
+    /// Evaluates the automation for the next block. See the [module](super) above.
+    pub fn automate(&mut self, time: Option<BlockTime>, lanes: &[(u32, AutomationLane)]) {
+        let (Some(time), Some(processor)) = (time, self.processor.get_mut()) else {
+            return;
+        };
+        for (param_id, lane) in lanes {
+            if let Some(value) = lane.value_at(time.end) {
+                let start = time.jumped.then(|| lane.value_at(time.start)).flatten();
+                processor.automate(*param_id, value, start);
+            }
         }
     }
 
@@ -114,10 +128,11 @@ impl InstrumentState {
         segments: Segments,
         notes: &[NoteEvent],
     ) -> Option<&[f32]> {
-        let processor = self.processor.as_mut()?;
+        let processor = self.processor.get_mut().as_mut()?;
         let sound = self.sound.get_mut(..clips.len() * 2)?;
         sound.fill(0.0);
         let (block, _) = sound.as_chunks_mut::<2>();
+        processor.begin_block(block.len());
         // New notes would only be cut off again.
         let notes = if self.leaving { &[] } else { notes };
         play(processor, segments, notes, block);

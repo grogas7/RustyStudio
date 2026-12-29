@@ -56,6 +56,8 @@ pub(crate) enum Action {
     LoadPlugin(PluginDescriptor),
     /// Opens the window for the plugin of a track or bus.
     ShowPlugins(StripId),
+    /// Opens the window for the instrument of a track, or brings it to the front.
+    ShowInstrument(u64),
     /// Shows or hides the automation lane of a track, a bus or the master.
     ToggleAutomation(Owner),
     /// Shows the automation of a parameter.

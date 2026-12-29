@@ -6,7 +6,8 @@ use super::*;
 use crate::arrangement::{Snap, SnapGrid, TimeSelection};
 use crate::automation::{AutomationLane, AutomationPoint, AutomationTarget};
 use crate::files::tests::TestFolder;
-use crate::instrument::InstrumentRef;
+use crate::instrument::synth::CUTOFF;
+use crate::instrument::{InstrumentRef, Waveform};
 use crate::midi::MidiClip;
 use crate::mixer::Send;
 use crate::plugin::{PluginDescriptor, PluginFormat};
@@ -53,7 +54,17 @@ fn arrangement(audio: PathBuf) -> Arrangement {
     let track = &mut arrangement.tracks[1];
     track.mute = true;
     track.armed = true;
-    track.instrument = Some(InstrumentRef::TestSynth);
+    track.instrument = Some(InstrumentRef::Synth);
+    track.instrument_params = SynthParams {
+        waveform: Waveform::Square,
+        attack: 0.05,
+        decay: 0.3,
+        sustain: 0.45,
+        release: 1.25,
+        cutoff: 1_234.5,
+        resonance: 0.6,
+        gain: 0.35,
+    };
     arrangement.buses[0].gain_db = -3.2;
     arrangement.buses[0].plugin = Some(plugin("Reverb"));
     arrangement.master.gain = 0.8;
@@ -98,6 +109,14 @@ fn arrangement(audio: PathBuf) -> Arrangement {
             target: AutomationTarget::param(StripId::Bus(2), 7),
             points: vec![point(1.0, 12_345.678)],
             enabled: false,
+        },
+        AutomationLane {
+            target: AutomationTarget::InstrumentParam {
+                track_id: 5,
+                param_id: CUTOFF,
+            },
+            points: vec![point(0.0, 200.0), point(8.0, 12_000.0)],
+            enabled: true,
         },
     ];
     arrangement.unused_clip_id = 7;
@@ -181,6 +200,9 @@ fn the_file_can_be_read_by_people() {
     for part in [
         "name: \"Track 1\"",
         "instrument: Some(TestSynth)",
+        "waveform: Square",
+        "cutoff: 1234.5",
+        "target: InstrumentParam(",
         "strip: Track(1)",
         "state_method: NativeState",
         "state: \"AAH+/w==\"",
@@ -279,6 +301,13 @@ fn nonsense_is_refused() {
         ("length_beats: 2.5", "length_beats: 1e300"),
         ("sample_rate: 48000", "sample_rate: 0"),
         ("pitch: 64", "pitch: 128"),
+        ("cutoff: 1234.5", "cutoff: NaN"),
+        // A track without an instrument, and a parameter that no instrument has.
+        (
+            "InstrumentParam(\n                    track_id: 5",
+            "InstrumentParam(track_id: 1",
+        ),
+        ("param_id: 5,", "param_id: 55,"),
         ("start_beat: 1.7", "start_beat: NaN"),
         // Automation of a plugin that is not there, and points in the wrong order.
         ("target: BusPluginParam", "target: TrackPluginParam"),
@@ -316,6 +345,11 @@ fn values_beyond_their_limits_are_corrected() {
     );
     let project = with("value: -6.0", "value: -999.0").unwrap();
     assert_eq!(project.arrangement.automation[0].points[0].value, -60.0);
+    let params = |project: Project| project.arrangement.tracks[1].instrument_params;
+    let project = with("resonance: 0.6", "resonance: 6.0").unwrap();
+    assert_eq!(params(project).resonance, 1.0);
+    let project = with("attack: 0.05", "attack: -1.0").unwrap();
+    assert_eq!(params(project).attack, 0.001);
     // The loop in the wrong direction.
     let project = with("start: 1.0,", "start: 9.0,").unwrap();
     let range = project.arrangement.loop_range.unwrap();
@@ -361,4 +395,24 @@ fn plugin_states_survive_either_way() {
         ..saved
     };
     assert_eq!(damaged.to_state(), None);
+}
+
+/// Instruments did not have any settings when the format was new. Their files still sound the
+/// same, and that is why this did not take a new version.
+#[test]
+fn projects_without_settings_for_instruments_have_the_defaults() {
+    let text = text();
+    let start = text.find("instrument_params: (").unwrap();
+    let end = start + text[start..].find("),").unwrap() + 2;
+    let old = format!("{}{}", &text[..start], &text[end..]);
+    let project = Project::parse(&old).unwrap();
+    let track = &project.arrangement.tracks[1];
+    assert_eq!(track.instrument, Some(InstrumentRef::Synth));
+    assert_eq!(track.instrument_params, SynthParams::default());
+    // The same goes for a single one.
+    let project = with("sustain: 0.45,", "").unwrap();
+    let params = project.arrangement.tracks[1].instrument_params;
+    assert_eq!((params.sustain, params.gain), (0.7, 0.35));
+    // Defaults are not written at all, so the other track has none.
+    assert_eq!(text.matches("instrument_params").count(), 1);
 }

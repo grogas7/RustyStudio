@@ -343,7 +343,17 @@ impl Window {
                 AudioCommand::SetTrackInstrument {
                     track_id,
                     instrument,
-                } => arrangement.track_mut(*track_id).unwrap().instrument = *instrument,
+                } => {
+                    arrangement.set_instrument(*track_id, *instrument);
+                }
+                AudioCommand::SetInstrumentParam {
+                    track_id,
+                    param_id,
+                    value,
+                } => {
+                    let track = arrangement.track_mut(*track_id).unwrap();
+                    assert!(track.instrument_params.set(*param_id, *value));
+                }
                 AudioCommand::RemoveBus { bus_id } => {
                     arrangement.remove_bus(*bus_id).unwrap();
                 }
@@ -378,6 +388,11 @@ impl Window {
         self.frame(Vec::new());
         self.frame(Vec::new());
         commands
+    }
+
+    /// The commands since the last call, without carrying them out.
+    fn sent_commands(&mut self) -> Vec<AudioCommand> {
+        self.commands.try_iter().collect()
     }
 
     fn scan(&mut self) -> Vec<PluginDescriptor> {
@@ -500,7 +515,10 @@ fn keys_zoom_jump_and_quit() {
     window.key(Modifiers::NONE, Key::F5);
     assert!(window.shows("clip1.wav") && window.shows("clip2.wav"));
     let fit = left(&window);
-    window.app.perform(Action::Zoom(Zoom::Out), &mut Vec::new());
+    let ctx = window.ctx.clone();
+    window
+        .app
+        .perform(&ctx, Action::Zoom(Zoom::Out), &mut Vec::new());
     window.click("Zoom to fit");
     assert_eq!(left(&window), fit);
     window.carry_out();
@@ -807,6 +825,7 @@ fn is_purple(color: Color32) -> bool {
 }
 
 mod automation_tests;
+mod instrument_tests;
 mod midi_tests;
 mod mixer_tests;
 mod project_tests;

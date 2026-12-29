@@ -64,6 +64,8 @@ pub(crate) enum Request {
     SelectTrack(u64),
     /// Select the track and choose a plugin for it.
     ShowPlugins(u64),
+    /// Select the track and show the parameters of its instrument.
+    ShowInstrument(u64),
     /// Select the track and edit the notes of one of its clips.
     EditNotes {
         track_id: u64,
@@ -923,6 +925,9 @@ fn show_row(
     match request {
         Some(track_controls::Request::ShowPlugins) => {
             return Some(Request::ShowPlugins(track.id));
+        }
+        Some(track_controls::Request::ShowInstrument) => {
+            return Some(Request::ShowInstrument(track.id));
         }
         Some(track_controls::Request::ToggleAutomation) => automation.toggle(owner),
         None => {}

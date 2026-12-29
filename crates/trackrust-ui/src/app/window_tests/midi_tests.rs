@@ -34,7 +34,7 @@ impl Window {
             name: "Melody".into(),
             notes: notes.to_vec(),
         });
-        window.arrangement.tracks[2].instrument = Some(InstrumentRef::TestSynth);
+        window.arrangement.tracks[2].instrument = Some(InstrumentRef::Synth);
         window.report();
         window.frame(Vec::new());
         window.double_click("Melody");
@@ -127,14 +127,14 @@ fn a_new_clip_gets_an_instrument_and_opens() {
     };
     let instrument = AudioCommand::SetTrackInstrument {
         track_id: 2,
-        instrument: Some(InstrumentRef::TestSynth),
+        instrument: Some(InstrumentRef::Synth),
     };
     assert_eq!(window.carry_out(), [instrument, add("MIDI 1")]);
     let clip = &window.app.view.arrangement.midi_clips[0];
     assert_eq!((clip.id, clip.track_id), (3, 2));
     assert_eq!(window.app.piano_roll.clip_id(), Some(3));
     assert!(window.app.timeline.editor.is_selected(3));
-    assert!(window.shows("Double-click to add a note") && window.shows("Test Synth"));
+    assert!(window.shows("Double-click to add a note") && window.shows("Synth"));
 
     // The key does the same. The track has an instrument already.
     window.key(Modifiers::NONE, Key::G);
@@ -146,7 +146,7 @@ fn a_new_clip_gets_an_instrument_and_opens() {
     assert!(!window.app.piano_roll.is_open());
     assert!(!window.shows("Double-click to add a note"));
     let track = window.app.view.arrangement.track(2).unwrap();
-    assert_eq!(track.instrument, Some(InstrumentRef::TestSynth));
+    assert_eq!(track.instrument, Some(InstrumentRef::Synth));
 }
 
 #[test]
@@ -533,19 +533,22 @@ fn the_mixer_shows_and_changes_the_instrument() {
     let notes: Vec<Pos2> = window.places("♪")[4..].to_vec();
     assert_eq!(notes.len(), 4);
     window.click_at(notes[0]);
-    window.click("Test Synth");
+    window.click("TrackRust Synth");
     let set = |instrument| AudioCommand::SetTrackInstrument {
         track_id: 1,
         instrument,
     };
     let chosen = window.carry_out();
-    assert_eq!(chosen.last(), Some(&set(Some(InstrumentRef::TestSynth))));
+    assert_eq!(chosen.last(), Some(&set(Some(InstrumentRef::Synth))));
     // In both places.
-    assert_eq!(window.places("Test Synth").len(), 2);
+    assert_eq!(window.places("Synth").len(), 2);
+    // From now on, the chip opens the window of the instrument, where it can be changed.
     window.click_at(notes[0]);
+    assert!(window.shows("Track 1 — TrackRust Synth"));
+    window.click("TrackRust Synth");
     window.click("No Instrument");
     assert_eq!(window.carry_out(), [set(None)]);
-    assert!(!window.shows("Test Synth"));
+    assert!(!window.shows("Synth") && !window.shows("Track 1 — TrackRust Synth"));
 }
 
 #[test]

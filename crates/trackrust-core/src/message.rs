@@ -94,6 +94,12 @@ pub enum AudioCommand {
         track_id: u64,
         instrument: Option<InstrumentRef>,
     },
+    /// Changes a parameter of the instrument of a track. Not an edit, like those of plugins.
+    SetInstrumentParam {
+        track_id: u64,
+        param_id: u32,
+        value: f64,
+    },
     /// How loud the sum of all tracks is. Not an edit, like the settings of a track.
     SetMasterGain(f32),
     /// Turns the limiter of the master on or off.
@@ -213,6 +219,7 @@ impl AudioCommand {
             | Self::SetTrackSolo { .. }
             | Self::SetTrackArmed { .. }
             | Self::SetTrackInstrument { .. }
+            | Self::SetInstrumentParam { .. }
             | Self::SetMasterGain(_)
             | Self::SetLimiter(_)
             | Self::AddBus { .. }
@@ -281,7 +288,8 @@ impl AudioCommand {
             | Self::SaveProject { .. }
             | Self::CloseProject
             | Self::SetPreferences(_) => None,
-            // Go to the audio thread as part of a snapshot, see the `mixer` module.
+            // Go to the audio thread as part of a snapshot, see the `mixer` module, or through a
+            // queue of their own.
             Self::Edit(_)
             | Self::Undo
             | Self::Redo
@@ -293,6 +301,7 @@ impl AudioCommand {
             | Self::SetTrackSolo { .. }
             | Self::SetTrackArmed { .. }
             | Self::SetTrackInstrument { .. }
+            | Self::SetInstrumentParam { .. }
             | Self::SetMasterGain(_)
             | Self::SetLimiter(_)
             | Self::AddBus { .. }
@@ -756,7 +765,7 @@ mod tests {
             },
             AudioCommand::SetTrackInstrument {
                 track_id: 1,
-                instrument: Some(InstrumentRef::TestSynth),
+                instrument: Some(InstrumentRef::Synth),
             },
             AudioCommand::SetMasterGain(0.5),
             AudioCommand::SetLimiter(true),

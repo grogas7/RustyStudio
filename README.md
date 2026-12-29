@@ -8,7 +8,7 @@ interface. It is in early development: so far it arranges and edits WAV files an
 tracks in a zoomable timeline, with undo, and mixes them: tracks and buses with sends in between,
 each with a gain, pan, mute, solo and one CLAP or VST3 effect plugin, and a master with a limiter.
 All of that, and the parameters of plugins, can be automated. Notes are drawn in a piano roll or
-recorded from a MIDI keyboard, and played by a simple built-in synthesizer. Projects can be saved,
+recorded from a MIDI keyboard, and played by a built-in subtractive synthesizer. Projects can be saved,
 including the settings of their plugins, and there is a copy to go back to after a crash.
 
 See the [roadmap](docs/ROADMAP.md) for the planned milestones.
@@ -87,7 +87,8 @@ mixer. Their lanes are below all tracks.
 - Double-click to add a point, drag it to move it, and right-click it to delete it. Points snap
   to the grid if **Snap** is on. Escape cancels a drag. All of this can be undone.
 - The button at the left end chooses the parameter: gain, pan, the level of a send, or anything
-  that the plugin offers. The **A** in front of a parameter in the plugin window leads there too.
+  that the instrument or the plugin offers. The **A** in front of a parameter in their windows leads
+  there too.
 - A purple dot marks every control that is automated. While playing, it shows and follows the
   curve, whatever you have set. Your own setting returns when playback stops. Moving the fader
   in the meantime changes that setting.
@@ -98,9 +99,14 @@ mixer. Their lanes are below all tracks.
 - **Insert new MIDI clip** in the panel on the left, or G, adds a clip of four bars to the
   selected track, at the playhead, and opens its notes in the MIDI editor below the timeline. A
   double click on a MIDI clip opens them again.
-- The track needs an instrument to be heard. So far there is only the **Test Synth**, which a new
-  clip brings along. The field with the ♪ in the row of the track and in the mixer changes it. Its
-  sound goes through the track's plugin, fader and sends, like that of a WAV file.
+- The track needs an instrument to be heard. So far there is only the **TrackRust Synth**, which a
+  new clip brings along. Its sound goes through the track's plugin, fader and sends, like that of a
+  WAV file.
+- The field with the ♪ in the row of the track and in the mixer opens the window of the instrument,
+  or offers a choice if there is none. Every track has its own window.
+- The synth has four waveforms, an envelope (attack, decay, sustain and release), a low-pass filter
+  with cutoff and resonance, and a gain. Notes that sound already follow every change. Type a value
+  such as `250 ms` or `1.2 kHz` for an exact one.
 - In the MIDI editor, double-click to add a note. Drag it to move it, in time and to other
   pitches, and drag its right end to change its length. Click with Ctrl or Shift to select several.
   The bar above has the velocity of the selected notes. Everything snaps to the same grid as clips,
@@ -163,7 +169,8 @@ which becomes a clip on each of them.
 
 The same commands are in the menu of a clip. Right-click an empty lane to paste there. Undo
 covers clips, notes, tracks, automation, tempo, loop range and snapping, but nothing in the mixer:
-neither the settings of tracks, buses and the master, nor sends, plugins and instruments.
+neither the settings of tracks, buses and the master, nor sends, plugins and instruments. Taking an
+instrument away also removes its settings and its automation for good.
 
 ### Plugins
 

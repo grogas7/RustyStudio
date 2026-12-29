@@ -13,7 +13,7 @@ use std::time::Duration;
 use trackrust_core::arrangement::{Arrangement, Clip, Track, peaks, samples_to_beats};
 use trackrust_core::automation::AutomationTarget;
 use trackrust_core::edit::EditCommand;
-use trackrust_core::instrument::{InstrumentProcessor, InstrumentRef};
+use trackrust_core::instrument::{InstrumentControl, InstrumentProcessor, InstrumentRef};
 use trackrust_core::master::Master;
 use trackrust_core::message::{
     BackendKind, DeviceInfo, Preferences, Recorded, RtCommand, TelemetryWriter, midi_input_channel,
@@ -98,11 +98,13 @@ pub struct Player {
     load_plugin: Box<LoadPlugin>,
 }
 
-/// An instrument in use. Unlike a plugin, it has nothing that stays on this thread.
+/// An instrument in use.
 struct LoadedInstrument {
     /// Tells the instrument apart from others that were on the same track before.
     instance: u64,
     kind: InstrumentRef,
+    /// Sends the values of its parameters to the audio thread.
+    control: InstrumentControl,
     /// While it is not in a snapshot.
     processor: Option<Box<InstrumentProcessor>>,
 }
@@ -325,6 +327,39 @@ impl Player {
         if let Some(track) = self.arrangement.track_mut(track_id) {
             edit(track);
             self.changed();
+        }
+    }
+
+    /// Gives a track another instrument, or takes it away. This cannot be undone either, and
+    /// neither can the loss of what the user has set for the previous one, and of its automation.
+    pub fn set_instrument(&mut self, track_id: u64, instrument: Option<InstrumentRef>) {
+        if self.arrangement.set_instrument(track_id, instrument) {
+            self.forget_automation(|target| target.is_of_instrument(track_id));
+            self.changed();
+        }
+    }
+
+    /// Changes a parameter of the instrument of a track, if it has one with such a parameter.
+    ///
+    /// The audio thread does not get a new snapshot for this. All that it gets is the new value,
+    /// through the queue of the instrument.
+    pub fn set_instrument_param(&mut self, track_id: u64, param_id: u32, value: f64) {
+        let Some(track) = self.arrangement.track_mut(track_id) else {
+            return;
+        };
+        if track.instrument.is_some() && track.instrument_params.set(param_id, value) {
+            self.project.touch();
+            self.arrangement_changed = true;
+            self.send_instrument_params();
+        }
+    }
+
+    /// Sends all values that the audio thread does not know yet.
+    fn send_instrument_params(&mut self) {
+        for (track_id, instrument) in &mut self.instruments {
+            if let Some(track) = self.arrangement.track(*track_id) {
+                instrument.control.send(&track.instrument_params);
+            }
         }
     }
 
@@ -688,6 +723,8 @@ impl Player {
     /// have changed.
     pub fn update(&mut self) -> Vec<StripId> {
         self.sync();
+        // Usually there is nothing left to do, unless a queue was full.
+        self.send_instrument_params();
         self.drop_unused_audio();
         for plugin in self.parked.values_mut() {
             plugin.slot.update();
@@ -785,10 +822,13 @@ impl Player {
             if let Some(kind) = track.instrument {
                 self.instruments.entry(track.id).or_insert_with(|| {
                     self.next_instance += 1;
+                    let params = &track.instrument_params;
+                    let (control, processor) = InstrumentProcessor::new(kind, params, sample_rate);
                     LoadedInstrument {
                         instance: self.next_instance - 1,
                         kind,
-                        processor: Some(Box::new(InstrumentProcessor::new(kind, sample_rate))),
+                        control,
+                        processor: Some(processor),
                     }
                 });
             }
@@ -1023,6 +1063,9 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::thread;
     use trackrust_core::edit::{Clipboard, EditError};
+    use trackrust_core::instrument::synth::{
+        ATTACK, CUTOFF, DECAY, GAIN, RELEASE, RESONANCE, WAVEFORM,
+    };
     use trackrust_core::master::LIMITER_CEILING;
     use trackrust_core::message::{Telemetry, TelemetryReader, telemetry_channel};
     use trackrust_core::midi::{MAX_MIDI_QUEUE, MIN_NOTE_BEATS, MidiEvent, MidiNote};
@@ -2009,9 +2052,8 @@ mod tests {
     impl Fixture {
         /// Gives a track the synthesizer, and arms it if that is wanted.
         fn add_synth(&mut self, track_id: u64, armed: bool) {
-            self.player.edit_track(track_id, |track| {
-                track.instrument = Some(InstrumentRef::TestSynth);
-            });
+            self.player
+                .set_instrument(track_id, Some(InstrumentRef::Synth));
             self.player.arm_track(track_id, armed).unwrap();
             self.settle();
         }
@@ -2271,9 +2313,7 @@ mod tests {
         assert!((218..=221).contains(&crossings.count()));
 
         // It fades out, and nothing of it is left. The track comes back with a new one.
-        fixture
-            .player
-            .edit_track(1, |track| track.instrument = None);
+        fixture.player.set_instrument(1, None);
         let mut end = fixture.render();
         end.insert(0, *sound.last().unwrap());
         let step = largest_step(&end);
@@ -2382,6 +2422,169 @@ mod tests {
         let [expected_left, expected_right] = reference.render_sides();
         assert!(louder(&left, &expected_left).abs() < 0.01);
         assert!(louder(&right, &expected_right).abs() < 0.01);
+    }
+
+    fn param(track_id: u64, param_id: u32) -> AutomationTarget {
+        AutomationTarget::InstrumentParam { track_id, param_id }
+    }
+
+    /// The sliders of the synthesizer change how a note sounds. Everything that they do not
+    /// change stays the same to the sample, and there is no new snapshot in between.
+    #[test]
+    fn moving_the_sliders_of_an_instrument_does_not_cut_notes() {
+        let mut reference = playing_two_notes();
+        let mut fixture = playing_two_notes();
+        // Has nothing to do with a note that is in its sustain already.
+        for step in 0..60 {
+            let part = f64::from(step) / 60.0;
+            let (param_id, value) = match step % 3 {
+                0 => (ATTACK, 2.0 * part),
+                1 => (DECAY, 2.0 * part),
+                _ => (RELEASE, 0.001),
+            };
+            fixture.player.set_instrument_param(1, param_id, value);
+            // There is no snapshot on its way, and none that waits to be sent.
+            let player = &mut fixture.player;
+            assert!(!player.snapshot_outdated && player.engine.is_ready_for_snapshot());
+            assert_eq!(fixture.render_sides(), reference.render_sides(), "{step}");
+            fixture.player.update();
+        }
+        // The gain changes the level by as much as it says, while it is moving as well.
+        for step in 0..60 {
+            let gain = 0.8 - f64::from(step) / 100.0;
+            fixture.player.set_instrument_param(1, GAIN, gain);
+            // There is no snapshot on its way, and none that waits to be sent.
+            let player = &mut fixture.player;
+            assert!(!player.snapshot_outdated && player.engine.is_ready_for_snapshot());
+            let [left, right] = fixture.render_sides();
+            let [expected_left, expected_right] = reference.render_sides();
+            let change = louder(&left, &expected_left) - 20.0 * (gain as f32 / 0.8).log10();
+            assert!(change.abs() < 0.5, "{change} dB at {gain}");
+            assert_eq!(right, expected_right, "{step}");
+            fixture.player.update();
+        }
+        // It cuts off nothing on the way to another waveform and a lower cutoff, and back.
+        for (param_id, value) in [
+            (WAVEFORM, 1.0),
+            (CUTOFF, 300.0),
+            (RESONANCE, 0.8),
+            (RESONANCE, 0.0),
+            (CUTOFF, 20_000.0),
+            (WAVEFORM, 0.0),
+            (GAIN, 0.8),
+        ] {
+            fixture.player.set_instrument_param(1, param_id, value);
+            for _ in 0..4 {
+                let [left, _] = fixture.render_sides();
+                assert!(rms(&left) > 0.01, "{param_id}");
+                reference.render_sides();
+                fixture.player.update();
+            }
+        }
+        let [left, _] = fixture.render_sides();
+        let [expected, _] = reference.render_sides();
+        assert!(louder(&left, &expected).abs() < 0.01);
+    }
+
+    #[test]
+    fn the_parameters_of_an_instrument_belong_to_it() {
+        let mut fixture = player(&[8_000, 16_000]);
+        // Without an instrument, there is nothing to set.
+        fixture.player.set_instrument_param(1, GAIN, 0.3);
+        fixture.player.set_instrument_param(99, GAIN, 0.3);
+        let params = |fixture: &Fixture| fixture.player.arrangement().tracks[0].instrument_params;
+        assert!(params(&fixture).is_default());
+        fixture.add_synth(1, true);
+        fixture.player.set_instrument_param(1, GAIN, 7.0);
+        fixture.player.set_instrument_param(1, 99, 0.3);
+        assert_eq!(params(&fixture).gain, 1.0);
+        fixture.player.set_instrument_param(1, GAIN, 0.4);
+        assert!(!fixture.player.history().0);
+
+        // How loud a note is after its decay, compared to the default gain.
+        let level = |fixture: &mut Fixture| {
+            fixture.inject(&[on(69, 127)]);
+            for _ in 0..40 {
+                fixture.run();
+                fixture.player.update();
+            }
+            let level = fixture.run().peak / centred(0.25 * 0.7);
+            fixture.inject(&[off(69)]);
+            fixture.settle();
+            level
+        };
+        assert!((level(&mut fixture) - 0.5).abs() < 0.01);
+        // Another device takes a new instrument, which knows all of it.
+        fixture.switch().unwrap();
+        assert!((level(&mut fixture) - 0.5).abs() < 0.01);
+        // So does a track that comes back.
+        fixture.edit(EditCommand::RemoveTrack { track_id: 1 });
+        fixture.settle();
+        fixture.player.undo().unwrap();
+        fixture.settle();
+        assert!((level(&mut fixture) - 0.5).abs() < 0.01);
+
+        // With the instrument, everything about it goes, and undoing does not bring it back.
+        for target in [param(1, CUTOFF), AutomationTarget::TrackPan(1)] {
+            fixture.edit(EditCommand::AddAutomationPoint {
+                target,
+                beat: 0.0,
+                value: 0.5,
+            });
+        }
+        fixture.player.set_instrument(1, None);
+        fixture.player.set_instrument(1, Some(InstrumentRef::Synth));
+        assert!(params(&fixture).is_default());
+        let targets = |fixture: &Fixture| -> Vec<AutomationTarget> {
+            let lanes = fixture.player.arrangement().automation.iter();
+            lanes.map(|lane| lane.target).collect()
+        };
+        assert_eq!(targets(&fixture), [AutomationTarget::TrackPan(1)]);
+        fixture.player.undo().unwrap();
+        assert!(targets(&fixture).is_empty());
+        // The curve of the instrument is not in the history any more.
+        assert_eq!(fixture.player.history(), (false, true));
+        fixture.player.redo().unwrap();
+        assert_eq!(targets(&fixture), [AutomationTarget::TrackPan(1)]);
+        assert_eq!(fixture.player.history(), (true, false));
+        // Both happened before the audio thread got to see any of it.
+        fixture.settle();
+        assert!((level(&mut fixture) - 1.0).abs() < 0.01);
+        // Choosing the same one again changes nothing.
+        fixture.player.set_instrument_param(1, GAIN, 0.4);
+        fixture.player.set_instrument(1, Some(InstrumentRef::Synth));
+        assert_eq!(params(&fixture).gain, 0.4);
+    }
+
+    /// While playing, the curve has the parameter. The value that the user sets waits.
+    #[test]
+    fn automation_of_an_instrument_gives_the_manual_value_back() {
+        let mut fixture = playing_two_notes();
+        let mut reference = playing_two_notes();
+        let change = |fixture: &mut Fixture, reference: &mut Fixture| {
+            for fixture in [&mut *fixture, &mut *reference] {
+                fixture.settle();
+            }
+            let [left, _] = fixture.render_sides();
+            let [expected, _] = reference.render_sides();
+            louder(&left, &expected)
+        };
+        fixture.edit(EditCommand::AddAutomationPoint {
+            target: param(1, GAIN),
+            beat: 0.0,
+            value: 0.4,
+        });
+        let half = 20.0 * 0.5_f32.log10();
+        assert!((change(&mut fixture, &mut reference) - half).abs() < 0.1);
+        fixture.player.set_instrument_param(1, GAIN, 0.2);
+        assert!((change(&mut fixture, &mut reference) - half).abs() < 0.1);
+        fixture.edit(EditCommand::SetAutomationEnabled {
+            target: param(1, GAIN),
+            enabled: false,
+        });
+        assert!((change(&mut fixture, &mut reference) - 2.0 * half).abs() < 0.1);
+        let params = fixture.player.arrangement().tracks[0].instrument_params;
+        assert_eq!(params.gain, 0.2);
     }
 
     /// Choosing a track does not even take a new snapshot.

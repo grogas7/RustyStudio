@@ -29,8 +29,13 @@
 //!
 //! # Versions
 //!
-//! `format_version` goes up whenever older versions of the program could misunderstand the file.
-//! They refuse to open it then. Newer versions convert older files, see `migrate`.
+//! `format_version` goes up whenever the meaning of a file changes. Older versions of the program
+//! refuse to open it then. Newer versions convert older files, see `migrate`.
+//!
+//! Something new does not need another version as long as a file without it still means the same.
+//! That is why the settings of instruments, which version 1 did not have at first, are only
+//! written if they are different from their defaults: without them, an instrument sounds as it
+//! always has.
 
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
@@ -44,6 +49,7 @@ use serde_derive::{Deserialize, Serialize};
 use crate::arrangement::{Arrangement, Clip, ClipRef, MAX_BPM, MIN_BPM};
 use crate::automation::{MAX_AUTOMATION_LANES, MAX_POINTS_PER_LANE};
 use crate::files::{path_inside, to_ron, unix_time, without_mark, write_atomically};
+use crate::instrument::SynthParams;
 use crate::midi::{MAX_NOTES_PER_CLIP, MidiNote};
 use crate::mixer::{MAX_BUSES, MAX_SENDS_PER_TRACK, MAX_SENDS_TOTAL, MAX_TRACKS, StripId};
 use crate::plugin::{PluginState, PluginStateData};
@@ -240,6 +246,12 @@ fn tidy(arrangement: &mut Arrangement) -> Result<(), String> {
     for track in &mut arrangement.tracks {
         track.set_gain(track.gain);
         track.set_pan(track.pan);
+        let params = track.instrument_params;
+        for info in SynthParams::INFO {
+            let value = params.get(info.id).unwrap_or(info.default);
+            check(!value.is_nan(), "an instrument")?;
+            track.instrument_params.set(info.id, value);
+        }
         check(track.gain.is_finite() && track.pan.is_finite(), "a track")?;
         for send in &mut track.sends {
             send.set_level_db(send.level_db);

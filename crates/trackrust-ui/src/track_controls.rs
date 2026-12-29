@@ -4,8 +4,8 @@
 
 use egui::text::LayoutJob;
 use egui::{
-    Align2, Button, Color32, CursorIcon, DragValue, FontId, Id, Popup, Rect, Response, Role, Sense,
-    Stroke, StrokeKind, Ui, UiBuilder, WidgetInfo, accesskit, pos2, vec2,
+    Align2, Color32, CursorIcon, DragValue, FontId, Id, Popup, Rect, Response, Role, Sense, Stroke,
+    StrokeKind, Ui, UiBuilder, WidgetInfo, accesskit, pos2, vec2,
 };
 use trackrust_core::arrangement::{MAX_GAIN, Track};
 use trackrust_core::automation::AutomationTarget;
@@ -15,6 +15,7 @@ use trackrust_core::mixer::{MAX_DB, SILENCE_DB, StripId, db_to_gain, gain_to_db}
 
 use crate::app::ViewState;
 use crate::icons;
+use crate::instrument_panel::choose_instrument;
 use crate::theme::{self, colors};
 use crate::widgets::icon;
 
@@ -61,6 +62,7 @@ impl Columns {
 /// What a track's controls ask for, apart from the commands.
 pub(crate) enum Request {
     ShowPlugins,
+    ShowInstrument,
     ToggleAutomation,
 }
 
@@ -117,12 +119,10 @@ pub(crate) fn show(
     if view.has_automated_params(strip) {
         mark_automated(ui, plugin);
     }
-    commands.extend(instrument_chip(
-        ui,
-        instrument,
-        id.with("instrument"),
-        track,
-    ));
+    let id_of_chip = id.with("instrument");
+    if instrument_chip(ui, instrument, id_of_chip, view, track, commands) {
+        request = Some(Request::ShowInstrument);
+    }
 
     let (pan_rect, gain_rect) = fader.split_top_bottom_at_y(fader.top() + PAN_HEIGHT);
     let target = AutomationTarget::pan(strip);
@@ -236,8 +236,16 @@ pub(crate) fn plugin_chip(
     response
 }
 
-/// Shows the instrument of a track, and lets the user choose another one from a menu.
-pub(crate) fn instrument_chip(ui: &Ui, rect: Rect, id: Id, track: &Track) -> Option<AudioCommand> {
+/// Shows the instrument of a track. Without one, a click opens a menu to choose one. Otherwise this
+/// returns whether the user wants to see its parameters.
+pub(crate) fn instrument_chip(
+    ui: &Ui,
+    rect: Rect,
+    id: Id,
+    view: &ViewState,
+    track: &Track,
+    commands: &mut Vec<AudioCommand>,
+) -> bool {
     let name = track.instrument.map_or("None", InstrumentRef::name);
     let response = ui.interact(rect, id, Sense::click());
     response.widget_info(|| {
@@ -261,28 +269,26 @@ pub(crate) fn instrument_chip(ui: &Ui, rect: Rect, id: Id, track: &Track) -> Opt
     let left = rect.left_center() + vec2(6.0, 0.0);
     painter.text(left, Align2::LEFT_CENTER, icon::NOTE, font.clone(), text);
     let left = left + vec2(12.0, 0.0);
+    let name = track.instrument.map_or("None", InstrumentRef::short_name);
     painter.text(left, Align2::LEFT_CENTER, name, font, text);
+    if view.has_automated_instrument(track.id) {
+        mark_automated(ui, rect);
+    }
 
-    let mut chosen = None;
+    if track.instrument.is_some() {
+        return response
+            .on_hover_text("Show the parameters of this instrument, or choose another one")
+            .clicked();
+    }
     Popup::menu(&response)
         .id(id.with("menu"))
         .style(theme::menu_style)
         .show(|ui| {
             ui.set_min_width(100.0);
-            let instruments = InstrumentRef::ALL.into_iter().map(Some);
-            for option in [None].into_iter().chain(instruments) {
-                let name = option.map_or("No Instrument", InstrumentRef::name);
-                let button = Button::new(name).selected(option == track.instrument);
-                if ui.add(button).clicked() && option != track.instrument {
-                    chosen = Some(option);
-                }
-            }
+            commands.extend(choose_instrument(ui, track));
         });
     response.on_hover_text("Choose what plays the MIDI clips of this track");
-    chosen.map(|instrument| AudioCommand::SetTrackInstrument {
-        track_id: track.id,
-        instrument,
-    })
+    false
 }
 
 /// Whether a track gets what arrives from the MIDI input.

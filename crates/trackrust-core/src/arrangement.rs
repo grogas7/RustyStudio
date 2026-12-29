@@ -12,7 +12,7 @@ use std::sync::Arc;
 use serde_derive::{Deserialize, Serialize};
 
 use crate::automation::AutomationLane;
-use crate::instrument::InstrumentRef;
+use crate::instrument::{InstrumentRef, SynthParams};
 use crate::master::Master;
 use crate::midi::MidiClip;
 use crate::mixer::{Bus, Send, StripId};
@@ -52,6 +52,10 @@ pub struct Track {
     pub armed: bool,
     /// What plays the MIDI clips of the track. Its sound goes through the plugin.
     pub instrument: Option<InstrumentRef>,
+    /// What the user has set for the instrument. A new instrument begins with the defaults. These
+    /// are left out of project files.
+    #[serde(default, skip_serializing_if = "SynthParams::is_default")]
+    pub instrument_params: SynthParams,
     pub plugin: Option<PluginRef>,
     /// To different buses, and at most
     /// [`MAX_SENDS_PER_TRACK`](crate::mixer::MAX_SENDS_PER_TRACK).
@@ -69,6 +73,7 @@ impl Track {
             solo: false,
             armed: false,
             instrument: None,
+            instrument_params: SynthParams::default(),
             plugin: None,
             sends: Vec::new(),
         }
@@ -520,6 +525,22 @@ impl Arrangement {
         self.tracks.retain(|track| track.id != id);
         self.remove_clips(|clip| clip.track_id() == id);
         self.remove_automation(|target| target.strip() == Some(StripId::Track(id)));
+    }
+
+    /// Gives a track another instrument, or takes the one that it has away. Returns whether that
+    /// changes anything. If so, everything about the previous one is gone: what the user has set,
+    /// and the automation of its parameters.
+    pub fn set_instrument(&mut self, track_id: u64, instrument: Option<InstrumentRef>) -> bool {
+        let Some(track) = self.track_mut(track_id) else {
+            return false;
+        };
+        if track.instrument == instrument {
+            return false;
+        }
+        track.instrument = instrument;
+        track.instrument_params = SynthParams::default();
+        self.remove_automation(|target| target.is_of_instrument(track_id));
+        true
     }
 
     /// Changes the tempo. Clips stay at their beat. Those with audio keep their duration in

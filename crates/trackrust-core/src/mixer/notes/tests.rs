@@ -4,7 +4,8 @@ use super::*;
 use crate::arrangement::{Clip, TimeSelection};
 use crate::automation::AutomationTarget;
 use crate::edit::EditCommand;
-use crate::instrument::{InstrumentRef, TestSynth};
+use crate::instrument::synth::{CUTOFF, GAIN, Synth, WAVEFORM};
+use crate::instrument::{InstrumentRef, SynthParams};
 use crate::midi::{MidiClip, MidiNote};
 use crate::mixer::{ArrangementSnapshot, ClipSamples, StripId, Transport};
 use crate::undo::UndoStack;
@@ -40,7 +41,7 @@ fn arrangement(clips: Vec<MidiClip>) -> Arrangement {
     let mut arrangement = Arrangement::default();
     arrangement.add_track(1);
     arrangement.add_track(2);
-    arrangement.tracks[0].instrument = Some(InstrumentRef::TestSynth);
+    arrangement.tracks[0].instrument = Some(InstrumentRef::Synth);
     arrangement.tracks[0].pan = -1.0;
     arrangement.midi_clips = clips;
     arrangement
@@ -62,7 +63,7 @@ struct Player {
 }
 
 fn synth() -> Box<InstrumentProcessor> {
-    Box::new(InstrumentProcessor::new(InstrumentRef::TestSynth, RATE))
+    InstrumentProcessor::new(InstrumentRef::Synth, &SynthParams::default(), RATE).1
 }
 
 /// The audio of clips with the source 1.
@@ -103,16 +104,15 @@ impl Player {
         self.snapshot.play_live(self.transport, event);
     }
 
-    fn synth_on(&self, track_id: u64) -> &TestSynth {
+    fn synth_on(&self, track_id: u64) -> &Synth {
         let id = StripId::Track(track_id);
         let mut tracks = self.snapshot.tracks.iter();
         let track = tracks.find(|track| track.strip.id == id).unwrap();
         let instrument = track.instrument.as_ref().unwrap();
-        let InstrumentProcessor::TestSynth(synth) = &**instrument.processor.as_ref().unwrap();
-        synth
+        instrument.processor.0.as_ref().unwrap().synth()
     }
 
-    fn synth(&self) -> &TestSynth {
+    fn synth(&self) -> &Synth {
         self.synth_on(1)
     }
 
@@ -334,7 +334,7 @@ fn two_tracks() -> Arrangement {
             ..clip(3, 0.0, 8.0, &[note(67, 0.0, 6.0)])
         },
     ]);
-    arrangement.tracks[1].instrument = Some(InstrumentRef::TestSynth);
+    arrangement.tracks[1].instrument = Some(InstrumentRef::Synth);
     arrangement.clips.push(audio(1, 4.0));
     arrangement.add_bus(1, "").unwrap();
     arrangement.add_send(1, 1).unwrap();
@@ -461,12 +461,24 @@ fn parameter_changes_leave_notes_alone() {
             assert_eq!((synth.held(), synth.count()), (vec![pitch], 1), "{name}");
         }
     }
+    let param = |param_id| AutomationTarget::InstrumentParam {
+        track_id: 1,
+        param_id,
+    };
+    let (cutoff, waveform) = (param(CUTOFF), param(WAVEFORM));
     for edit in [
         point(AutomationTarget::TrackGain(1), -3.0),
         point(AutomationTarget::MasterGain, -3.0),
         EditCommand::ClearAutomationLane {
             target: AutomationTarget::TrackGain(1),
         },
+        point(cutoff, 500.0),
+        point(waveform, 2.0),
+        EditCommand::SetAutomationEnabled {
+            target: waveform,
+            enabled: false,
+        },
+        EditCommand::ClearAutomationLane { target: cutoff },
     ] {
         edit.apply(&mut arrangement).unwrap();
         player.swap(&arrangement);
@@ -766,4 +778,48 @@ fn instruments_are_mixed_like_clips() {
     assert!(near(first.0, first.1), "{first:?}");
     snapshot.stop_plugins();
     slot.close(snapshot.take_plugins().remove(0).1);
+}
+
+/// The curve of a parameter is followed within each block, and only while playing.
+#[test]
+fn the_parameters_of_an_instrument_can_be_automated() {
+    let target = AutomationTarget::InstrumentParam {
+        track_id: 1,
+        param_id: GAIN,
+    };
+    let mut arrangement = arrangement(vec![clip(1, 0.0, 8.0, &[note(60, 0.0, 8.0)])]);
+    // Rises from beat 1 to beat 3.
+    for (beat, value) in [(1.0, 0.2), (3.0, 1.0)] {
+        let add = EditCommand::AddAutomationPoint {
+            target,
+            beat,
+            value,
+        };
+        add.apply(&mut arrangement).unwrap();
+    }
+    let mut player = Player::new(&arrangement);
+    let level = |player: &mut Player, beat: usize| {
+        while player.transport.position < beat * BEAT {
+            player.block(FRAMES);
+        }
+        // Compared to a note at the default gain, after its decay.
+        peak(&player.block(FRAMES)) / (0.25 * 0.7) * 0.8
+    };
+    // At the end of the block, which is a tenth of a beat long.
+    for (beat, expected) in [(1, 0.24), (2, 0.64), (3, 1.0), (4, 1.0)] {
+        let level = level(&mut player, beat);
+        assert!((level - expected).abs() < 0.02, "beat {beat}: {level}");
+    }
+    assert_eq!((player.held(), player.synth().count()), (vec![60], 1));
+
+    // The value that the user has set returns with the end of the lane, and the note goes on.
+    let off = EditCommand::SetAutomationEnabled {
+        target,
+        enabled: false,
+    };
+    off.apply(&mut arrangement).unwrap();
+    player.swap(&arrangement);
+    let level = level(&mut player, 5);
+    assert!((level - 0.8).abs() < 0.02, "{level}");
+    assert_eq!((player.held(), player.synth().count()), (vec![60], 1));
 }

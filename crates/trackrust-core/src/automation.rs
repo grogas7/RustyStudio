@@ -23,6 +23,7 @@ use std::fmt;
 use serde_derive::{Deserialize, Serialize};
 
 use crate::arrangement::Arrangement;
+use crate::instrument::{InstrumentParamInfo, InstrumentRef, SynthParams};
 use crate::mixer::{MAX_DB, SILENCE_DB, StripId};
 
 /// The limits of automation. They keep the time and the memory that a snapshot needs within
@@ -33,17 +34,32 @@ pub const MAX_POINTS_PER_LANE: usize = 1024;
 /// A parameter that can be automated.
 ///
 /// Values are in the unit that the user sees: decibels for gains and sends, -1 (left) to 1
-/// (right) for pans, and the plugin's own values for its parameters.
+/// (right) for pans, the values in [`InstrumentParamInfo`] for instruments, and the plugin's own
+/// values for its parameters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum AutomationTarget {
     MasterGain,
     TrackGain(u64),
     TrackPan(u64),
-    TrackSendLevel { track_id: u64, bus_id: u64 },
+    TrackSendLevel {
+        track_id: u64,
+        bus_id: u64,
+    },
     BusGain(u64),
     BusPan(u64),
-    TrackPluginParam { track_id: u64, param_id: u32 },
-    BusPluginParam { bus_id: u64, param_id: u32 },
+    TrackPluginParam {
+        track_id: u64,
+        param_id: u32,
+    },
+    BusPluginParam {
+        bus_id: u64,
+        param_id: u32,
+    },
+    /// A parameter of the instrument of a track.
+    InstrumentParam {
+        track_id: u64,
+        param_id: u32,
+    },
 }
 
 impl AutomationTarget {
@@ -75,7 +91,8 @@ impl AutomationTarget {
             Self::TrackGain(track_id)
             | Self::TrackPan(track_id)
             | Self::TrackSendLevel { track_id, .. }
-            | Self::TrackPluginParam { track_id, .. } => Some(StripId::Track(track_id)),
+            | Self::TrackPluginParam { track_id, .. }
+            | Self::InstrumentParam { track_id, .. } => Some(StripId::Track(track_id)),
             Self::BusGain(bus_id) | Self::BusPan(bus_id) | Self::BusPluginParam { bus_id, .. } => {
                 Some(StripId::Bus(bus_id))
             }
@@ -101,6 +118,19 @@ impl AutomationTarget {
         }
     }
 
+    /// Whether it is a parameter of the instrument of a track.
+    pub fn is_of_instrument(self, id: u64) -> bool {
+        matches!(self, Self::InstrumentParam { track_id, .. } if track_id == id)
+    }
+
+    /// What is known about the parameter, if it is one of an instrument.
+    pub fn instrument_param(self) -> Option<&'static InstrumentParamInfo> {
+        match self {
+            Self::InstrumentParam { param_id, .. } => SynthParams::info(param_id),
+            _ => None,
+        }
+    }
+
     /// The lowest and highest value. `None` for parameters of plugins, because only the
     /// plugin knows. Those are limited before the plugin gets them.
     pub fn range(self) -> Option<(f64, f64)> {
@@ -110,6 +140,9 @@ impl AutomationTarget {
             | Self::BusGain(_)
             | Self::TrackSendLevel { .. } => Some((SILENCE_DB.into(), MAX_DB.into())),
             Self::TrackPan(_) | Self::BusPan(_) => Some((-1.0, 1.0)),
+            Self::InstrumentParam { .. } => {
+                self.instrument_param().map(|info| (info.min, info.max))
+            }
             Self::TrackPluginParam { .. } | Self::BusPluginParam { .. } => None,
         }
     }
@@ -152,7 +185,9 @@ impl AutomationLane {
         self.enabled && !self.points.is_empty()
     }
 
-    /// The value at a beat, on a straight line between the points around it. Before the first
+    /// The value at a beat, on a straight line between the points around it. For parameters with a
+    /// logarithmic scale, that is a line on this scale, so a frequency changes by the same number
+    /// of octaves in the same time. Before the first
     /// point and after the last one, it stays at the value of that point. `None` without any
     /// points.
     ///
@@ -164,7 +199,12 @@ impl AutomationLane {
             (Some(a), Some(b)) => {
                 // `b` is after `beat` and `a` is not, so there is a distance.
                 let part = (beat - a.beat) / (b.beat - a.beat);
-                a.value + (b.value - a.value) * part
+                let [from, to] = [a.value, b.value].map(|value| self.target.limited(value));
+                match self.target.instrument_param() {
+                    // Above zero, because their lowest values are.
+                    Some(info) if info.logarithmic => from * (to / from).powf(part),
+                    _ => a.value + (b.value - a.value) * part,
+                }
             }
             (Some(only), None) | (None, Some(only)) => only.value,
             (None, None) => return None,
@@ -278,8 +318,8 @@ impl Arrangement {
     /// this ID is up to the plugin.
     pub fn has_target(&self, target: AutomationTarget) -> bool {
         use AutomationTarget::{
-            BusGain, BusPan, BusPluginParam, MasterGain, TrackGain, TrackPan, TrackPluginParam,
-            TrackSendLevel,
+            BusGain, BusPan, BusPluginParam, InstrumentParam, MasterGain, TrackGain, TrackPan,
+            TrackPluginParam, TrackSendLevel,
         };
         match target {
             MasterGain => true,
@@ -296,6 +336,11 @@ impl Arrangement {
             BusPluginParam { bus_id, .. } => {
                 let bus = self.bus(bus_id);
                 bus.is_some_and(|bus| bus.plugin.is_some())
+            }
+            InstrumentParam { track_id, param_id } => {
+                let instrument = self.track(track_id).and_then(|track| track.instrument);
+                let mut params = instrument.map_or(&[][..], InstrumentRef::params).iter();
+                params.any(|info| info.id == param_id)
             }
         }
     }
@@ -388,6 +433,58 @@ mod tests {
         let lane = arrangement.lane(target);
         let points = lane.map_or(&[][..], |lane| &lane.points).iter();
         points.map(|point| (point.beat, point.value)).collect()
+    }
+
+    /// The parameters of an instrument belong to it. Another one begins with its defaults.
+    #[test]
+    fn automation_goes_with_the_instrument() {
+        use crate::instrument::synth::CUTOFF;
+        let mut arrangement = arrangement();
+        let target = |track_id| AutomationTarget::InstrumentParam {
+            track_id,
+            param_id: CUTOFF,
+        };
+        let add = |arrangement: &mut Arrangement, track_id| {
+            add(target(track_id), 0.0, 500.0).apply(arrangement)
+        };
+        // Without an instrument, there is no such parameter.
+        assert!(add(&mut arrangement, 1).is_err());
+        for track_id in [1, 2] {
+            assert!(arrangement.set_instrument(track_id, Some(InstrumentRef::Synth)));
+            add(&mut arrangement, track_id).unwrap();
+        }
+        assert!(arrangement.tracks[0].instrument_params.set(CUTOFF, 900.0));
+        // The same one again is no change.
+        assert!(!arrangement.set_instrument(1, Some(InstrumentRef::Synth)));
+        assert_eq!(arrangement.tracks[0].instrument_params.cutoff, 900.0);
+        assert!(arrangement.set_instrument(1, None));
+        assert!(arrangement.tracks[0].instrument_params.is_default());
+        assert!(arrangement.lane(target(1)).is_none() && arrangement.lane(target(2)).is_some());
+        assert!(!arrangement.set_instrument(99, None));
+    }
+
+    /// A frequency changes by the same number of octaves in the same time.
+    #[test]
+    fn frequencies_are_on_straight_lines_in_octaves() {
+        use crate::instrument::synth::{CUTOFF, GAIN, WAVEFORM};
+        let target = |param_id| AutomationTarget::InstrumentParam {
+            track_id: 1,
+            param_id,
+        };
+        let curve = lane(target(CUTOFF), &[(0.0, 100.0), (4.0, 1_600.0)]);
+        for (beat, expected) in [(0.0, 100.0), (1.0, 200.0), (2.0, 400.0), (3.0, 800.0)] {
+            assert!((curve.value_at(beat).unwrap() - expected).abs() < 1e-9);
+        }
+        // Everything else changes evenly, and stays within its range.
+        let curve = lane(target(GAIN), &[(0.0, 0.0), (4.0, 1.0)]);
+        assert_eq!(curve.value_at(1.0), Some(0.25));
+        let curve = lane(target(WAVEFORM), &[(0.0, -5.0), (4.0, 99.0)]);
+        assert_eq!(
+            (curve.value_at(0.0), curve.value_at(9.0)),
+            (Some(0.0), Some(3.0))
+        );
+        assert_eq!(target(CUTOFF).range(), Some((20.0, 20_000.0)));
+        assert_eq!(target(99).range(), None);
     }
 
     #[test]

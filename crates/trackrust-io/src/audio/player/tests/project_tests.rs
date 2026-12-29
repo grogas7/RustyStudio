@@ -113,10 +113,11 @@ fn fill(fixture: &mut Fixture, audio: &Path) -> u64 {
         track.set_pan(-0.5);
     });
 
-    player.edit_track(2, |track| {
-        track.instrument = Some(InstrumentRef::TestSynth);
-        track.armed = true;
-    });
+    player.set_instrument(2, Some(InstrumentRef::Synth));
+    for (param_id, value) in [(WAVEFORM, 1.0), (CUTOFF, 900.0), (RESONANCE, 0.4)] {
+        player.set_instrument_param(2, param_id, value);
+    }
+    player.edit_track(2, |track| track.armed = true);
     let add = EditCommand::AddMidiClip {
         track_id: 2,
         start_beat: 0.0,
@@ -158,6 +159,13 @@ fn fill(fixture: &mut Fixture, audio: &Path) -> u64 {
             AutomationTarget::param(OnTrack(1), GAIN_ID),
             &[point(0.5, 1.5), point(1.0, 0.1)],
         ))
+        .unwrap();
+    let cutoff = AutomationTarget::InstrumentParam {
+        track_id: 2,
+        param_id: CUTOFF,
+    };
+    player
+        .edit(&lane(cutoff, &[point(0.0, 300.0), point(1.0, 3_000.0)]))
         .unwrap();
     player
         .edit(&EditCommand::SetLoopRange {
@@ -273,7 +281,11 @@ fn what_is_missing_does_not_stop_the_rest() {
         .iter()
         .map(|lane| lane.target)
         .collect();
-    assert_eq!(targets, [AutomationTarget::TrackGain(2)]);
+    let cutoff = AutomationTarget::InstrumentParam {
+        track_id: 2,
+        param_id: CUTOFF,
+    };
+    assert_eq!(targets, [AutomationTarget::TrackGain(2), cutoff]);
     // The rest is as before.
     let before = old.player.arrangement();
     assert_eq!(arrangement.midi_clips, before.midi_clips);
@@ -524,6 +536,10 @@ fn everything_that_would_be_lost_counts_as_a_change() {
             Box::new(|player| {
                 player.set_plugin_param(OnTrack(1), GAIN_ID, 0.3).unwrap();
             }),
+        ),
+        (
+            "instrument parameter",
+            Box::new(|player| player.set_instrument_param(2, CUTOFF, 440.0)),
         ),
         (
             "no plugin",

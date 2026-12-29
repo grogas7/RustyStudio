@@ -89,12 +89,18 @@ contain the active lanes, and `mixer.rs` explains how each block follows them.
 
 An instrument (`trackrust-core/src/instrument.rs`) turns the notes of a track into sound, before
 the track's plugin. `InstrumentProcessor` moves from snapshot to snapshot like a plugin's
-processor, but has no other half on the control thread. `mixer/notes.rs` plays the notes, exact to
-the sample.
+processor. All that the control thread has of it is the queue for its parameters
+(`InstrumentControl`). `mixer/notes.rs` plays the notes, exact to the sample. The synthesizer itself
+is in `instrument/synth.rs`.
 
 - **All notes are let go of** when playback stops, jumps or loops. With a new snapshot, only the
   tracks whose clips or instrument have changed do so. Each track has a hash of these, so it does
   not matter which command it was. Everything else, such as faders, must not interrupt a note.
+- **The parameters of instruments are not a part of the snapshot either.** The values that the user
+  has set are in the `Track` as `SynthParams`, and saved with it. `Player` sends changes through the
+  queue. On the audio thread, `ParamTable` lets automation win, as for plugins.
+- **IDs and defaults of these parameters never change.** Projects refer to the IDs, and leave out
+  what has its default value.
 - **The selected track is not a part of the snapshot.** It only matters to the telemetry, so it goes
   to the callback as an `RtCommand`.
 - **MIDI input is only as exact as a block**, and so is recording. The callback plays an event at

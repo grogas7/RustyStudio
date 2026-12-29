@@ -1,5 +1,5 @@
-//! The parameters of a plugin on the audio thread: their current values, and which of them
-//! follow automation at the moment.
+//! The parameters of a plugin or an [instrument](crate::instrument) on the audio thread: their
+//! current values, and which of them follow automation at the moment.
 //!
 //! There are two ways for a new value to get here:
 //!
@@ -22,7 +22,7 @@ use crate::message::ParamSnapshot;
 ///
 /// Apart from [`new`](Self::new), all of this is for the audio thread: it does not allocate,
 /// free, lock or panic.
-pub(super) struct ParamTable<T> {
+pub(crate) struct ParamTable<T> {
     /// In the order of their IDs.
     params: Vec<Param<T>>,
     /// Where the first parameters are, in the plugin's own order.
@@ -80,6 +80,11 @@ impl<T: Copy> ParamTable<T> {
 
     pub fn format(&self, id: u32) -> Option<T> {
         Some(self.params.get(self.index(id)?)?.format)
+    }
+
+    /// All parameters with their current values, in the order of their IDs.
+    pub fn values(&self) -> impl Iterator<Item = (u32, f64)> {
+        self.params.iter().map(|param| (param.id, param.value))
     }
 
     /// The current values of the first parameters.

@@ -403,7 +403,7 @@ fn track_controls_send_commands_for_their_track() {
     screen.click(990.0, mute);
     screen.click(1_146.0, solo);
     screen.click(990.0, solo);
-    screen.choose("Test Synth");
+    screen.choose("TrackRust Synth");
     let track_id = 2;
     let gain = trackrust_core::arrangement::MAX_GAIN;
     let expected = [
@@ -426,7 +426,7 @@ fn track_controls_send_commands_for_their_track() {
         },
         AudioCommand::SetTrackInstrument {
             track_id,
-            instrument: Some(InstrumentRef::TestSynth),
+            instrument: Some(InstrumentRef::Synth),
         },
     ];
     assert_eq!(screen.commands, expected);

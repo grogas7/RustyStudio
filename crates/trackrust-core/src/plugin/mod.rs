@@ -12,7 +12,7 @@ mod clap;
 mod discovery;
 #[cfg_attr(not(windows), path = "editor_window_unsupported.rs")]
 mod editor_window;
-mod params;
+pub(crate) mod params;
 mod scanner;
 mod slot;
 mod suspension;
