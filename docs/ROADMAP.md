@@ -354,6 +354,14 @@ As of M3a, in plugin hosting:
 
 - Plugin crashes take TrackRust down. Since M3b, out-of-process scanning prevents this during scans, but not for a loaded plugin.
 
+As of M3b, in VST3 hosting and editor windows:
+
+- VST3 hosting and editor windows are Windows-only; Linux and macOS builds are not yet tested.
+
+- Loading some VST3 plugins (AmpliTube 5) blocks the UI for 3-5 seconds.
+
+- Dragging an editor window by its title bar may block the UI until released (untested).
+
 What to Carry Over from TrackNest
 
 DSP algorithms (filters, dynamics processors, time stretching)
