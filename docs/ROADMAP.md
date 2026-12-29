@@ -410,15 +410,15 @@ As of M5a, in the mixer:
 
 As of M5b, in automation:
 
-- Automation can only be drawn, not recorded from fader movements.
+- Automation is read-only in 0.1: it can be drawn and played back. Recording fader movements (write, touch) is out of scope.
 
 - There can be at most 128 automated parameters, with 1024 points each. Points are connected by straight lines only.
 
-- A parameter of a plugin gets one new value per audio block. Plugins that do not smooth their parameters may be heard changing in small steps if a curve is steep, such as the dry/wet mix of Airwindows Consolidated.
+- Plugin parameter automation updates once per audio block. Fast moves of plugin parameters that do not smooth internally (e.g. Airwindows Dry/Wet, Input Level) are heard as small steps. Gain, pan, send and master automation are ramped per sample and smooth. Sub-block (sample-accurate) plugin parameter events are a possible future improvement, not planned for 0.1.
 
 - Automation stays where it is when clips are moved, copied or deleted.
 
-- Removing a plugin, bus or send also removes its automation, and that cannot be undone.
+- Removing a plugin, bus or send also removes its automation, and that removal is not undoable.
 
 What to Carry Over from TrackNest
 
