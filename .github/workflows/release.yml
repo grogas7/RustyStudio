@@ -64,8 +64,12 @@ jobs:
           path: target/package/*.msi
           if-no-files-found: error
 
+  # Disabled for now: GitHub had no macOS runner for this job, and it was cancelled after 15 minutes of
+  # waiting. To enable it again, remove `if: false`. The job `publish` takes the packages for macOS as
+  # soon as they are there.
   macos:
     name: macOS application
+    if: false
     needs: check
     runs-on: macos-latest
     timeout-minutes: 90
@@ -94,7 +98,11 @@ jobs:
 
   publish:
     name: Publish the release
-    if: github.ref_type == 'tag'
+    # Without `!cancelled()`, this would be skipped together with the job for macOS. It still does not run
+    # if one of the packages could not be built.
+    if: >-
+      !cancelled() && github.ref_type == 'tag' && needs.windows.result == 'success' &&
+      (needs.macos.result == 'success' || needs.macos.result == 'skipped')
     needs: [windows, macos]
     runs-on: ubuntu-latest
     permissions:

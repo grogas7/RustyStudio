@@ -30,9 +30,42 @@ function Read-Text($path) {
     [IO.File]::ReadAllText((Join-Path $root $path)) -replace "`r`n", "`n"
 }
 
+# The command for WiX as a list. Fails if WiX or its extension cannot be used, with the reason.
+function Find-Wix {
+    $install = 'See the beginning of this script for how to install it.'
+    if ($Wix -like '*.dll') {
+        if (-not (Test-Path $Wix)) { throw "WiX was not found at $Wix. $install" }
+        $program, $first = 'dotnet', @($Wix)
+    }
+    else {
+        $program, $first = $Wix, @()
+    }
+    if (-not (Get-Command $program -ErrorAction SilentlyContinue)) {
+        throw "WiX was not found: there is no command '$program'. $install"
+    }
+    $version = "$(& $program @first --version)"
+    if ($LASTEXITCODE -ne 0 -or $version -notlike '5.*') {
+        throw "This needs WiX 5, but '$Wix' is version '$version'. $install"
+    }
+    if ($UiExtension -like '*.dll') {
+        $hasExtension = Test-Path $UiExtension
+    }
+    else {
+        $extensions = @(& $program @first extension list --global) + @(& $program @first extension list)
+        $hasExtension = [bool]($extensions -like "$UiExtension *")
+    }
+    if (-not $hasExtension) { throw "WiX does not have the extension $UiExtension. $install" }
+    # The comma keeps a list with a single element from becoming a mere text.
+    , (@($program) + $first)
+}
+
 $root = Split-Path $PSScriptRoot
 Push-Location $root
 try {
+    # Before anything that takes long.
+    $command = Find-Wix
+    Write-Output "Using WiX: $command"
+
     if (-not $SkipBuild) {
         Invoke-Tool cargo build --release --locked --features asio
     }
@@ -54,7 +87,6 @@ try {
         "$staging\THIRD-PARTY.txt" --features asio
 
     $msi = Join-Path $output "TrackRust-$($package.version)-windows-x64.msi"
-    $command = if ($Wix -like '*.dll') { @('dotnet', $Wix) } else { @($Wix) }
     $command += @(
         'build', 'packaging\windows\trackrust.wxs'
         '-arch', 'x64'
