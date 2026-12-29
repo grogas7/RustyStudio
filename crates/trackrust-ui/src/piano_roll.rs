@@ -21,6 +21,7 @@ use trackrust_core::edit::EditCommand;
 use trackrust_core::message::AudioCommand;
 use trackrust_core::midi::{MAX_PITCH, MAX_VELOCITY, MIN_NOTE_BEATS, MidiClip, MidiNote};
 
+use crate::action::keys_are_free;
 use crate::app::ViewState;
 use crate::automation::format_beat;
 use crate::clip::note_opacity;
@@ -121,6 +122,15 @@ impl Rows {
 }
 
 impl PianoRoll {
+    /// Closes the clip, because another project has been opened. What was copied can still be
+    /// pasted.
+    pub fn forget_project(&mut self) {
+        *self = Self {
+            clipboard: std::mem::take(&mut self.clipboard),
+            ..Self::default()
+        };
+    }
+
     pub fn is_open(&self) -> bool {
         self.clip_id.is_some()
     }
@@ -575,7 +585,7 @@ impl PianoRoll {
         scale: &Scale,
         commands: &mut Vec<AudioCommand>,
     ) {
-        if ui.ctx().egui_wants_keyboard_input() {
+        if !keys_are_free(ui) {
             return;
         }
         for event in ui.input(|input| input.events.clone()) {

@@ -149,9 +149,11 @@ impl fmt::Display for SampleRateMismatch {
 
 impl std::error::Error for SampleRateMismatch {}
 
-/// Checks that every clip can be played on a device with this sample rate.
+/// Checks that every clip can be played on a device with this sample rate, except for those that
+/// are [silent anyway](Clip::missing).
 pub fn check_sample_rate(clips: &[Clip], device: u32) -> Result<(), SampleRateMismatch> {
-    match clips.iter().find(|clip| clip.sample_rate != device) {
+    let is_wrong = |clip: &&Clip| !clip.missing && clip.sample_rate != device;
+    match clips.iter().find(is_wrong) {
         Some(clip) => Err(SampleRateMismatch {
             name: clip.name(),
             file: clip.sample_rate,
@@ -208,7 +210,7 @@ impl ArrangementSnapshot {
                 let clips = arrangement
                     .clips
                     .iter()
-                    .filter(|clip| clip.track_id == track.id)
+                    .filter(|clip| clip.track_id == track.id && !clip.missing)
                     .filter_map(|clip| {
                         let samples = Arc::clone(samples.get(&clip.source_id)?);
                         let rest = samples.len().saturating_sub(clip.offset_samples);

@@ -1,16 +1,20 @@
-//! The page with the settings. They last for the session, see [`Settings`].
+//! The page with the settings, see [`Settings`]. Every change is saved at once.
+
+use std::path::Path;
 
 use egui::{
     Align2, CentralPanel, Color32, ComboBox, FontId, Frame, Id, Margin, Panel, Rect, Role,
     ScrollArea, Sense, Ui, UiBuilder, WidgetInfo, pos2, vec2,
 };
-use trackrust_core::message::AudioCommand;
+use trackrust_core::arrangement::SnapGrid;
+use trackrust_core::files::AppFolders;
+use trackrust_core::message::{AudioCommand, ProjectStatus};
 
 use crate::action::SHORTCUTS;
 use crate::app::ViewState;
 use crate::browser::Browser;
 use crate::device_panel;
-use crate::settings::{DISPLAY_SCALES, Settings};
+use crate::settings::{AUTOSAVE_SECONDS, DISPLAY_SCALES, Settings};
 use crate::theme::{ColorScheme, colors};
 use crate::widgets::{Row, icon};
 
@@ -71,11 +75,16 @@ impl Category {
         match self {
             Self::Appearance => {
                 "Set the overall look of TrackRust. Tweak the look of tracks and clips to your \
-                 preferences. These settings last until you quit."
+                 preferences."
             }
             Self::AudioDevices => "Choose how audio is played and how long the delay is.",
-            Self::FileLocations => "Where TrackRust looks for audio files.",
-            Self::General => "",
+            Self::FileLocations => {
+                "Where TrackRust looks for audio files, and where it keeps its own files."
+            }
+            Self::General => {
+                "Copies of unsaved changes are made in the background. If TrackRust is not closed \
+                 properly, it offers them when it starts."
+            }
             Self::KeyboardShortcuts => "The keys that work in the edit.",
             Self::MidiDevices => {
                 "Choose the keyboard that plays and records. Its notes go to all tracks that are \
@@ -86,12 +95,14 @@ impl Category {
     }
 }
 
-/// `category` is the one that is open.
+/// `category` is the one that is open. `folders` are those that the program keeps its own files in.
 pub(crate) fn show(
     ui: &mut Ui,
     category: &mut Category,
     view: &mut ViewState,
     browser: &Browser,
+    projects: &ProjectStatus,
+    folders: Option<&AppFolders>,
     commands: &mut Vec<AudioCommand>,
 ) {
     Panel::left("settings navigation")
@@ -122,8 +133,20 @@ pub(crate) fn show(
                     let folder = browser.audio_folder();
                     let folder = folder.map(|folder| folder.display().to_string());
                     text_row(ui, "WAV files", folder.as_deref().unwrap_or("None yet"));
+                    let folder = |path: Option<&Path>| match path {
+                        Some(path) => path.display().to_string(),
+                        None => "None".into(),
+                    };
+                    let project = projects.path.as_deref().and_then(Path::parent);
+                    let (config, recovery) = match folders {
+                        Some(folders) => (Some(&*folders.config), Some(folders.recovery())),
+                        None => (None, None),
+                    };
+                    text_row(ui, "Project", &folder(project));
+                    text_row(ui, "Settings", &folder(config));
+                    text_row(ui, "Autosaved projects", &folder(recovery.as_deref()));
                 }
-                Category::General => {}
+                Category::General => show_general(ui, &mut view.settings),
                 Category::KeyboardShortcuts => {
                     section(ui, "Keyboard Shortcuts");
                     for (keys, effect) in SHORTCUTS {
@@ -150,9 +173,7 @@ fn show_navigation(ui: &mut Ui, category: &mut Category) {
             .icon(option.icon())
             .size(ROW_HEIGHT, 14.0)
             .active(*category == option);
-        if option == Category::General {
-            row.later("Not available yet").show(ui);
-        } else if row.show(ui).clicked() {
+        if row.show(ui).clicked() {
             *category = option;
         }
     }
@@ -200,6 +221,41 @@ fn show_appearance(ui: &mut Ui, settings: &mut Settings) {
     check(ui, "Show track outputs", &mut settings.show_track_outputs);
     let markers = &mut settings.loop_over_tracks;
     check(ui, "Loop markers extend over tracks", markers);
+}
+
+fn show_general(ui: &mut Ui, settings: &mut Settings) {
+    section(ui, "Autosave");
+    let on = &mut settings.autosave;
+    check(ui, "Keep a copy of unsaved changes", on);
+    let current = duration(settings.autosave_seconds);
+    choice(ui, "Time after a change", &current, |ui| {
+        for option in AUTOSAVE_SECONDS {
+            let name = duration(option);
+            ui.selectable_value(&mut settings.autosave_seconds, option, name);
+        }
+    });
+
+    section(ui, "New Projects");
+    let snap = &mut settings.snap;
+    check(ui, "Snap to the grid", &mut snap.enabled);
+    choice(ui, "Grid", snap.grid.label(), |ui| {
+        for option in SnapGrid::ALL {
+            ui.selectable_value(&mut snap.grid, option, option.label());
+        }
+    });
+
+    section(ui, "At the Start");
+    check(ui, "Follow the playhead", &mut settings.follow);
+}
+
+fn duration(seconds: u32) -> String {
+    let (count, unit) = match seconds {
+        0..60 => (seconds, "second"),
+        _ if seconds % 60 != 0 => (seconds, "second"),
+        _ => (seconds / 60, "minute"),
+    };
+    let plural = if count == 1 { "" } else { "s" };
+    format!("{count} {unit}{plural}")
 }
 
 /// The input to choose, and what is known about it. The list follows what is connected.

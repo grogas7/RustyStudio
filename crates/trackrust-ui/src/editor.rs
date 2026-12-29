@@ -13,6 +13,7 @@ use trackrust_core::arrangement::{AnyClip, Arrangement, ClipRef, TimeSelection};
 use trackrust_core::edit::{Clipboard, EditCommand};
 use trackrust_core::message::AudioCommand;
 
+use crate::action::keys_are_free;
 use crate::app::ViewState;
 
 #[derive(Default)]
@@ -71,6 +72,14 @@ fn extends_selection(modifiers: Modifiers) -> bool {
 impl Editor {
     pub fn is_selected(&self, clip_id: u64) -> bool {
         self.selected.contains(&clip_id)
+    }
+
+    /// A new editor that can paste what was copied in this one.
+    pub fn with_same_clipboard(&self) -> Self {
+        Self {
+            clipboard: self.clipboard.clone(),
+            ..Self::default()
+        }
     }
 
     pub fn has_clipboard(&self) -> bool {
@@ -326,8 +335,7 @@ impl Editor {
         playhead: f64,
         commands: &mut Vec<AudioCommand>,
     ) {
-        // Such as a text field, or a button that was reached with the tab key.
-        if ui.ctx().egui_wants_keyboard_input() {
+        if !keys_are_free(ui) {
             return;
         }
         let arrangement = &view.arrangement;

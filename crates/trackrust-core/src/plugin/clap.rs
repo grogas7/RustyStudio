@@ -3,6 +3,7 @@
 
 use std::ffi::CString;
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use clack_extensions::audio_ports::{AudioPortInfoBuffer, PluginAudioPorts};
@@ -13,6 +14,7 @@ use clack_extensions::params::{
     HostParams, HostParamsImplMainThread, HostParamsImplShared, ParamClearFlags, ParamInfoBuffer,
     ParamInfoFlags, ParamRescanFlags, PluginParams,
 };
+use clack_extensions::state::{HostState, HostStateImpl, PluginState};
 use clack_host::events::event_types::ParamValueEvent;
 use clack_host::events::io::{OutputEventBuffer, TryPushError};
 use clack_host::events::{Pckn, UnknownEvent};
@@ -21,7 +23,7 @@ use clack_host::prelude::*;
 use super::discovery::descriptors;
 use super::editor_window::EditorWindow;
 use super::params::ParamTable;
-use super::{EditorState, ParamInfo, PluginDescriptor, PluginError, PluginInput};
+use super::{EditorState, ParamInfo, PluginDescriptor, PluginError, PluginInput, PluginStateData};
 use crate::automation::MAX_AUTOMATION_LANES;
 use crate::message::{ParamSnapshot, PluginName};
 
@@ -42,7 +44,10 @@ impl HostHandlers for Host {
     type AudioProcessor<'a> = ();
 
     fn declare_extensions(builder: &mut HostExtensions<Self>, _: &Self::Shared<'_>) {
-        builder.register::<HostParams>().register::<HostGui>();
+        builder
+            .register::<HostParams>()
+            .register::<HostGui>()
+            .register::<HostState>();
     }
 }
 
@@ -50,6 +55,8 @@ impl HostHandlers for Host {
 struct HostShared {
     callback_requested: AtomicBool,
     params_changed: AtomicBool,
+    /// Whether the plugin says that its state is different from what it has saved.
+    state_changed: AtomicBool,
     /// A packed [`GuiSize`] that the plugin wants its editor window to have, or zero.
     editor_size: AtomicU64,
     editor_lost: AtomicBool,
@@ -112,6 +119,12 @@ impl HostParamsImplMainThread for HostMainThread<'_> {
     fn clear(&self, _: ClapId, _: ParamClearFlags) {}
 }
 
+impl HostStateImpl for HostMainThread<'_> {
+    fn mark_dirty(&self) {
+        self.shared.state_changed.store(true, Ordering::Release);
+    }
+}
+
 /// The plugin puts its GUI into our window, rather than opening one itself.
 const EMBEDDED: GuiConfiguration = GuiConfiguration {
     api_type: GuiApiType::WIN32,
@@ -150,6 +163,8 @@ pub struct ClapSlot {
     changes: rtrb::Producer<ParamChange>,
     /// The window that contains the plugin's GUI while it is open.
     editor: Option<EditorWindow>,
+    /// Set by the audio thread when the plugin reports that a parameter has a new value.
+    edited: Arc<AtomicBool>,
 }
 
 impl ClapSlot {
@@ -173,15 +188,19 @@ impl ClapSlot {
     ) -> Result<(Self, ClapProcessor), PluginError> {
         let mut instance = instantiate(entry, descriptor)?;
         let ports = find_ports(&mut instance)?;
+        // As it is in the file now, which may be another version than `descriptor` is about.
+        let known = descriptors(entry, &descriptor.path).into_iter();
+        let found = known.into_iter().find(|plugin| plugin.id == descriptor.id);
         let mut slot = Self {
             instance,
-            descriptor: descriptor.clone(),
+            descriptor: found.unwrap_or_else(|| descriptor.clone()),
             ports,
             sample_rate,
             max_block_size: max_block_size.max(1),
             // Replaced by `activate`.
             changes: rtrb::RingBuffer::new(0).0,
             editor: None,
+            edited: Arc::default(),
         };
         let processor = slot.activate()?;
         Ok((slot, processor))
@@ -372,6 +391,66 @@ impl ClapSlot {
         Ok(processor)
     }
 
+    /// See [`PluginSlot::take_edited`](super::PluginSlot::take_edited).
+    pub fn take_edited(&mut self) -> bool {
+        let state_changed = self
+            .instance
+            .access_shared_handler(|shared| shared.state_changed.swap(false, Ordering::AcqRel));
+        let edited = self.edited.swap(false, Ordering::AcqRel);
+        (edited || state_changed) && self.editor.is_some()
+    }
+
+    /// What the plugin saves, or `None` if it cannot.
+    pub fn save_state(&mut self) -> Option<Vec<u8>> {
+        let plugin = self.instance.plugin_handle();
+        let extension = plugin.get_extension::<PluginState>()?;
+        let mut data = Vec::new();
+        extension.save(&plugin, &mut data).ok()?;
+        Some(data)
+    }
+
+    /// See [`PluginSlot::restore_state`](super::PluginSlot::restore_state).
+    pub fn restore_state(
+        &mut self,
+        processor: ClapProcessor,
+        state: &PluginStateData,
+    ) -> Result<(ClapProcessor, Result<(), PluginError>), PluginError> {
+        // The processor remembers the values of the parameters, so it is created again.
+        self.instance.deactivate(processor.processor.into_stopped());
+        let restored = match state {
+            PluginStateData::Native(data) => {
+                let plugin = self.instance.plugin_handle();
+                let extension = plugin.get_extension::<PluginState>();
+                extension.is_some_and(|state| state.load(&plugin, &mut data.as_slice()).is_ok())
+            }
+            PluginStateData::Params(values) => self.flush_params(values),
+        };
+        let processor = self.activate()?;
+        // What it has just been told is nothing new.
+        self.take_edited();
+        let result = restored.then_some(()).ok_or(PluginError::StateFailed);
+        Ok((processor, result))
+    }
+
+    /// Sets any number of parameters while the plugin is not active. Returns whether it has all
+    /// of them.
+    fn flush_params(&mut self, values: &[(u32, f64)]) -> bool {
+        let known: Vec<ParamInfo> = self.params();
+        let is_known = |id: u32| known.iter().any(|param| param.id == id);
+        let mut events = EventBuffer::with_capacity(values.len());
+        for (id, value) in values.iter().filter(|(id, _)| is_known(*id)) {
+            if let Some(id) = ClapId::from_raw(*id) {
+                events.push(&ParamValueEvent::new(0, id, Pckn::match_all(), *value));
+            }
+        }
+        if let Some(mut plugin) = self.instance.inactive_plugin_handle()
+            && let Some(extension) = plugin.get_extension::<PluginParams>()
+        {
+            extension.flush(&mut plugin, &events.as_input(), &mut OutputEvents::void());
+        }
+        events.len() as usize == values.len()
+    }
+
     /// Closes the editor and shuts the plugin down.
     pub fn close(mut self, processor: ClapProcessor) {
         self.close_editor();
@@ -410,6 +489,7 @@ impl ClapSlot {
                     let id = ClapId::from_raw(param.id)?;
                     Some((param, id))
                 })),
+                edited: Arc::clone(&self.edited),
             },
             steady_time: 0,
         })
@@ -452,6 +532,12 @@ impl ClapProcessor {
     /// See [`PluginProcessor::automate`](super::PluginProcessor::automate).
     pub(super) fn automate(&mut self, param_id: u32, value: f64) {
         self.feedback.params.automate(param_id, value);
+    }
+
+    /// The values that the user has set for the parameters that follow automation.
+    pub(super) fn manual_values(&self) -> impl Iterator<Item = (u32, f64)> {
+        let values = self.feedback.params.manual_values();
+        values.map(|(_, id, value)| (id, value))
     }
 
     /// See [`PluginProcessor::process`](super::PluginProcessor::process).
@@ -542,14 +628,17 @@ impl ClapProcessor {
 /// Tracks parameter values, including changes that the plugin makes itself.
 struct ParamFeedback {
     params: ParamTable<ClapId>,
+    /// See [`ClapSlot::edited`].
+    edited: Arc<AtomicBool>,
 }
 
 impl OutputEventBuffer for ParamFeedback {
     fn try_push(&mut self, event: &UnknownEvent) -> Result<(), TryPushError> {
         if let Some(event) = event.as_event::<ParamValueEvent>()
             && let Some(id) = event.param_id()
+            && self.params.set_by_plugin(id.get(), event.value())
         {
-            self.params.set_by_plugin(id.get(), event.value());
+            self.edited.store(true, Ordering::Release);
         }
         Ok(())
     }

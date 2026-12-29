@@ -60,7 +60,7 @@ use vst3::{ComPtr, ComWrapper, Interface};
 
 use super::editor_window::EditorWindow;
 use super::params::ParamTable;
-use super::{EditorState, ParamInfo, PluginDescriptor, PluginError, PluginInput};
+use super::{EditorState, ParamInfo, PluginDescriptor, PluginError, PluginInput, PluginStateData};
 use crate::automation::MAX_AUTOMATION_LANES;
 use crate::message::{ParamSnapshot, PluginName};
 use host::{Frame, Host, ParamChange, ParamChanges, Stream, dimensions};
@@ -81,6 +81,10 @@ const OUTPUT_QUEUE_CAPACITY: usize = 1024;
 
 const NO_EDITOR: &str = "the plugin has no editor window";
 
+/// The beginning of a saved state. The length of the component's part follows, as 4 bytes with
+/// the lowest first, then that part, and then that of the controller.
+const STATE_MARK: &[u8; 4] = b"TRV3";
+
 /// A plugin instance, on the control thread. See [`PluginSlot`](super::PluginSlot).
 pub struct Vst3Slot {
     /// Leaked if the processor is still out when the slot is dropped, because shutting down
@@ -99,6 +103,8 @@ pub struct Vst3Slot {
     outputs: rtrb::Consumer<ParamChange>,
     /// Whether the plugin is active, and so whether there is a processor.
     active: bool,
+    /// See [`take_edited`](Self::take_edited).
+    edited: bool,
 }
 
 impl Vst3Slot {
@@ -121,6 +127,9 @@ impl Vst3Slot {
     ) -> Result<(Self, Vst3Processor), PluginError> {
         let host = Host::new();
         let instance = Instance::new(factory, descriptor, &host)?;
+        // As it is in the file now, which may be another version than `descriptor` is about.
+        let known = module::descriptors(factory, &descriptor.path).into_iter();
+        let found = known.into_iter().find(|plugin| plugin.id == descriptor.id);
         let buses = Buses::find(&instance)?;
         let params = read_params(&instance.controller);
         let mut slot = Self {
@@ -128,7 +137,7 @@ impl Vst3Slot {
             host,
             editor: None,
             has_editor: true,
-            descriptor: descriptor.clone(),
+            descriptor: found.unwrap_or_else(|| descriptor.clone()),
             buses,
             params,
             sample_rate,
@@ -136,6 +145,7 @@ impl Vst3Slot {
             // Replaced by `activate`.
             outputs: rtrb::RingBuffer::new(0).1,
             active: false,
+            edited: false,
         };
         let processor = slot.activate()?;
         Ok((slot, processor))
@@ -201,10 +211,103 @@ impl Vst3Slot {
         if flags & host::TITLES_CHANGED != 0 {
             self.params = read_params(&self.instance.controller);
         }
+        let param_edited = self.host.take_edited();
+        let values_changed = flags & host::VALUES_CHANGED != 0;
+        // The latter is how plugins report that a preset was loaded.
+        self.edited |= (param_edited || values_changed) && self.editor.is_some();
         let editor_closed = self.update_editor();
-        self.host.take_edited()
-            || flags & (host::TITLES_CHANGED | host::VALUES_CHANGED) != 0
-            || editor_closed
+        param_edited || values_changed || flags & host::TITLES_CHANGED != 0 || editor_closed
+    }
+
+    /// See [`PluginSlot::take_edited`](super::PluginSlot::take_edited).
+    pub fn take_edited(&mut self) -> bool {
+        std::mem::take(&mut self.edited)
+    }
+
+    /// What both halves of the plugin save, or `None` if the one that processes audio cannot.
+    pub fn save_state(&mut self) -> Option<Vec<u8>> {
+        let save = |write: &dyn Fn(*mut IBStream) -> i32| {
+            let stream = Stream::new(Vec::new());
+            let pointer = stream.as_com_ref::<IBStream>()?.as_ptr();
+            (write(pointer) == kResultOk).then(|| stream.contents())
+        };
+        let Instance {
+            component,
+            controller,
+            ..
+        } = &*self.instance;
+        let component = save(&|stream| unsafe { component.getState(stream) })?;
+        // Has nothing to add in many plugins, and that is fine.
+        let controller = save(&|stream| unsafe { controller.getState(stream) });
+        let length = u32::try_from(component.len()).ok()?;
+        let mut data = STATE_MARK.to_vec();
+        data.extend(length.to_le_bytes());
+        data.extend(component);
+        data.extend(controller.unwrap_or_default());
+        Some(data)
+    }
+
+    /// See [`PluginSlot::restore_state`](super::PluginSlot::restore_state).
+    pub fn restore_state(
+        &mut self,
+        processor: Vst3Processor,
+        state: &PluginStateData,
+    ) -> Result<(Vst3Processor, Result<(), PluginError>), PluginError> {
+        let failed = Err(PluginError::StateFailed);
+        // The processor remembers the values of the parameters, so it is created again.
+        self.deactivate(processor);
+        let mut result = match state {
+            PluginStateData::Native(data) if !self.load_state(data) => failed,
+            _ => Ok(()),
+        };
+        self.params = read_params(&self.instance.controller);
+        let processor = self.activate()?;
+        if let PluginStateData::Params(values) = state {
+            for (param_id, value) in values {
+                // There is room for all of them. A plugin may not have some of them any more.
+                result = result.and(self.set_param(*param_id, *value));
+            }
+        }
+        // What it has just been told is nothing new.
+        self.host.take_edited();
+        self.host.take_restart_flags();
+        Ok((processor, result.map_err(|_| PluginError::StateFailed)))
+    }
+
+    /// Gives both halves of the plugin their parts of a saved state. The controller also has to
+    /// know that of the component, because it shows the parameters.
+    fn load_state(&self, data: &[u8]) -> bool {
+        let parts = || {
+            let rest = data.strip_prefix(STATE_MARK)?;
+            let (length, rest) = rest.split_first_chunk::<4>()?;
+            rest.split_at_checked(u32::from_le_bytes(*length) as usize)
+        };
+        let Some((component_data, controller_data)) = parts() else {
+            return false;
+        };
+        let Instance {
+            component,
+            controller,
+            ..
+        } = &*self.instance;
+        let stream = Stream::new(component_data.to_vec());
+        let Some(pointer) = stream.as_com_ref::<IBStream>() else {
+            return false;
+        };
+        unsafe {
+            if component.setState(pointer.as_ptr()) != kResultOk {
+                return false;
+            }
+            stream.rewind();
+            controller.setComponentState(pointer.as_ptr());
+            let stream = Stream::new(controller_data.to_vec());
+            if let Some(pointer) = stream.as_com_ref::<IBStream>()
+                && !controller_data.is_empty()
+            {
+                controller.setState(pointer.as_ptr());
+            }
+        }
+        true
     }
 
     pub fn editor_state(&self) -> EditorState {
@@ -502,7 +605,7 @@ impl Instance {
                 controller.connect(component.as_ptr());
             }
             // Shows the controller which values the component has started with.
-            let stream = ComWrapper::new(Stream::default());
+            let stream = Stream::new(Vec::new());
             if self._controller_guard.is_some()
                 && let Some(pointer) = stream.as_com_ref::<IBStream>()
                 && self.component.getState(pointer.as_ptr()) == kResultOk
@@ -848,6 +951,12 @@ impl Vst3Processor {
     /// See [`PluginProcessor::automate`](super::PluginProcessor::automate).
     pub(super) fn automate(&mut self, param_id: u32, value: f64) {
         self.params.automate(param_id, value);
+    }
+
+    /// The values that the user has set for the parameters that follow automation.
+    pub(super) fn manual_values(&self) -> impl Iterator<Item = (u32, f64)> {
+        let values = self.params.manual_values();
+        values.map(|(_, id, value)| (id, value))
     }
 
     /// See [`PluginProcessor::process`](super::PluginProcessor::process).

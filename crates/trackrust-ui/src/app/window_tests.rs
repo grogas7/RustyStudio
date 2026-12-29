@@ -2,7 +2,9 @@
 
 use std::path::Path;
 
-use egui::{Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape, vec2};
+use egui::{
+    Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape, ViewportEvent, vec2,
+};
 use trackrust_core::arrangement::{Clip, TimeSelection};
 use trackrust_core::edit::EditCommand;
 use trackrust_core::message::{CommandReceiver, EventSender, TelemetryWriter};
@@ -38,10 +40,16 @@ struct Window {
     texts: Vec<(String, Rect)>,
     /// The filled rectangles of the last frame.
     fills: Vec<(Color32, Rect)>,
+    /// Those that have an outline.
+    strokes: Vec<(Color32, Rect)>,
     /// The colours and centres of its circles.
     circles: Vec<(Color32, Pos2)>,
-    wants_file: bool,
+    /// The last dialog that the window has asked for.
+    dialog: Option<Dialog>,
     closing: bool,
+    title: String,
+    /// Whether the user closes the window in the next frame.
+    close: bool,
 }
 
 impl Window {
@@ -66,9 +74,12 @@ impl Window {
             time: 0.0,
             texts: Vec::new(),
             fills: Vec::new(),
+            strokes: Vec::new(),
             circles: Vec::new(),
-            wants_file: false,
+            dialog: None,
             closing: false,
+            title: String::new(),
+            close: false,
         };
         TrackRustApp::set_up(&window.ctx);
         for (id, track_id, start_beat) in [(1, 1, 4.0), (2, 2, 20.0)] {
@@ -83,6 +94,7 @@ impl Window {
                 offset_samples: 0,
                 sample_rate: 48_000,
                 peak: std::sync::Arc::new(vec![(-0.5, 0.5); 750]),
+                missing: false,
             });
         }
         window.report();
@@ -116,21 +128,35 @@ impl Window {
 
     fn frame(&mut self, events: Vec<Event>) {
         self.time += 1.0 / 60.0;
-        let input = RawInput {
+        let mut input = RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
             time: Some(self.time),
             events,
             ..RawInput::default()
         };
-        let (app, wants_file) = (&mut self.app, &mut self.wants_file);
-        let mut output = self.ctx.run_ui(input, |ui| *wants_file |= app.show(ui));
+        if std::mem::take(&mut self.close) {
+            let viewport = input.viewports.entry(input.viewport_id).or_default();
+            viewport.events.push(ViewportEvent::Close);
+        }
+        let (app, dialog) = (&mut self.app, &mut self.dialog);
+        let mut output = self
+            .ctx
+            .run_ui(input, |ui| *dialog = app.show(ui).or(*dialog));
         output.textures_delta.clear();
-        self.closing |= output
+        for command in output
             .viewport_output
             .values()
-            .any(|viewport| viewport.commands.contains(&ViewportCommand::Close));
+            .flat_map(|viewport| &viewport.commands)
+        {
+            match command {
+                ViewportCommand::Close => self.closing = true,
+                ViewportCommand::Title(title) => self.title.clone_from(title),
+                _ => {}
+            }
+        }
         self.texts.clear();
         self.fills.clear();
+        self.strokes.clear();
         self.circles.clear();
         for shape in output.shapes {
             match &shape.shape {
@@ -143,6 +169,9 @@ impl Window {
                 Shape::Rect(rect) => {
                     let visible = rect.rect.intersect(shape.clip_rect);
                     self.fills.push((rect.fill, visible));
+                    if rect.stroke.width > 0.0 {
+                        self.strokes.push((rect.stroke.color, visible));
+                    }
                 }
                 Shape::Circle(circle) => self.circles.push((circle.fill, circle.center)),
                 _ => {}
@@ -401,14 +430,10 @@ fn starts_with_the_edit_and_everything_around_it() {
 #[test]
 fn the_menus_work_and_know_what_is_possible() {
     let mut window = Window::new();
-    // Nothing to undo yet, and saving comes later.
+    // Nothing to undo yet.
     window.menu("Edit", "Undo");
     window.key(Modifiers::NONE, Key::Escape);
-    window.click("File");
-    assert_eq!(window.places("(M6)").len(), 4);
-    window.click("Save");
-    window.key(Modifiers::NONE, Key::Escape);
-    assert!(!window.shows("(M6)") && window.carry_out().is_empty());
+    assert!(window.carry_out().is_empty());
 
     window.menu("Edit", "Select All Clips");
     assert!(window.app.timeline.editor.is_selected(1));
@@ -434,8 +459,10 @@ fn the_menus_work_and_know_what_is_possible() {
     window.click("Close");
     assert!(!window.app.shell.about);
 
-    assert!(!window.closing);
     window.menu("File", "Quit");
+    assert!(!window.closing);
+    // Because of the new track.
+    window.click("Discard");
     assert!(window.closing);
 }
 
@@ -473,11 +500,7 @@ fn keys_zoom_jump_and_quit() {
     window.key(Modifiers::NONE, Key::F5);
     assert!(window.shows("clip1.wav") && window.shows("clip2.wav"));
     let fit = left(&window);
-    window.app.perform(
-        &window.ctx.clone(),
-        Action::Zoom(Zoom::Out),
-        &mut Vec::new(),
-    );
+    window.app.perform(Action::Zoom(Zoom::Out), &mut Vec::new());
     window.click("Zoom to fit");
     assert_eq!(left(&window), fit);
     window.carry_out();
@@ -525,7 +548,7 @@ fn other_tabs_leave_the_edit_as_it_is() {
     assert!(window.carry_out().is_empty() && window.app.shell.browser);
 
     window.click("Projects");
-    assert!(window.shows("Coming in M6"));
+    assert!(window.shows("Recent projects"));
     window.click("Edit 1");
     assert_eq!(window.find("clip1.wav"), place);
     assert!(window.app.timeline.editor.is_selected(1));
@@ -655,7 +678,7 @@ fn the_browser_imports_files_and_selects_tracks() {
 
     window.click("Files");
     window.click("Import WAV…");
-    assert!(window.wants_file);
+    assert_eq!(window.dialog, Some(Dialog::ImportWav));
     window.click("Track 2");
     window.carry_out();
     window.double_click("kick.wav");
@@ -786,3 +809,4 @@ fn is_purple(color: Color32) -> bool {
 mod automation_tests;
 mod midi_tests;
 mod mixer_tests;
+mod project_tests;

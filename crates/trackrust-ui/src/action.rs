@@ -17,6 +17,14 @@ use crate::timeline::Zoom;
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Action {
     Quit,
+    /// Everything that replaces the project asks first if there are unsaved changes.
+    NewProject,
+    /// Asks for a project file.
+    OpenProject,
+    OpenRecent(PathBuf),
+    SaveProject,
+    /// Asks for a new place.
+    SaveProjectAs,
     ShowAbout,
     OpenTab(Tab),
     /// Closes the tab of the edit. The edit itself stays as it is, and goes on playing.
@@ -81,6 +89,10 @@ impl Action {
     pub fn keys(&self) -> &'static str {
         match self {
             Self::Quit => "Ctrl+Q",
+            Self::NewProject => "Ctrl+N",
+            Self::OpenProject => "Ctrl+O",
+            Self::SaveProject => "Ctrl+S",
+            Self::SaveProjectAs => "Ctrl+Shift+S",
             Self::PlayPause => "Space",
             Self::Undo => "Ctrl+Z",
             Self::Redo => "Ctrl+Shift+Z",
@@ -102,7 +114,11 @@ impl Action {
 }
 
 /// Every shortcut that works, for the settings page.
-pub(crate) const SHORTCUTS: [(&str, &str); 26] = [
+pub(crate) const SHORTCUTS: [(&str, &str); 30] = [
+    ("Ctrl+N", "New project"),
+    ("Ctrl+O", "Open a project"),
+    ("Ctrl+S", "Save the project"),
+    ("Ctrl+Shift+S", "Save the project somewhere else"),
     ("Space", "Play or pause"),
     ("S", "Split the clip under the pointer, or at the playhead"),
     ("Delete, Backspace", "Delete the selected clips"),
@@ -143,10 +159,26 @@ pub(crate) const SHORTCUTS: [(&str, &str); 26] = [
     ("Ctrl+Q", "Quit"),
 ];
 
+/// Whether keys can be shortcuts. Otherwise they are for a text field, or a button that was
+/// reached with the tab key, or there is a question on the screen.
+pub(crate) fn keys_are_free(ui: &Ui) -> bool {
+    !has_question(ui) && !ui.ctx().egui_wants_keyboard_input()
+}
+
+fn has_question(ui: &Ui) -> bool {
+    ui.memory(|memory| memory.top_modal_layer().is_some())
+}
+
 /// The actions of the keys that were pressed, apart from those that the timeline and its
 /// editor handle themselves.
 pub(crate) fn pressed_keys(ui: &Ui, shell: &Shell) -> Vec<Action> {
-    let typing = ui.ctx().egui_wants_keyboard_input();
+    let free = if has_question(ui) {
+        Free::OnlyQuit
+    } else if ui.ctx().egui_wants_keyboard_input() {
+        Free::Projects
+    } else {
+        Free::All
+    };
     let editing = shell.tab == Tab::Edit;
     let events = ui.input(|input| input.events.clone());
     events
@@ -164,20 +196,35 @@ pub(crate) fn pressed_keys(ui: &Ui, shell: &Shell) -> Vec<Action> {
         .filter_map(|(key, modifiers)| {
             if modifiers.alt {
                 let only_alt = !modifiers.command && !modifiers.shift;
-                let wanted = key == Key::R && only_alt && editing && !typing && !shell.about;
+                let wanted = key == Key::R && only_alt && editing && free == Free::All;
                 return wanted.then_some(Action::ArmAll);
             }
             Some((key, modifiers.command, modifiers.shift))
-                .and_then(|keys| plain_key(keys, editing, typing || shell.about))
+                .and_then(|keys| plain_key(keys, editing, free))
         })
         .collect()
 }
 
+/// Which keys work at the moment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Free {
+    /// There is a question on the screen.
+    OnlyQuit,
+    /// Also those for projects, which no text field needs. The user is typing.
+    Projects,
+    All,
+}
+
 /// The action of a key without Alt. The other values are whether Ctrl and Shift are down.
-fn plain_key(keys: (Key, bool, bool), editing: bool, only_quit: bool) -> Option<Action> {
+fn plain_key(keys: (Key, bool, bool), editing: bool, free: Free) -> Option<Action> {
     match keys {
         (Key::Q, true, false) => Some(Action::Quit),
-        _ if only_quit => None,
+        _ if free == Free::OnlyQuit => None,
+        (Key::N, true, false) => Some(Action::NewProject),
+        (Key::O, true, false) => Some(Action::OpenProject),
+        (Key::S, true, false) => Some(Action::SaveProject),
+        (Key::S, true, true) => Some(Action::SaveProjectAs),
+        _ if free == Free::Projects => None,
         (Key::A, true, false) if editing => Some(Action::SelectAllClips),
         (Key::B, false, false) if editing => Some(Action::Toggle(Pane::Browser)),
         (Key::M, false, false) if editing => Some(Action::Toggle(Pane::Mixer)),

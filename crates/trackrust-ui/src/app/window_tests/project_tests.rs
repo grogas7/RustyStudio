@@ -1,0 +1,544 @@
+//! The File menu, the questions about unsaved changes, and what is remembered.
+
+use std::fs;
+
+use trackrust_core::message::Preferences;
+use trackrust_core::recovery::{Recoverable, RecoveryEntry};
+
+use super::*;
+
+/// A new empty folder that is deleted in the end.
+struct TestFolder(PathBuf);
+
+impl TestFolder {
+    fn new(name: &str) -> Self {
+        let name = format!("trackrust-window-{}-{name}", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+
+    /// An empty file, which is enough to be on the list of recent projects.
+    fn project(&self, name: &str) -> PathBuf {
+        let path = self.0.join(format!("{name}.trackrust"));
+        fs::write(&path, "").unwrap();
+        path
+    }
+
+    fn folders(&self) -> AppFolders {
+        AppFolders {
+            config: self.0.join("config"),
+            data: self.0.join("data"),
+        }
+    }
+}
+
+impl Drop for TestFolder {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+impl Window {
+    fn tell(&mut self, event: AudioEvent) {
+        self.events.send(event).unwrap();
+        self.frame(Vec::new());
+        self.frame(Vec::new());
+    }
+
+    /// Reports like the control thread that a project was opened or saved.
+    fn is_open(&mut self, path: Option<&Path>, dirty: bool) {
+        self.tell(AudioEvent::ProjectChanged(ProjectStatus {
+            path: path.map(Path::to_owned),
+            dirty,
+        }));
+    }
+
+    /// Edits something.
+    fn change(&mut self) {
+        self.key(Modifiers::NONE, Key::T);
+        assert_eq!(self.carry_out(), [AudioCommand::AddTrack]);
+    }
+
+    fn sent(&mut self) -> Vec<AudioCommand> {
+        self.commands.try_iter().collect()
+    }
+}
+
+fn open(path: &Path) -> AudioCommand {
+    AudioCommand::OpenProject {
+        path: path.to_owned(),
+    }
+}
+
+fn save(path: &Path) -> AudioCommand {
+    AudioCommand::SaveProject {
+        path: path.to_owned(),
+    }
+}
+
+const QUESTION: &str = "Save changes?";
+
+#[test]
+fn the_title_tells_about_the_project() {
+    let folder = TestFolder::new("title");
+    let path = folder.project("My song");
+    let mut window = Window::new();
+    assert_eq!(window.title, "TrackRust — Untitled");
+    // The star does not wait for the control thread.
+    window.key(Modifiers::NONE, Key::T);
+    assert_eq!(window.title, "TrackRust — Untitled*");
+    // Which has the last word.
+    window.is_open(None, false);
+    assert_eq!(window.title, "TrackRust — Untitled");
+    window.carry_out();
+
+    window.change();
+    // Without a file, saving asks for one.
+    window.menu("File", "Save");
+    assert_eq!(window.dialog.take(), Some(Dialog::SaveProject));
+    window
+        .app
+        .file_chosen(Dialog::SaveProject, Some(path.clone()));
+    window.frame(Vec::new());
+    assert_eq!(window.sent(), [save(&path)]);
+    window.is_open(Some(&path), false);
+    window.tell(AudioEvent::ProjectSaved);
+    assert_eq!(window.title, "TrackRust — My song");
+
+    // From now on, it does not. The key and the left panel do the same.
+    window.change();
+    assert_eq!(window.title, "TrackRust — My song*");
+    window.key(CTRL, Key::S);
+    window.click("Save Edit");
+    assert_eq!(window.sent(), [save(&path), save(&path)]);
+    assert_eq!(window.dialog, None);
+    let ctrl_shift = Modifiers {
+        shift: true,
+        ..CTRL
+    };
+    window.key(ctrl_shift, Key::S);
+    assert_eq!(window.dialog.take(), Some(Dialog::SaveProject));
+    window.menu("File", "Save As…");
+    assert_eq!(window.dialog.take(), Some(Dialog::SaveProject));
+    // The user has changed their mind.
+    window.app.file_chosen(Dialog::SaveProject, None);
+    window.frame(Vec::new());
+    assert!(window.sent().is_empty());
+}
+
+#[test]
+fn without_changes_there_are_no_questions() {
+    let mut window = Window::new();
+    window.menu("File", "New");
+    assert_eq!(window.sent(), [AudioCommand::NewProject]);
+    assert!(window.shows("Loading project…"));
+    window.tell(AudioEvent::ProjectOpened { warnings: vec![] });
+    assert!(!window.shows("Loading project…"));
+    window.key(CTRL, Key::N);
+    assert_eq!(window.sent().last(), Some(&AudioCommand::NewProject));
+}
+
+#[test]
+fn unsaved_changes_are_not_lost_without_asking() {
+    let folder = TestFolder::new("question");
+    let path = folder.project("song");
+    let mut window = Window::new();
+    window.is_open(Some(&path), false);
+    window.change();
+    window.key(CTRL, Key::N);
+    assert!(window.shows(QUESTION) && window.sent().is_empty());
+    // The keys of the edit are off in the meantime.
+    window.key(Modifiers::NONE, Key::T);
+    window.key(CTRL, Key::A);
+    window.key(Modifiers::NONE, Key::Delete);
+    window.key(CTRL, Key::S);
+    assert!(window.sent().is_empty() && window.shows(QUESTION));
+    window.click("Cancel");
+    assert!(!window.shows(QUESTION) && window.sent().is_empty());
+    window.key(CTRL, Key::N);
+    window.key(Modifiers::NONE, Key::Escape);
+    assert!(!window.shows(QUESTION) && window.sent().is_empty());
+
+    window.menu("File", "New");
+    window.click("Discard");
+    assert_eq!(window.sent(), [AudioCommand::NewProject]);
+    window.tell(AudioEvent::ProjectFailed("no".into()));
+
+    // After saving, it goes on where it was.
+    window.key(CTRL, Key::N);
+    window.click("Save");
+    assert_eq!(window.sent(), [save(&path)]);
+    window.is_open(Some(&path), false);
+    window.tell(AudioEvent::ProjectSaved);
+    assert_eq!(window.sent(), [AudioCommand::NewProject]);
+}
+
+#[test]
+fn projects_can_be_saved_while_typing() {
+    let path = PathBuf::from("song.trackrust");
+    let mut window = Window::new();
+    window.is_open(Some(&path), false);
+    window.scan();
+    let field = window.places("Search")[1];
+    window.click_at(field);
+    // This one is for the text.
+    window.key(CTRL, Key::A);
+    window.key(CTRL, Key::S);
+    assert_eq!(window.sent(), [save(&path)]);
+    assert!(!window.app.timeline.editor.is_selected(1));
+}
+
+#[test]
+fn a_failed_save_keeps_the_project() {
+    let folder = TestFolder::new("failed");
+    let path = folder.project("song");
+    let mut window = Window::new();
+    window.is_open(Some(&path), false);
+    window.change();
+    window.key(CTRL, Key::Q);
+    window.click("Save");
+    assert_eq!(window.sent(), [save(&path)]);
+    window.tell(AudioEvent::ProjectFailed("the disk is full".into()));
+    assert!(window.shows("the disk is full"));
+    assert!(!window.closing);
+    assert_eq!(window.sent(), []);
+    // It does not come back to that later.
+    window.tell(AudioEvent::ProjectSaved);
+    assert!(!window.closing && window.sent().is_empty());
+}
+
+#[test]
+fn quitting_asks_in_the_same_way() {
+    let close: [fn(&mut Window); 3] = [
+        |window| window.key(CTRL, Key::Q),
+        |window| window.menu("File", "Quit"),
+        |window| {
+            window.close = true;
+            window.frame(Vec::new());
+            window.frame(Vec::new());
+        },
+    ];
+    for close in close {
+        // Tells the control thread that this is no crash.
+        let mut window = Window::new();
+        close(&mut window);
+        assert!(window.closing);
+        assert_eq!(window.sent(), [AudioCommand::CloseProject]);
+
+        let mut window = Window::new();
+        window.change();
+        close(&mut window);
+        assert!(!window.closing, "{:?}", window.app.projects.status);
+        assert!(window.shows(QUESTION));
+        window.click("Cancel");
+        assert!(!window.closing && window.sent().is_empty());
+        close(&mut window);
+        window.click("Discard");
+        assert!(window.closing);
+        assert_eq!(window.sent(), [AudioCommand::CloseProject]);
+
+        // Saving takes a name first here.
+        let mut window = Window::new();
+        window.change();
+        close(&mut window);
+        window.click("Save");
+        assert_eq!(window.dialog.take(), Some(Dialog::SaveProject));
+        assert!(!window.closing);
+        let path = PathBuf::from("song.trackrust");
+        window
+            .app
+            .file_chosen(Dialog::SaveProject, Some(path.clone()));
+        window.frame(Vec::new());
+        assert_eq!(window.sent(), [save(&path)]);
+        window.tell(AudioEvent::ProjectSaved);
+        assert!(window.closing);
+        assert_eq!(window.sent(), [AudioCommand::CloseProject]);
+    }
+}
+
+#[test]
+fn a_recording_counts_as_a_change() {
+    let mut window = Window::new();
+    window.telemetry.write(Telemetry {
+        sample_rate: 48_000,
+        playing: true,
+        recording: true,
+        ..Telemetry::default()
+    });
+    window.frame(Vec::new());
+    window.key(CTRL, Key::N);
+    // It ends, so that it can be saved.
+    assert_eq!(window.sent(), [AudioCommand::StopRecord]);
+    assert!(window.shows(QUESTION));
+}
+
+#[test]
+fn another_project_starts_afresh() {
+    let folder = TestFolder::new("afresh");
+    let path = folder.project("song");
+    let mut window = Window::new();
+    window.click("clip1.wav");
+    window.key(CTRL, Key::C);
+    window.click("Track 3");
+    window.app.timeline.follow = false;
+    window.key(Modifiers::NONE, Key::Plus);
+    window.app.view.error = Some("something from before".into());
+    let descriptor = window.scan().remove(0);
+    window.sent();
+    window.tell(AudioEvent::PluginLoaded {
+        strip: StripId::Track(1),
+        descriptor,
+        params: Vec::new(),
+        editor: EditorState::Closed,
+    });
+    window.menu("File", "Open…");
+    assert_eq!(window.dialog.take(), Some(Dialog::OpenProject));
+    window
+        .app
+        .file_chosen(Dialog::OpenProject, Some(path.clone()));
+    window.frame(Vec::new());
+    assert_eq!(window.sent(), [open(&path)]);
+
+    // All of it arrives at once. The clip is new, but has not been imported.
+    let music = window.app.browser.audio_folder().map(Path::to_owned);
+    window.arrangement.clips.remove(1);
+    window.arrangement.clips[0].source_path = folder.0.join("kick.wav");
+    window
+        .events
+        .send(AudioEvent::ProjectOpened { warnings: vec![] })
+        .unwrap();
+    window.history = UndoStack::default();
+    window.report();
+    window.is_open(Some(&path), false);
+    assert_eq!(window.title, "TrackRust — song");
+    assert!(window.shows("kick.wav") && !window.shows("something from before"));
+    let app = &window.app;
+    assert!(!app.timeline.editor.has_selection(&app.view.arrangement));
+    assert_eq!(app.selected_track, Some(1));
+    assert!(app.view.loaded_plugins.is_empty() && !app.timeline.follow);
+    assert_eq!(app.browser.audio_folder().map(Path::to_owned), music);
+    // The selected track is reported again, and the clipboard is still there.
+    let strip = StripId::Track(1);
+    assert_eq!(window.sent(), [AudioCommand::SelectStrip { strip }]);
+    window.key(CTRL, Key::V);
+    let pasted = window.sent();
+    assert!(matches!(
+        &pasted[..],
+        [AudioCommand::Edit(EditCommand::PasteClips { .. })]
+    ));
+}
+
+#[test]
+fn warnings_are_shown_until_they_are_read() {
+    let mut window = Window::new();
+    // The project may have been opened together with the program.
+    window.tell(AudioEvent::Error("Not using ASIO".into()));
+    let warnings = vec!["The clip a.wav is silent".into(), "Amp is missing".into()];
+    window.tell(AudioEvent::ProjectOpened { warnings });
+    assert!(window.shows("• The clip a.wav is silent.") && window.shows("• Amp is missing."));
+    window.click("OK");
+    assert!(!window.shows("• Amp is missing.") && window.shows("Not using ASIO"));
+}
+
+#[test]
+fn recent_projects_are_on_the_page_and_in_the_menu() {
+    let folder = TestFolder::new("recent");
+    let (first, second) = (folder.project("first"), folder.project("second"));
+    let mut window = Window::new();
+    window.click("Projects");
+    assert!(window.shows("Open now: Untitled") && window.shows("No file yet"));
+    window.is_open(Some(&first), false);
+    window.is_open(Some(&second), false);
+    assert!(window.shows("Open now: second"));
+    // Above each other, the latest first, with their paths.
+    assert!(window.find("second").y < window.find("first").y);
+    assert!(window.shows(&first.display().to_string()));
+    window.click_at(window.places("Open")[1]);
+    assert_eq!(window.sent(), [open(&first)]);
+    window.tell(AudioEvent::ProjectOpened { warnings: vec![] });
+
+    window.click("New Project");
+    assert_eq!(window.sent().last(), Some(&AudioCommand::NewProject));
+    window.tell(AudioEvent::ProjectOpened { warnings: vec![] });
+    window.sent();
+    window.click("Open Project…");
+    assert_eq!(window.dialog.take(), Some(Dialog::OpenProject));
+
+    window.click("File");
+    window.click("Recent Projects");
+    window.click_at(*window.places("first").first().unwrap());
+    assert_eq!(window.sent(), [open(&first)]);
+    window.tell(AudioEvent::ProjectOpened { warnings: vec![] });
+
+    // One that is gone is not offered again.
+    fs::remove_file(&first).unwrap();
+    window.click("Edit 1");
+    window.click("Projects");
+    assert!(!window.shows("first") && window.shows("second"));
+    fs::remove_file(&second).unwrap();
+    window.tell(AudioEvent::ProjectFailed("not found".into()));
+    assert!(!window.shows("second"));
+}
+
+#[test]
+fn autosaved_copies_are_offered_one_by_one() {
+    let saved_at = trackrust_core::files::unix_time() - 150;
+    let entry = |name: Option<&str>| RecoveryEntry {
+        project_path: name.map(|name| format!("{name}.trackrust").into()),
+        autosave_file: "a.trackrust".into(),
+        saved_at,
+    };
+    let found = |name, problem: Option<&str>| Recoverable {
+        entry: entry(name),
+        problem: problem.map(str::to_owned),
+    };
+    let mut window = Window::new();
+    window.tell(AudioEvent::RecoveryFound(vec![
+        found(Some("broken"), Some("the project is damaged")),
+        found(None, None),
+        found(Some("song"), None),
+    ]));
+    let broken = "The autosaved copy of 'broken' from 2 minutes ago cannot be opened: the project \
+                  is damaged";
+    assert!(window.shows(broken));
+    window.click("Discard");
+    let discard = |name| AudioCommand::DiscardRecovery { entry: entry(name) };
+    assert_eq!(window.sent(), [discard(Some("broken"))]);
+    assert!(window.shows("Recover autosaved project 'Untitled' from 2 minutes ago?"));
+    // It cannot be overlooked.
+    window.key(Modifiers::NONE, Key::Escape);
+    window.click("Discard");
+    assert_eq!(window.sent(), [discard(None)]);
+    assert!(window.shows("Recover autosaved project 'song' from 2 minutes ago?"));
+    window.click("Recover");
+    let entry = entry(Some("song"));
+    assert_eq!(window.sent(), [AudioCommand::RecoverProject { entry }]);
+    assert!(window.shows("Loading project…"));
+    // Closing the window now must not cost the user the copy, which nobody has seen yet.
+    window.close = true;
+    window.frame(Vec::new());
+    assert!(window.closing && window.sent().is_empty());
+}
+
+/// Settings go into the file when they change, and a window that opens later has them.
+#[test]
+fn settings_survive_a_restart() {
+    let folder = TestFolder::new("settings");
+    let project = folder.project("song");
+    let file = folder.folders().settings_file();
+    let start = || {
+        let mut window = Window::new();
+        let (settings, problem) = Settings::load(&file);
+        assert_eq!(problem, None);
+        let (commands, receiver) = trackrust_core::message::command_channel();
+        let (events, event_receiver) = trackrust_core::message::event_channel();
+        let (writer, reader) = trackrust_core::message::telemetry_channel();
+        let folders = Some(folder.folders());
+        window.app = TrackRustApp::new(commands, event_receiver, reader, settings, folders);
+        (window.commands, window.events, window.telemetry) = (receiver, events, writer);
+        window.report();
+        window.playing(false);
+        window.frame(Vec::new());
+        window.frame(Vec::new());
+        window.sent();
+        window
+    };
+    let mut window = start();
+    // Nothing is written without a reason.
+    assert!(!file.exists());
+    window.is_open(Some(&project), false);
+    window.click("Settings");
+    window.click("Show waveforms");
+    window.click("Waveform Dark");
+    window.click("Midnight Blue");
+    window.click("General");
+    window.click("Snap to the grid");
+    window.click("Follow the playhead");
+    window.click("2 minutes");
+    window.click("30 seconds");
+    let preferences = window.app.view.settings.preferences();
+    assert_eq!(
+        (preferences.snap.enabled, preferences.autosave_seconds),
+        (false, 30)
+    );
+    // The control thread learns about every change.
+    let last = window.sent().pop();
+    assert_eq!(last, Some(AudioCommand::SetPreferences(preferences)));
+    assert_ne!(preferences, Preferences::default());
+
+    // The device counts once it works, and only if the user has chosen it.
+    let opened = |buffer_size| AudioEvent::DeviceOpened {
+        backend: BackendKind::Wasapi,
+        info: DeviceInfo {
+            name: "Speakers".into(),
+            sample_rate: 48_000,
+            channels: 2,
+            buffer_size,
+            backend_name: "WASAPI".into(),
+        },
+    };
+    window.tell(opened(256));
+    assert_eq!(window.app.view.settings.buffer_frames, None);
+    window.app.send(vec![
+        AudioCommand::SetBufferSize(512),
+        AudioCommand::SetMidiInputPort {
+            port: Some("Keyboard".into()),
+        },
+    ]);
+    window.tell(opened(512));
+
+    let window = start();
+    let settings = &window.app.view.settings;
+    assert!(!settings.show_waveforms && !settings.snap.enabled);
+    assert!(!window.app.timeline.follow);
+    assert_eq!(settings.color_scheme, ColorScheme::MidnightBlue);
+    assert_eq!(settings.recent_projects, [project]);
+    assert_eq!(settings.buffer_frames, Some(512));
+    assert_eq!(
+        settings.audio_backend.as_deref(),
+        Some(BackendKind::Wasapi.label())
+    );
+    assert_eq!(settings.midi_input.as_deref(), Some("Keyboard"));
+}
+
+#[test]
+fn the_settings_show_where_files_are() {
+    let folder = TestFolder::new("locations");
+    let project = folder.project("song");
+    let mut window = Window::new();
+    window.app.folders = Some(folder.folders());
+    window.click("Settings");
+    window.click("File Locations");
+    assert!(window.shows("None"));
+    window.is_open(Some(&project), false);
+    assert!(!window.shows("None"));
+    for path in [
+        folder.0.clone(),
+        folder.0.join("config"),
+        folder.0.join("data").join("recovery"),
+    ] {
+        assert!(window.shows(&path.display().to_string()), "{path:?}");
+    }
+}
+
+/// A clip whose file is gone is outlined in red and has no waveform.
+#[test]
+fn missing_clips_stand_out() {
+    let mut window = Window::new();
+    let strokes = |window: &Window| {
+        let red = colors().red;
+        window
+            .strokes
+            .iter()
+            .filter(|(color, _)| *color == red)
+            .count()
+    };
+    assert_eq!(strokes(&window), 0);
+    window.arrangement.clips[0].missing = true;
+    window.report();
+    window.frame(Vec::new());
+    assert_eq!(strokes(&window), 1);
+    assert!(window.shows("clip1.wav"));
+}

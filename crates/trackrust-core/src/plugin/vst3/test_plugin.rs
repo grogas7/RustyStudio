@@ -5,6 +5,9 @@
 //! its controller are separate and share nothing, as VST3 recommends: a parameter change that
 //! the host only passes to the controller has no effect on the sound.
 //!
+//! Both of them can save their state: the component the gain, and the controller the mode, which
+//! the component knows nothing about.
+//!
 //! The editor behaves as if the user moved the gain to [`EDITOR_GAIN`] as soon as it opens.
 
 use std::cell::{Cell, RefCell};
@@ -21,10 +24,10 @@ use vst3::Steinberg::Vst::{
     SpeakerArrangement, String128, TChar, UnitID,
 };
 use vst3::Steinberg::{
-    FIDString, FUnknown, IBStream, IPlugFrame, IPlugFrameTrait, IPlugView, IPlugViewTrait,
-    IPluginBaseTrait, IPluginFactory, IPluginFactoryTrait, PClassInfo, PFactoryInfo, TBool, TUID,
-    ViewRect, char16, int16, int32, kInvalidArgument, kNotImplemented, kResultFalse, kResultOk,
-    tresult, uint32,
+    FIDString, FUnknown, IBStream, IBStreamTrait, IPlugFrame, IPlugFrameTrait, IPlugView,
+    IPlugViewTrait, IPluginBaseTrait, IPluginFactory, IPluginFactoryTrait, PClassInfo,
+    PFactoryInfo, TBool, TUID, ViewRect, char16, int16, int32, kInvalidArgument, kNotImplemented,
+    kResultFalse, kResultOk, tresult, uint32,
 };
 use vst3::{Class, ComPtr, ComRef, ComWrapper};
 
@@ -174,6 +177,20 @@ impl IPluginFactoryTrait for Factory {
     }
 }
 
+unsafe fn write_value(stream: *mut IBStream, value: f64) -> tresult {
+    let Some(stream) = (unsafe { ComRef::from_raw(stream) }) else {
+        return kInvalidArgument;
+    };
+    let mut bytes = value.to_le_bytes();
+    unsafe { stream.write(bytes.as_mut_ptr().cast(), 8, ptr::null_mut()) }
+}
+
+unsafe fn read_value(stream: *mut IBStream) -> Option<f64> {
+    let (mut bytes, mut count) = ([0_u8; 8], 0);
+    unsafe { ComRef::from_raw(stream)?.read(bytes.as_mut_ptr().cast(), 8, &mut count) };
+    (count == 8).then(|| f64::from_le_bytes(bytes))
+}
+
 struct Component {
     channels: usize,
     gain: Cell<f64>,
@@ -246,12 +263,16 @@ impl IComponentTrait for Component {
         kResultOk
     }
 
-    unsafe fn setState(&self, _: *mut IBStream) -> tresult {
-        kNotImplemented
+    unsafe fn setState(&self, stream: *mut IBStream) -> tresult {
+        let Some(gain) = (unsafe { read_value(stream) }) else {
+            return kResultFalse;
+        };
+        self.gain.set(gain);
+        kResultOk
     }
 
-    unsafe fn getState(&self, _: *mut IBStream) -> tresult {
-        kNotImplemented
+    unsafe fn getState(&self, stream: *mut IBStream) -> tresult {
+        unsafe { write_value(stream, self.gain.get()) }
     }
 }
 
@@ -347,6 +368,13 @@ impl Controller {
             _counted: Counted::new(),
         }
     }
+
+    unsafe fn read_state(&self, stream: *mut IBStream, id: ParamID) -> tresult {
+        match unsafe { read_value(stream) } {
+            Some(value) => unsafe { self.setParamNormalized(id, value) },
+            None => kResultFalse,
+        }
+    }
 }
 
 impl Class for Controller {
@@ -364,16 +392,16 @@ impl IPluginBaseTrait for Controller {
 }
 
 impl IEditControllerTrait for Controller {
-    unsafe fn setComponentState(&self, _: *mut IBStream) -> tresult {
-        kNotImplemented
+    unsafe fn setComponentState(&self, stream: *mut IBStream) -> tresult {
+        unsafe { self.read_state(stream, GAIN_ID) }
     }
 
-    unsafe fn setState(&self, _: *mut IBStream) -> tresult {
-        kNotImplemented
+    unsafe fn setState(&self, stream: *mut IBStream) -> tresult {
+        unsafe { self.read_state(stream, MODE_ID) }
     }
 
-    unsafe fn getState(&self, _: *mut IBStream) -> tresult {
-        kNotImplemented
+    unsafe fn getState(&self, stream: *mut IBStream) -> tresult {
+        unsafe { write_value(stream, self.getParamNormalized(MODE_ID)) }
     }
 
     unsafe fn getParameterCount(&self) -> int32 {

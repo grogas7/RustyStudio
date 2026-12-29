@@ -29,6 +29,7 @@ fn arrangement(tracks: &[&[(f64, &[f32])]]) -> (Arrangement, ClipSamples) {
                 offset_samples: 0,
                 sample_rate: RATE,
                 peak: Arc::default(),
+                missing: false,
             });
             samples.insert(id, Arc::new(audio.to_vec()));
         }

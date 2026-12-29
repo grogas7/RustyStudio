@@ -2,7 +2,8 @@
 //! audio layer.
 //!
 //! ```text
-//! trackrust [file.wav]             open the window, with the file on the first track
+//! trackrust [file]                 open the window with a project, or with a WAV file on the
+//!                                  first track
 //! trackrust --headless [file.wav]  measure latency without a window
 //! trackrust --scan-plugin <file>   print what a plugin file contains, see `PluginScan`
 //! ```
@@ -13,10 +14,11 @@ use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use trackrust_core::files::AppFolders;
 use trackrust_core::message::{command_channel, event_channel, telemetry_channel};
 use trackrust_core::plugin::{SCAN_ARGUMENT, run_scanner};
-use trackrust_io::audio::spawn_control_thread;
-use trackrust_ui::TrackRustApp;
+use trackrust_io::audio::{StartOptions, spawn_control_thread};
+use trackrust_ui::{Settings, TrackRustApp};
 
 const WINDOW_SIZE: [f32; 2] = [1440.0, 800.0];
 /// Leaves some room for the timeline between the panels at its sides.
@@ -46,12 +48,35 @@ fn main() -> ExitCode {
 }
 
 fn run_window(path: Option<PathBuf>) -> Result<(), Box<dyn Error>> {
+    // Without them, nothing is autosaved and the settings do not last.
+    let folders = AppFolders::of_user();
+    let (settings, problem) = match &folders {
+        Some(folders) => Settings::load(&folders.settings_file()),
+        None => Default::default(),
+    };
+    let options = StartOptions {
+        file: path,
+        backend: settings.audio_backend.clone(),
+        buffer_frames: settings.buffer_frames,
+        midi_input: settings.midi_input.clone(),
+        preferences: settings.preferences(),
+        recovery: folders.as_ref().map(AppFolders::recovery),
+    };
     let (command_sender, command_receiver) = command_channel();
     let (event_sender, event_receiver) = event_channel();
     let (telemetry_writer, telemetry_reader) = telemetry_channel();
-    let control = spawn_control_thread(path, command_receiver, event_sender, telemetry_writer)?;
+    let control = spawn_control_thread(options, command_receiver, event_sender, telemetry_writer)?;
 
-    let app = TrackRustApp::new(command_sender, event_receiver, telemetry_reader);
+    let mut app = TrackRustApp::new(
+        command_sender,
+        event_receiver,
+        telemetry_reader,
+        settings,
+        folders,
+    );
+    if let Some(problem) = problem {
+        app.report(problem);
+    }
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size(WINDOW_SIZE)

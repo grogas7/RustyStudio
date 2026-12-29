@@ -439,6 +439,11 @@ impl PlaybackEngine {
         old
     }
 
+    /// Whether an audio stream is open, and so the callback has what it needs to play.
+    pub fn is_open(&self) -> bool {
+        self.stream.is_some()
+    }
+
     /// The next sample of the arrangement to be rendered.
     pub fn position(&self) -> usize {
         self.state.playhead.load(Ordering::Relaxed)
@@ -656,6 +661,7 @@ mod tests {
             offset_samples: 0,
             sample_rate: RATE,
             peak: Arc::default(),
+            missing: false,
         });
         let samples = ClipSamples::from([(1, Arc::new(source.to_vec()))]);
         ArrangementSnapshot::new(&arrangement, &samples, RATE).unwrap()

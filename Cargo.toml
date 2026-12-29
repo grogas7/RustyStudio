@@ -26,6 +26,10 @@ triple_buffer = "=9.0.1"
 serde = "=1.0.230"
 serde_derive = "=1.0.230"
 ron = "=0.12.3"
+# The states of plugins, which are binary, in project files.
+base64 = "=0.23.1"
+# Where settings and autosaved projects go.
+directories = "=6.0.0"
 
 # Audio and MIDI I/O
 cpal = "=0.18.2"
@@ -42,7 +46,7 @@ rfd = "=0.18.0"
 # Plugin hosting (clack-plugin only for the test plugin). vst3 contains bindings only: the
 # host itself is in trackrust-core, and libloading loads its plugins.
 clack-host = "=0.2.0"
-clack-extensions = { version = "=0.2.0", features = ["audio-ports", "clack-host", "gui", "params"] }
+clack-extensions = { version = "=0.2.0", features = ["audio-ports", "clack-host", "gui", "params", "state"] }
 clack-plugin = "=0.2.0"
 vst3 = "=0.3.0"
 libloading = "=0.8.9"

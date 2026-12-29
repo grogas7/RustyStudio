@@ -2,6 +2,7 @@
 //! on the chosen device.
 
 mod leaving;
+mod project;
 mod recording;
 
 use std::collections::{BTreeMap, HashMap};
@@ -15,7 +16,7 @@ use trackrust_core::edit::EditCommand;
 use trackrust_core::instrument::{InstrumentProcessor, InstrumentRef};
 use trackrust_core::master::Master;
 use trackrust_core::message::{
-    BackendKind, DeviceInfo, Recorded, RtCommand, TelemetryWriter, midi_input_channel,
+    BackendKind, DeviceInfo, Preferences, Recorded, RtCommand, TelemetryWriter, midi_input_channel,
 };
 use trackrust_core::midi::MAX_NOTES_PER_CLIP;
 use trackrust_core::mixer::{
@@ -23,7 +24,7 @@ use trackrust_core::mixer::{
     StripId, check_sample_rate,
 };
 use trackrust_core::plugin::{
-    EditorState, ParamInfo, PluginDescriptor, PluginProcessor, PluginSlot,
+    EditorState, ParamInfo, PluginDescriptor, PluginError, PluginProcessor, PluginSlot,
 };
 use trackrust_core::undo::UndoStack;
 
@@ -32,11 +33,19 @@ use super::tone::test_tone;
 use super::{AudioBackend, AudioCallback, AudioError, PlaybackEngine, load_wav};
 use crate::midi::MidiInputs;
 use leaving::Leaving;
+use project::{OpenProject, initial_arrangement};
 use recording::Take;
 
 const INITIAL_TRACKS: u64 = 4;
 
 type OpenBackend = dyn Fn(BackendKind) -> Result<Box<dyn AudioBackend>, AudioError>;
+
+/// Loads a plugin for a sample rate and a block size, see [`PluginSlot::new`].
+type LoadPlugin = dyn Fn(
+    &PluginDescriptor,
+    u32,
+    usize,
+) -> Result<(PluginSlot, Box<PluginProcessor>), PluginError>;
 
 /// A playback engine together with its current backend and everything that it plays.
 ///
@@ -84,7 +93,9 @@ pub struct Player {
     midi: MidiInputs,
     /// What has been recorded so far, while recording.
     take: Option<Take>,
+    project: OpenProject,
     open_backend: Box<OpenBackend>,
+    load_plugin: Box<LoadPlugin>,
 }
 
 /// An instrument in use. Unlike a plugin, it has nothing that stays on this thread.
@@ -120,20 +131,17 @@ impl Player {
         Self::with_backends(telemetry, Box::new(open_backend))
     }
 
-    fn with_backends(telemetry: TelemetryWriter, open_backend: Box<OpenBackend>) -> Self {
+    pub(super) fn with_backends(
+        telemetry: TelemetryWriter,
+        open_backend: Box<OpenBackend>,
+    ) -> Self {
         // Without a device there is no sample rate, so there is nothing to prepare yet.
         let nothing = ArrangementSnapshot::empty();
-        let mut arrangement = Arrangement::default();
-        for track_id in 1..=INITIAL_TRACKS {
-            arrangement.add_track(track_id);
-        }
-        // Several loud tracks should not clip unless the user wants them to.
-        arrangement.master.limiter = true;
         let (midi_sender, midi) = midi_input_channel();
         Self {
             engine: PlaybackEngine::new(Box::new(NoDevice), nothing, telemetry, midi),
             backend: None,
-            arrangement,
+            arrangement: initial_arrangement(&Preferences::default()),
             history: UndoStack::default(),
             samples: ClipSamples::new(),
             users: HashMap::new(),
@@ -151,20 +159,25 @@ impl Player {
             next_instance: 1,
             midi: MidiInputs::new(midi_sender),
             take: None,
+            project: OpenProject::default(),
             open_backend,
+            load_plugin: Box::new(PluginSlot::new),
         }
     }
 
-    /// Opens the best backend that can play all clips, paused: ASIO if this build has it,
-    /// then WASAPI. Calls `on_fallback` for each backend that is passed over.
+    /// Opens the best backend that can play all clips, paused: the preferred one, then ASIO if
+    /// this build has it, then WASAPI. Calls `on_fallback` for each backend that is passed over.
     pub fn open(
         &mut self,
+        preferred: Option<BackendKind>,
         mut on_fallback: impl FnMut(BackendKind, &AudioError),
     ) -> Result<(), AudioError> {
-        let mut backends = BackendKind::ALL.iter().rev().peekable();
+        let others = BackendKind::ALL.iter().rev().copied();
+        let others = others.filter(|backend| Some(*backend) != preferred);
+        let mut backends = preferred.into_iter().chain(others).peekable();
         while let Some(backend) = backends.next() {
-            match self.switch(*backend) {
-                Err(error) if backends.peek().is_some() => on_fallback(*backend, &error),
+            match self.switch(backend) {
+                Err(error) if backends.peek().is_some() => on_fallback(backend, &error),
                 result => return result,
             }
         }
@@ -202,7 +215,9 @@ impl Player {
 
     /// Takes back the last edit, if there is one.
     pub fn undo(&mut self) -> Result<(), AudioError> {
-        self.history.undo(&mut self.arrangement)?;
+        if !self.history.undo(&mut self.arrangement)? {
+            return Ok(());
+        }
         if let Err(error) = self.check_clips(&self.arrangement.clips) {
             self.history.redo(&mut self.arrangement)?;
             return Err(error);
@@ -213,7 +228,9 @@ impl Player {
 
     /// Repeats the edit that was undone last, if there is one.
     pub fn redo(&mut self) -> Result<(), AudioError> {
-        self.history.redo(&mut self.arrangement)?;
+        if !self.history.redo(&mut self.arrangement)? {
+            return Ok(());
+        }
         if let Err(error) = self.check_clips(&self.arrangement.clips) {
             self.history.undo(&mut self.arrangement)?;
             return Err(error);
@@ -473,14 +490,10 @@ impl Player {
         path: &Path,
         start_beat: f64,
     ) -> Result<u64, AudioError> {
-        let wav = load_wav(path)?;
-        self.add_clip(
-            track_id,
-            path.to_owned(),
-            wav.samples,
-            wav.sample_rate,
-            start_beat,
-        )
+        // The project may be opened from another folder.
+        let path = std::path::absolute(path).unwrap_or(path.to_owned());
+        let wav = load_wav(&path)?;
+        self.add_clip(track_id, path, wav.samples, wav.sample_rate, start_beat)
     }
 
     /// Adds a short tone at the start of a track. A device has to be open.
@@ -518,6 +531,7 @@ impl Player {
             offset_samples: 0,
             sample_rate,
             peak: Arc::new(peaks(&samples)),
+            missing: false,
         };
         // Before it becomes an edit, which would replace what can be redone.
         self.check_clips(std::slice::from_ref(&clip))?;
@@ -559,7 +573,7 @@ impl Player {
             });
         }
         let sample_rate = self.engine.device_info().sample_rate;
-        let (slot, processor) = PluginSlot::new(descriptor, sample_rate, MAX_BLOCK_FRAMES)?;
+        let (slot, processor) = (self.load_plugin)(descriptor, sample_rate, MAX_BLOCK_FRAMES)?;
         self.install_plugin(strip, slot, processor);
         Ok(())
     }
@@ -626,8 +640,21 @@ impl Player {
         value: f64,
     ) -> Result<(), AudioError> {
         match self.plugins.get_mut(&strip) {
-            Some(plugin) => Ok(plugin.slot.set_param(param_id, value)?),
+            Some(plugin) => {
+                plugin.slot.set_param(param_id, value)?;
+                self.project.touch();
+                Ok(())
+            }
             None => Ok(()),
+        }
+    }
+
+    /// Notices what the user has changed in the windows of plugins.
+    fn collect_plugin_edits(&mut self) {
+        for plugin in self.plugins.values_mut() {
+            if plugin.slot.take_edited() {
+                self.project.touch();
+            }
         }
     }
 
@@ -671,6 +698,7 @@ impl Player {
                 changed.push(*strip);
             }
         }
+        self.collect_plugin_edits();
         changed
     }
 
@@ -687,7 +715,9 @@ impl Player {
         self.backend
     }
 
+    /// To be called after every change to the arrangement.
     fn changed(&mut self) {
+        self.project.touch();
         self.arrangement_changed = true;
         self.snapshot_outdated = true;
         self.sync();
@@ -891,6 +921,7 @@ impl Player {
             }
             lost.push(*strip);
             self.arrangement_changed = true;
+            self.project.touch();
             if result.is_ok() {
                 result = Err(error);
             }
@@ -983,10 +1014,14 @@ impl AudioBackend for NoDevice {
 
 #[cfg(test)]
 mod tests {
+    mod project_tests;
+
     use super::StripId::{Bus as OnBus, Track as OnTrack};
     use super::*;
     use std::collections::BTreeSet;
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::thread;
     use trackrust_core::edit::{Clipboard, EditError};
     use trackrust_core::master::LIMITER_CEILING;
     use trackrust_core::message::{Telemetry, TelemetryReader, telemetry_channel};
@@ -1058,6 +1093,31 @@ mod tests {
             let mut callback = self.running.lock().unwrap();
             callback.as_mut().expect("running")(&mut out);
             [0, 1].map(|side| out.chunks(2).map(|frame| frame[side]).collect())
+        }
+
+        /// Does something that waits for the audio thread, which goes on in the meantime.
+        fn with_audio<T>(&mut self, work: impl FnOnce(&mut Player) -> T) -> T {
+            struct StopOnDrop<'a>(&'a AtomicBool);
+            impl Drop for StopOnDrop<'_> {
+                fn drop(&mut self) {
+                    self.0.store(true, Ordering::Relaxed);
+                }
+            }
+            let stop = AtomicBool::new(false);
+            thread::scope(|scope| {
+                scope.spawn(|| {
+                    let mut out = [0.0; 200];
+                    while !stop.load(Ordering::Relaxed) {
+                        if let Some(callback) = self.running.lock().unwrap().as_mut() {
+                            callback(&mut out);
+                        }
+                        thread::yield_now();
+                    }
+                });
+                // Also if the work panics.
+                let _stop = StopOnDrop(&stop);
+                work(&mut self.player)
+            })
         }
 
         fn switch(&mut self) -> Result<(), AudioError> {
@@ -2454,11 +2514,31 @@ mod tests {
     }
 
     #[test]
+    fn the_preferred_backend_is_tried_first() {
+        for preferred in BackendKind::ALL {
+            let tried = Arc::new(Mutex::new(Vec::new()));
+            let log = Arc::clone(&tried);
+            let open = move |backend| {
+                log.lock().unwrap().push(backend);
+                Err(AudioError::DeviceNotFound)
+            };
+            let mut player = Player::with_backends(telemetry_channel().0, Box::new(open));
+            assert!(player.open(Some(*preferred), |_, _| {}).is_err());
+            let tried = tried.lock().unwrap();
+            assert_eq!(tried[0], *preferred);
+            assert_eq!(tried.len(), BackendKind::ALL.len());
+        }
+    }
+
+    #[test]
     fn without_a_device_there_is_still_an_arrangement() {
         let (writer, mut reader) = telemetry_channel();
         let mut player =
             Player::with_backends(writer, Box::new(|_| Err(AudioError::DeviceNotFound)));
-        assert_eq!(player.open(|_, _| {}), Err(AudioError::DeviceNotFound));
+        assert_eq!(
+            player.open(None, |_, _| {}),
+            Err(AudioError::DeviceNotFound)
+        );
         assert!(player.engine_mut().send(RtCommand::Play).is_err());
         assert!(!reader.read().playing);
         player.add_track().unwrap();

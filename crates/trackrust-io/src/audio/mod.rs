@@ -14,11 +14,12 @@ use std::fmt;
 use trackrust_core::edit::EditError;
 use trackrust_core::mixer::{MixerError, SampleRateMismatch};
 use trackrust_core::plugin::PluginError;
+use trackrust_core::project::ProjectError;
 
 #[cfg(all(windows, feature = "asio"))]
 pub use asio::AsioBackend;
 pub use backend::{AudioBackend, AudioCallback, CpalBackend, render_converted};
-pub use control::spawn_control_thread;
+pub use control::{StartOptions, spawn_control_thread};
 pub use engine::PlaybackEngine;
 pub use player::{Player, PluginStatus};
 pub use trackrust_core::message::DeviceInfo;
@@ -48,6 +49,8 @@ pub enum AudioError {
     NothingArmed,
     /// A MIDI input could not be opened, or was disconnected.
     MidiError(String),
+    /// A project could not be opened or saved.
+    ProjectError(String),
 }
 
 impl fmt::Display for AudioError {
@@ -65,7 +68,7 @@ impl fmt::Display for AudioError {
             Self::MixerError(error) => error.fmt(f),
             Self::PluginError(error) => error.fmt(f),
             Self::NothingArmed => write!(f, "no track is armed to record MIDI"),
-            Self::MidiError(reason) => reason.fmt(f),
+            Self::MidiError(reason) | Self::ProjectError(reason) => reason.fmt(f),
         }
     }
 }
@@ -93,5 +96,11 @@ impl From<MixerError> for AudioError {
 impl From<PluginError> for AudioError {
     fn from(error: PluginError) -> Self {
         Self::PluginError(error)
+    }
+}
+
+impl From<ProjectError> for AudioError {
+    fn from(error: ProjectError) -> Self {
+        Self::ProjectError(error.to_string())
     }
 }

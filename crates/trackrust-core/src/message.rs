@@ -22,13 +22,15 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
 
-use crate::arrangement::Arrangement;
+use crate::arrangement::{Arrangement, Snap};
 use crate::edit::EditCommand;
 use crate::instrument::InstrumentRef;
 use crate::midi::{MAX_MIDI_QUEUE, MidiEvent};
 use crate::mixer::{MAX_BUSES, MAX_TRACKS, StripId};
 use crate::plugin::{EditorState, ParamInfo, PluginDescriptor, SkippedPlugin};
+use crate::recovery::{Recoverable, RecoveryEntry, project_name};
 
 /// A request from the UI to the control thread.
 #[derive(Debug, Clone, PartialEq)]
@@ -173,9 +175,85 @@ pub enum AudioCommand {
     ClosePluginEditor {
         strip: StripId,
     },
+    /// Replaces everything by a few empty tracks. Like the next two, this does not ask what to do
+    /// with unsaved changes.
+    NewProject,
+    OpenProject {
+        path: PathBuf,
+    },
+    /// Opens an autosaved copy, which counts as unsaved changes.
+    RecoverProject {
+        entry: RecoveryEntry,
+    },
+    /// Deletes an autosaved copy that was found when the program started.
+    DiscardRecovery {
+        entry: RecoveryEntry,
+    },
+    SaveProject {
+        path: PathBuf,
+    },
+    /// The user wants to end the program, and does not need unsaved changes any more. Without this
+    /// command, an autosaved copy stays, because the program may have crashed.
+    CloseProject,
+    SetPreferences(Preferences),
 }
 
 impl AudioCommand {
+    /// Whether the command changes something that is saved with the project.
+    pub fn changes_project(&self) -> bool {
+        match self {
+            Self::Edit(_)
+            | Self::Undo
+            | Self::Redo
+            | Self::AddTrack
+            | Self::ImportClip { .. }
+            | Self::SetTrackGain { .. }
+            | Self::SetTrackPan { .. }
+            | Self::SetTrackMute { .. }
+            | Self::SetTrackSolo { .. }
+            | Self::SetTrackArmed { .. }
+            | Self::SetTrackInstrument { .. }
+            | Self::SetMasterGain(_)
+            | Self::SetLimiter(_)
+            | Self::AddBus { .. }
+            | Self::RemoveBus { .. }
+            | Self::RenameBus { .. }
+            | Self::SetBusGain { .. }
+            | Self::SetBusPan { .. }
+            | Self::SetBusMute { .. }
+            | Self::SetBusSolo { .. }
+            | Self::AddSend { .. }
+            | Self::SetSend { .. }
+            | Self::RemoveSend { .. }
+            | Self::SetTrackPlugin { .. }
+            | Self::ClearTrackPlugin { .. }
+            | Self::SetBusPlugin { .. }
+            | Self::ClearBusPlugin { .. }
+            | Self::SetPluginParam { .. } => true,
+            Self::Play
+            | Self::Pause
+            | Self::Stop
+            | Self::StartRecord
+            | Self::StopRecord
+            | Self::SetLoop(_)
+            | Self::Seek(_)
+            | Self::SetBufferSize(_)
+            | Self::SetMidiInputPort { .. }
+            | Self::SetBackend(_)
+            | Self::SelectStrip { .. }
+            | Self::ScanPlugins
+            | Self::OpenPluginEditor { .. }
+            | Self::ClosePluginEditor { .. }
+            | Self::NewProject
+            | Self::OpenProject { .. }
+            | Self::RecoverProject { .. }
+            | Self::DiscardRecovery { .. }
+            | Self::SaveProject { .. }
+            | Self::CloseProject
+            | Self::SetPreferences(_) => false,
+        }
+    }
+
     /// The command to forward to the audio callback, or `None` if the control thread
     /// has to handle it because it allocates, does I/O or rebuilds the stream.
     pub fn real_time(&self) -> Option<RtCommand> {
@@ -195,7 +273,14 @@ impl AudioCommand {
             | Self::SetMidiInputPort { .. }
             | Self::ScanPlugins
             | Self::OpenPluginEditor { .. }
-            | Self::ClosePluginEditor { .. } => None,
+            | Self::ClosePluginEditor { .. }
+            | Self::NewProject
+            | Self::OpenProject { .. }
+            | Self::RecoverProject { .. }
+            | Self::DiscardRecovery { .. }
+            | Self::SaveProject { .. }
+            | Self::CloseProject
+            | Self::SetPreferences(_) => None,
             // Go to the audio thread as part of a snapshot, see the `mixer` module.
             Self::Edit(_)
             | Self::Undo
@@ -248,6 +333,52 @@ pub enum RtCommand {
     SelectStrip(StripId),
 }
 
+/// What the user prefers, as far as the control thread needs to know.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Preferences {
+    /// How new projects begin.
+    pub snap: Snap,
+    pub autosave: bool,
+    /// How long after a change it is autosaved, in seconds.
+    pub autosave_seconds: u32,
+}
+
+/// The interval of [`Preferences::autosave_seconds`] unless the user chooses another one.
+pub const DEFAULT_AUTOSAVE_SECONDS: u32 = 120;
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            snap: Snap::default(),
+            autosave: true,
+            autosave_seconds: DEFAULT_AUTOSAVE_SECONDS,
+        }
+    }
+}
+
+impl Preferences {
+    /// `None` if nothing is to be autosaved.
+    pub fn autosave_interval(&self) -> Option<Duration> {
+        let seconds = u64::from(self.autosave_seconds);
+        self.autosave.then(|| Duration::from_secs(seconds))
+    }
+}
+
+/// Which project is open.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ProjectStatus {
+    /// `None` if it has never been saved.
+    pub path: Option<PathBuf>,
+    /// Whether there may be changes that have not been saved.
+    pub dirty: bool,
+}
+
+impl ProjectStatus {
+    pub fn name(&self) -> String {
+        project_name(self.path.as_deref())
+    }
+}
+
 /// An audio output API.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackendKind {
@@ -272,6 +403,14 @@ impl BackendKind {
             #[cfg(all(windows, feature = "asio"))]
             Self::Asio => "ASIO",
         }
+    }
+
+    /// The backend with this [`label`](Self::label), if it is part of this build.
+    pub fn from_label(label: &str) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|backend| backend.label() == label)
     }
 }
 
@@ -438,6 +577,18 @@ pub enum AudioEvent {
     },
     /// A track or bus has no plugin any more.
     PluginUnloaded { strip: StripId },
+    /// Another project is open. The events after this one tell everything about it. The warnings
+    /// are about what was not found or could not be restored.
+    ProjectOpened { warnings: Vec<String> },
+    /// The project is at the path of the last [`ProjectChanged`](Self::ProjectChanged), and has no
+    /// unsaved changes.
+    ProjectSaved,
+    /// A project could not be opened or saved. The current one is as it was.
+    ProjectFailed(String),
+    /// The project has another path, or there are unsaved changes now, or none any more.
+    ProjectChanged(ProjectStatus),
+    /// The program did not end properly the last time, and there are copies of unsaved projects.
+    RecoveryFound(Vec<Recoverable>),
     /// A command failed. Playback continues as before if it can.
     Error(String),
 }

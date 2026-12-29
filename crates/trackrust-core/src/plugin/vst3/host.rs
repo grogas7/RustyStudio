@@ -71,7 +71,7 @@ impl Host {
         lock(&self.changes).push(change).is_ok()
     }
 
-    /// Whether the user has changed something in the editor since the last call.
+    /// Whether the user has changed a parameter in the editor since the last call.
     pub fn take_edited(&self) -> bool {
         self.edited.swap(false, Ordering::AcqRel)
     }
@@ -343,7 +343,7 @@ impl IAttributeListTrait for Attributes {
     }
 }
 
-/// Carries a plugin's saved state from its audio half to its control half.
+/// A plugin's saved state, in memory.
 #[derive(Default)]
 pub(super) struct Stream {
     data: Mutex<Vec<u8>>,
@@ -355,8 +355,20 @@ impl Class for Stream {
 }
 
 impl Stream {
+    pub fn new(data: Vec<u8>) -> ComWrapper<Self> {
+        ComWrapper::new(Self {
+            data: Mutex::new(data),
+            position: Cell::new(0),
+        })
+    }
+
     pub fn rewind(&self) {
         self.position.set(0);
+    }
+
+    /// Everything that was written.
+    pub fn contents(&self) -> Vec<u8> {
+        lock(&self.data).clone()
     }
 }
 

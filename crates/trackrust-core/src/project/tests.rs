@@ -1,0 +1,364 @@
+use std::fs;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use super::*;
+use crate::arrangement::{Snap, SnapGrid, TimeSelection};
+use crate::automation::{AutomationLane, AutomationPoint, AutomationTarget};
+use crate::files::tests::TestFolder;
+use crate::instrument::InstrumentRef;
+use crate::midi::MidiClip;
+use crate::mixer::Send;
+use crate::plugin::{PluginDescriptor, PluginFormat};
+
+fn plugin(name: &str) -> PluginDescriptor {
+    PluginDescriptor {
+        format: PluginFormat::Vst3,
+        id: "0123".into(),
+        name: name.into(),
+        vendor: "Someone".into(),
+        version: "1.0".into(),
+        path: "C:/plugins/a.vst3".into(),
+    }
+}
+
+/// An arrangement with at least one of everything. `audio` is the file of its clip.
+fn arrangement(audio: PathBuf) -> Arrangement {
+    let mut arrangement = Arrangement {
+        bpm: 97.3,
+        time_sig: (3, 4),
+        loop_range: Some(TimeSelection {
+            start: 1.0,
+            end: 5.5,
+        }),
+        snap: Snap {
+            enabled: false,
+            grid: SnapGrid::Eighth,
+        },
+        ..Arrangement::default()
+    };
+    arrangement.add_track(1);
+    arrangement.add_track(5);
+    arrangement.add_bus(2, "Hall \"big\"").unwrap();
+    let track = &mut arrangement.tracks[0];
+    track.gain = 0.1;
+    track.pan = -0.25;
+    track.solo = true;
+    track.plugin = Some(plugin("Amp"));
+    track.sends = vec![Send {
+        bus_id: 2,
+        level_db: -7.5,
+        enabled: false,
+    }];
+    let track = &mut arrangement.tracks[1];
+    track.mute = true;
+    track.armed = true;
+    track.instrument = Some(InstrumentRef::TestSynth);
+    arrangement.buses[0].gain_db = -3.2;
+    arrangement.buses[0].plugin = Some(plugin("Reverb"));
+    arrangement.master.gain = 0.8;
+    arrangement.master.limiter = true;
+    arrangement.clips = vec![Clip {
+        id: 4,
+        track_id: 1,
+        start_beat: 1.0 / 3.0,
+        length_beats: 2.5,
+        source_path: audio,
+        source_id: 1,
+        source_samples: 48_000,
+        offset_samples: 77,
+        sample_rate: 48_000,
+        peak: Arc::default(),
+        missing: false,
+    }];
+    let note = |pitch, start_beat| MidiNote {
+        pitch,
+        velocity: 99,
+        start_beat,
+        length_beats: 0.2,
+        channel: 3,
+    };
+    arrangement.midi_clips = vec![MidiClip {
+        id: 6,
+        track_id: 5,
+        start_beat: 4.0,
+        length_beats: 4.0,
+        name: "Melody".into(),
+        // Not in order, and one that is cut off at the start.
+        notes: vec![note(64, 1.7), note(60, 0.0), note(67, -0.1)],
+    }];
+    let point = |beat, value| AutomationPoint { beat, value };
+    arrangement.automation = vec![
+        AutomationLane {
+            target: AutomationTarget::MasterGain,
+            points: vec![point(0.0, -6.0), point(2.0, 0.1)],
+            enabled: true,
+        },
+        AutomationLane {
+            target: AutomationTarget::param(StripId::Bus(2), 7),
+            points: vec![point(1.0, 12_345.678)],
+            enabled: false,
+        },
+    ];
+    arrangement.unused_clip_id = 7;
+    arrangement
+}
+
+fn project() -> Project {
+    let mut project = Project::new(arrangement("C:/audio/a.wav".into()));
+    project.midi_input = Some("Keyboard".into());
+    project.plugin_states = vec![SavedPluginState::new(
+        StripId::Track(1),
+        &PluginState {
+            data: PluginStateData::Native(vec![0, 1, 254, 255]),
+            manual: vec![(7, 0.5)],
+        },
+    )];
+    project
+}
+
+fn text() -> String {
+    to_ron(&project()).unwrap()
+}
+
+/// Reads the text after replacing a part of it, which has to be there.
+fn with(from: &str, to: &str) -> Result<Project, ProjectError> {
+    let text = text();
+    assert!(text.contains(from), "{from} is not in {text}");
+    Project::parse(&text.replacen(from, to, 1))
+}
+
+#[test]
+fn everything_survives_in_a_file() {
+    let folder = TestFolder::new("project");
+    let path = folder.0.join("song.trackrust");
+    // Somewhere else, so the path stays as it is.
+    let audio = std::env::temp_dir().join("a.wav");
+    let mut project = Project {
+        arrangement: arrangement(audio),
+        ..project()
+    };
+    project.save(&path).unwrap();
+    let loaded = Project::load(&path).unwrap();
+    assert_eq!(loaded, project);
+    assert_eq!(loaded.format_version, 1);
+    assert_eq!(folder.files(), ["song.trackrust"]);
+
+    // What only matters while the program runs does not.
+    project.arrangement.clips[0].peak = Arc::new(vec![(-1.0, 1.0)]);
+    project.arrangement.clips[0].missing = true;
+    project.save(&path).unwrap();
+    assert_eq!(Project::load(&path).unwrap(), loaded);
+}
+
+/// Opening a project gives new IDs to its audio, which is no reason for another file.
+#[test]
+fn saving_again_does_not_change_the_file() {
+    let folder = TestFolder::new("same");
+    let path = folder.0.join("song.trackrust");
+    let mut project = project();
+    let clip = project.arrangement.clips[0].clone();
+    project.arrangement.clips = [(4, 1), (7, 2), (8, 1)]
+        .map(|(id, source_id)| Clip {
+            id,
+            source_id,
+            ..clip.clone()
+        })
+        .to_vec();
+    project.save(&path).unwrap();
+    let text = fs::read_to_string(&path).unwrap();
+    for clip in &mut project.arrangement.clips {
+        clip.source_id += 40;
+    }
+    project.save(&path).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), text);
+}
+
+#[test]
+fn the_file_can_be_read_by_people() {
+    let text = text();
+    assert!(text.starts_with("(\n    format_version: 1,\n    app_version: \""));
+    for part in [
+        "name: \"Track 1\"",
+        "instrument: Some(TestSynth)",
+        "strip: Track(1)",
+        "state_method: NativeState",
+        "state: \"AAH+/w==\"",
+    ] {
+        assert!(text.contains(part), "{part} is not in {text}");
+    }
+    // A note takes one line.
+    let line = text.lines().find(|line| line.contains("pitch: 64"));
+    assert!(line.unwrap().contains("start_beat: 1.7"), "{line:?}");
+}
+
+#[test]
+fn audio_in_the_folder_of_the_project_moves_along() {
+    let folder = TestFolder::new("relative");
+    let (old, new) = (folder.0.join("old"), folder.0.join("new"));
+    fs::create_dir_all(&old).unwrap();
+    let project = Project::new(arrangement(old.join("audio").join("a.wav")));
+    project.save(&old.join("song.trackrust")).unwrap();
+    let text = fs::read_to_string(old.join("song.trackrust")).unwrap();
+    assert!(text.contains("\"audio/a.wav\""), "{text}");
+
+    fs::rename(&old, &new).unwrap();
+    let loaded = Project::load(&new.join("song.trackrust")).unwrap();
+    let audio = &loaded.arrangement.clips[0].source_path;
+    assert_eq!(*audio, new.join("audio").join("a.wav"));
+
+    // Not if it is next to the folder, even with a similar name.
+    let outside = folder.0.join("new audio").join("a.wav");
+    let project = Project::new(arrangement(outside.clone()));
+    project.save(&new.join("song.trackrust")).unwrap();
+    fs::rename(&new, &old).unwrap();
+    let loaded = Project::load(&old.join("song.trackrust")).unwrap();
+    assert_eq!(loaded.arrangement.clips[0].source_path, outside);
+}
+
+#[test]
+fn only_known_versions_are_opened() {
+    assert_eq!(Project::parse(&text()), Ok(project()));
+    let version = "format_version: 1,";
+    let newer = with(
+        version,
+        "format_version: 2, something_new: [Track(1), (a: {1: 2})],",
+    );
+    assert_eq!(newer, Err(ProjectError::TooNew { version: 2 }));
+    let message = newer.unwrap_err().to_string();
+    assert!(message.contains("version 2"), "{message}");
+    // Not even the rest has to make sense to say so.
+    let newer = Project::parse("(format_version: 99)");
+    assert_eq!(newer, Err(ProjectError::TooNew { version: 99 }));
+
+    assert_eq!(with(version, ""), Err(ProjectError::NotAProject));
+    for other in ["", "RIFF", "[1, 2]", "(bpm: 120.0)", "{\"a\": 1}"] {
+        assert_eq!(
+            Project::parse(other),
+            Err(ProjectError::NotAProject),
+            "{other}"
+        );
+    }
+    let is_damaged = |result| matches!(result, Err(ProjectError::Damaged(_)));
+    assert!(is_damaged(with(version, "format_version: 0,")));
+    assert!(is_damaged(Project::parse(&text()[..500])));
+    assert!(is_damaged(with("bpm: 97.3,", "")));
+}
+
+#[test]
+fn a_file_that_cannot_be_read_is_an_error() {
+    let folder = TestFolder::new("unreadable");
+    let path = folder.0.join("song.trackrust");
+    let error = Project::load(&path).unwrap_err();
+    assert!(matches!(&error, ProjectError::Io(text) if text.contains("song.trackrust")));
+    fs::write(&path, [0xFF, 0xFE, 0x00]).unwrap();
+    assert_eq!(Project::load(&path), Err(ProjectError::NotAProject));
+    // Neither does a failed attempt to save leave anything behind.
+    let missing = folder.0.join("missing").join("song.trackrust");
+    assert!(matches!(project().save(&missing), Err(ProjectError::Io(_))));
+    assert_eq!(folder.files(), ["song.trackrust"]);
+}
+
+/// The rest of the program relies on all of this, the audio thread included.
+#[test]
+fn nonsense_is_refused() {
+    for (from, to) in [
+        ("bpm: 97.3", "bpm: 0.0"),
+        ("bpm: 97.3", "bpm: NaN"),
+        ("time_sig: (3, 4)", "time_sig: (3, 0)"),
+        ("gain: 0.1", "gain: NaN"),
+        // Two tracks with the same ID, and a clip without a track.
+        ("id: 5", "id: 1"),
+        ("track_id: 1", "track_id: 3"),
+        // The two clips.
+        ("id: 6", "id: 4"),
+        ("bus_id: 2", "bus_id: 3"),
+        ("start_beat: 4.0", "start_beat: -4.0"),
+        ("length_beats: 2.5", "length_beats: 0.0"),
+        ("length_beats: 2.5", "length_beats: inf"),
+        ("length_beats: 2.5", "length_beats: 1e300"),
+        ("sample_rate: 48000", "sample_rate: 0"),
+        ("pitch: 64", "pitch: 128"),
+        ("start_beat: 1.7", "start_beat: NaN"),
+        // Automation of a plugin that is not there, and points in the wrong order.
+        ("target: BusPluginParam", "target: TrackPluginParam"),
+        ("beat: 0.0, value: -6.0", "beat: 3.0, value: -6.0"),
+        ("beat: 0.0, value: -6.0", "beat: 0.0, value: NaN"),
+    ] {
+        let to = to.replace("bus_id: 2", "track_id: 5");
+        let result = with(from, &to);
+        assert!(
+            matches!(result, Err(ProjectError::Damaged(_))),
+            "{from} -> {to}: {result:?}"
+        );
+    }
+    let mut many = project();
+    let track = many.arrangement.tracks[0].clone();
+    many.arrangement
+        .tracks
+        .extend((100..200).map(|id| crate::arrangement::Track {
+            id,
+            ..track.clone()
+        }));
+    let text = to_ron(&many).unwrap();
+    assert!(matches!(
+        Project::parse(&text),
+        Err(ProjectError::Damaged(_))
+    ));
+}
+
+#[test]
+fn values_beyond_their_limits_are_corrected() {
+    let project = with("gain: 0.1", "gain: 100.0").unwrap();
+    assert_eq!(
+        project.arrangement.tracks[0].gain,
+        crate::arrangement::MAX_GAIN
+    );
+    let project = with("value: -6.0", "value: -999.0").unwrap();
+    assert_eq!(project.arrangement.automation[0].points[0].value, -60.0);
+    // The loop in the wrong direction.
+    let project = with("start: 1.0,", "start: 9.0,").unwrap();
+    let range = project.arrangement.loop_range.unwrap();
+    assert_eq!((range.start, range.end), (5.5, 9.0));
+}
+
+#[test]
+fn new_clips_get_ids_that_are_not_in_the_project() {
+    let mut project = Project::parse(&text()).unwrap();
+    assert_eq!(project.arrangement.new_clip_id(), 7);
+    let empty = to_ron(&Project::new(Arrangement::default())).unwrap();
+    let mut project = Project::parse(&empty).unwrap();
+    assert_eq!(project.arrangement.new_clip_id(), 1);
+}
+
+#[test]
+fn plugin_states_survive_either_way() {
+    let strip = StripId::Bus(3);
+    let native = PluginState {
+        data: PluginStateData::Native((0..=255).collect()),
+        manual: vec![(7, 0.1)],
+    };
+    let saved = SavedPluginState::new(strip, &native);
+    assert_eq!(saved.state_method, StateMethod::NativeState);
+    assert_eq!(saved.to_state(), Some(native));
+
+    // The values that the user has set take the place of the automated ones.
+    let params = PluginState {
+        data: PluginStateData::Params(vec![(7, 0.9), (8, 0.3)]),
+        manual: vec![(7, 0.1)],
+    };
+    let saved = SavedPluginState::new(strip, &params);
+    assert_eq!(saved.state_method, StateMethod::ParameterSnapshot);
+    assert_eq!(
+        (&*saved.state, &*saved.params),
+        ("", &[(7, 0.1), (8, 0.3)][..])
+    );
+    assert!(saved.to_state().unwrap().manual.is_empty());
+
+    let damaged = SavedPluginState {
+        state_method: StateMethod::NativeState,
+        state: "not Base64!".into(),
+        ..saved
+    };
+    assert_eq!(damaged.to_state(), None);
+}

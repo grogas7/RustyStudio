@@ -4,9 +4,10 @@ use std::cell::Cell;
 
 use egui::style::WidgetVisuals;
 use egui::{Color32, CornerRadius, Stroke, Style, Theme, Visuals};
+use serde_derive::{Deserialize, Serialize};
 
 /// A set of colours that the user can choose in the settings.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub(crate) enum ColorScheme {
     #[default]
     WaveformDark,

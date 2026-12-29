@@ -6,7 +6,8 @@
 use std::time::{Duration, Instant};
 
 use trackrust_core::plugin::{
-    PluginFormat, PluginProcessor, PluginSlot, find_plugin_files, scan_file, shut_down,
+    PluginFormat, PluginProcessor, PluginSlot, PluginStateData, find_plugin_files, scan_file,
+    shut_down,
 };
 
 const SAMPLE_RATE: u32 = 48_000;
@@ -91,6 +92,42 @@ fn installed_plugins_process_audio_and_change_parameters() {
 
         let mut processor = slot.set_sample_rate(processor, 44_100).unwrap();
         run(&mut processor);
+
+        // Another instance gets the state, as when a project is opened.
+        for param in params.iter().filter(|param| !param.stepped).take(3) {
+            let value = param.min + 0.3 * (param.max - param.min);
+            slot.set_param(param.id, value).unwrap();
+        }
+        run(&mut processor);
+        slot.update();
+        let start = Instant::now();
+        let state = slot.save_state(true);
+        let time = start.elapsed();
+        let size = match &state.data {
+            PluginStateData::Native(data) => format!("{} bytes", data.len()),
+            PluginStateData::Params(params) => format!("{} parameters only", params.len()),
+        };
+        println!("  state: {size} in {time:.1?}");
+        let (mut other, processor2) = PluginSlot::new(descriptor, 44_100, BLOCK).unwrap();
+        idle(&mut other, Duration::from_millis(500));
+        let (mut processor2, result) = other.restore_state(processor2, &state).unwrap();
+        println!("  restored: {result:?}");
+        assert_eq!(result, Ok(()));
+        run(&mut processor2);
+        idle(&mut other, Duration::from_millis(500));
+        println!("  edited by itself: {}", other.take_edited());
+        let (before, after) = (slot.params(), other.params());
+        let mut different = 0;
+        for (before, after) in before.iter().zip(&after) {
+            let tolerance = 0.01 * (before.max - before.min).max(0.01);
+            if (before.current - after.current).abs() > tolerance {
+                different += 1;
+                println!("  {}: {} -> {}", before.name, before.current, after.current);
+            }
+        }
+        println!("  {different} of {} parameters differ", before.len());
+        processor2.stop();
+        other.close(processor2);
 
         slot.open_editor().unwrap();
         println!("  editor: {:?}", slot.editor_state());

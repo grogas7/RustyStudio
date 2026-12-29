@@ -107,11 +107,18 @@ impl<T: Copy> ParamTable<T> {
     }
 
     /// Takes note of a value that the plugin itself reports. While a parameter follows
-    /// automation, that may only be an echo, so it does not count as set by hand.
-    pub fn set_by_plugin(&mut self, id: u32, value: f64) {
-        if let Some(param) = self.index(id).and_then(|index| self.params.get_mut(index)) {
-            param.value = value;
-        }
+    /// automation, that may only be an echo, so it does not count as set by hand. Returns
+    /// whether it is a change that the user has made in the plugin's own window.
+    pub fn set_by_plugin(&mut self, id: u32, value: f64) -> bool {
+        let Some(index) = self.index(id) else {
+            return false;
+        };
+        let Some(param) = self.params.get_mut(index) else {
+            return false;
+        };
+        let is_new = param.value != value;
+        param.value = value;
+        is_new && !self.automated.iter().any(|a| a.index == index)
     }
 
     /// Lets a parameter have a value for the next block, whatever the user has set. To be
@@ -222,7 +229,10 @@ mod tests {
         table.automate(9, 0.2);
         assert_eq!(block(&mut table), [(9, 0.2)]);
         // The plugin may repeat what it was told.
-        table.set_by_plugin(9, 0.2);
+        assert!(!table.set_by_plugin(9, 0.2));
+        // Of the others, only new values and those that the user can change count.
+        assert!(table.set_by_plugin(4, 0.9) && !table.set_by_plugin(4, 0.9));
+        assert!(!table.set_by_plugin(77, 0.9));
         let manual: Vec<_> = table.manual_values().collect();
         assert_eq!(manual, [((), 9, 0.7)]);
         // In the very block in which automation ends.

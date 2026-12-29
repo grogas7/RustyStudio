@@ -15,6 +15,7 @@ mod editor_window;
 mod params;
 mod scanner;
 mod slot;
+mod suspension;
 #[cfg(feature = "test-plugin")]
 pub mod test_plugin;
 mod vst3;
@@ -139,6 +140,25 @@ pub struct ParamInfo {
     pub stepped: bool,
 }
 
+/// Everything that a plugin needs to come back as it was. See
+/// [`PluginSlot::save_state`] and [`PluginSlot::restore_state`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct PluginState {
+    pub data: PluginStateData,
+    /// The values that the user has set for parameters that followed automation at the time,
+    /// because `data` has the automated ones. With the IDs of the parameters.
+    pub manual: Vec<(u32, f64)>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum PluginStateData {
+    /// What the plugin itself has saved. Only the plugin knows what it means.
+    Native(Vec<u8>),
+    /// The IDs and values of all parameters that the user can change, for plugins that cannot
+    /// save their state. Whatever else there is to the plugin is lost.
+    Params(Vec<(u32, f64)>),
+}
+
 /// The plugin's own window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EditorState {
@@ -165,6 +185,8 @@ pub enum PluginError {
     EditorFailed(String),
     /// The plugin crashed or hung while it was being scanned.
     ScanFailed(String),
+    /// The plugin did not accept a state that was saved before.
+    StateFailed,
 }
 
 impl fmt::Display for PluginError {
@@ -181,6 +203,7 @@ impl fmt::Display for PluginError {
             Self::ParameterQueueFull => write!(f, "the plugin is not accepting parameter changes"),
             Self::EditorFailed(reason) => write!(f, "could not open the editor: {reason}"),
             Self::ScanFailed(reason) => write!(f, "could not scan the plugin: {reason}"),
+            Self::StateFailed => write!(f, "the plugin did not accept its saved settings"),
         }
     }
 }

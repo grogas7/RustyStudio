@@ -26,7 +26,7 @@ pub fn run(path: Option<&Path>) -> Result<(), AudioError> {
     if let Some(path) = path {
         player.import_clip(track_id, path, 0.0)?;
     }
-    player.open(|backend, error| {
+    player.open(None, |backend, error| {
         println!("Not using {}, falling back: {error}", backend.label());
     })?;
     if path.is_none() {

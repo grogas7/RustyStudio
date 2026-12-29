@@ -3,9 +3,15 @@
 //!
 //! It multiplies its input by the gain parameter and halves every channel but the first,
 //! which makes mistakes in the channel order visible.
+//!
+//! With two channels, it can save its state, which consists of the gain. It refuses if it has to
+//! process audio at the same time, as a stand-in for the plugins that crash. With any other
+//! number of channels, it cannot save its state, like some real plugins.
 
+use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
 
 use clack_extensions::audio_ports::{
     AudioPortFlags, AudioPortInfo, AudioPortInfoWriter, PluginAudioPorts, PluginAudioPortsImpl,
@@ -14,9 +20,11 @@ use clack_extensions::params::{
     ParamDisplayWriter, ParamInfo, ParamInfoFlags, ParamInfoWriter, PluginAudioProcessorParams,
     PluginMainThreadParams, PluginParams,
 };
+use clack_extensions::state::{PluginState, PluginStateImpl};
 use clack_host::entry::PluginEntry;
 use clack_plugin::events::event_types::ParamValueEvent;
 use clack_plugin::prelude::*;
+use clack_plugin::stream::{InputStream, OutputStream};
 
 use super::clap::ClapSlot;
 use super::discovery::descriptors;
@@ -51,11 +59,16 @@ pub fn slot<const CHANNELS: u32>(
     .expect("the test plugin starts")
 }
 
+/// How long the plugin takes to save its state. Enough for many blocks in tests.
+pub const SAVING_TIME: Duration = Duration::from_millis(5);
+
 struct TestGain<const CHANNELS: u32>;
 
 struct Shared {
     /// The bits of an `f32`.
     gain: AtomicU32,
+    /// How many blocks it has processed.
+    blocks: AtomicU32,
 }
 
 impl Shared {
@@ -92,6 +105,9 @@ impl<const CHANNELS: u32> Plugin for TestGain<CHANNELS> {
         builder
             .register::<PluginAudioPorts>()
             .register::<PluginParams>();
+        if CHANNELS == 2 {
+            builder.register::<PluginState>();
+        }
     }
 }
 
@@ -105,6 +121,7 @@ impl<const CHANNELS: u32> DefaultPluginFactory for TestGain<CHANNELS> {
     fn new_shared(_: HostSharedHandle<'_>) -> Result<Shared, PluginError> {
         Ok(Shared {
             gain: AtomicU32::new(1.0_f32.to_bits()),
+            blocks: AtomicU32::new(0),
         })
     }
 
@@ -138,6 +155,7 @@ impl<'a, const CHANNELS: u32> PluginAudioProcessor<'a, Shared, MainThread<'a, CH
         mut audio: Audio,
         events: Events,
     ) -> Result<ProcessStatus, PluginError> {
+        self.shared.blocks.fetch_add(1, Ordering::Relaxed);
         self.shared.handle_events(events.input);
         let gain = self.shared.gain();
         let mut ports = audio.port_pair(0).ok_or(PluginError::Message("no ports"))?;
@@ -160,6 +178,27 @@ impl<'a, const CHANNELS: u32> PluginAudioProcessor<'a, Shared, MainThread<'a, CH
 impl PluginAudioProcessorParams for Processor<'_> {
     fn flush(&mut self, input: &InputEvents, _: &mut OutputEvents) {
         self.shared.handle_events(input);
+    }
+}
+
+impl<const CHANNELS: u32> PluginStateImpl for MainThread<'_, CHANNELS> {
+    fn save(&self, output: &mut OutputStream) -> Result<(), PluginError> {
+        let blocks = || self.shared.blocks.load(Ordering::Relaxed);
+        let before = blocks();
+        std::thread::sleep(SAVING_TIME);
+        if blocks() != before {
+            return Err(PluginError::Message("disturbed while saving"));
+        }
+        output.write_all(&self.shared.gain().to_le_bytes())?;
+        Ok(())
+    }
+
+    fn load(&self, input: &mut InputStream) -> Result<(), PluginError> {
+        let mut gain = [0; 4];
+        input.read_exact(&mut gain)?;
+        let gain = f32::from_le_bytes(gain);
+        self.shared.gain.store(gain.to_bits(), Ordering::Relaxed);
+        Ok(())
     }
 }
 

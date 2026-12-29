@@ -1,32 +1,61 @@
-//! What the user can change about the look of the application. It lasts for the session: there
-//! is nowhere to save it before milestone M6. Nothing here has any effect on the audio.
+//! What the user prefers. All of it is saved in one file for all projects, and is there again when
+//! the program starts the next time.
 
 use std::collections::BTreeMap;
+use std::io;
+use std::path::{Path, PathBuf};
 
 use egui::Color32;
-use trackrust_core::arrangement::Track;
+use serde_derive::{Deserialize, Serialize};
+use trackrust_core::arrangement::{Snap, Track};
+use trackrust_core::files::{is_same_path, read_ron, write_ron};
+use trackrust_core::message::{DEFAULT_AUTOSAVE_SECONDS, Preferences};
 
 use crate::theme::{self, ColorScheme, colors};
 
 /// The scales to choose from, in percent.
 pub(crate) const DISPLAY_SCALES: [u32; 6] = [75, 90, 100, 110, 125, 150];
 
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Settings {
-    pub color_scheme: ColorScheme,
+/// The times between a change and its autosaved copy to choose from, in seconds.
+pub(crate) const AUTOSAVE_SECONDS: [u32; 5] = [30, 60, DEFAULT_AUTOSAVE_SECONDS, 300, 600];
+
+const MAX_RECENT_PROJECTS: usize = 10;
+
+/// The settings. Anything that is missing in the file has its default value, and anything that is
+/// unknown is ignored, so that files of older and newer versions of the program can be read.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub(crate) color_scheme: ColorScheme,
     /// The size of everything, in percent.
-    pub display_scale: u32,
-    pub show_waveforms: bool,
-    pub show_clip_names: bool,
+    pub(crate) display_scale: u32,
+    pub(crate) show_waveforms: bool,
+    pub(crate) show_clip_names: bool,
     /// Clips have the colour of their track, or else all of them have the same.
-    pub link_clip_colors: bool,
+    pub(crate) link_clip_colors: bool,
     /// New tracks get different colours, or else none.
-    pub auto_track_colors: bool,
+    pub(crate) auto_track_colors: bool,
     /// The lanes of tracks have a touch of the track's colour.
-    pub colored_lanes: bool,
-    pub show_track_outputs: bool,
+    pub(crate) colored_lanes: bool,
+    pub(crate) show_track_outputs: bool,
     /// The range of the loop is visible in all lanes, not only in the ruler.
-    pub loop_over_tracks: bool,
+    pub(crate) loop_over_tracks: bool,
+    /// How new projects begin.
+    pub(crate) snap: Snap,
+    /// Whether the timeline follows the playhead when the program starts.
+    pub(crate) follow: bool,
+    pub(crate) autosave: bool,
+    pub(crate) autosave_seconds: u32,
+    /// The files of the projects that were open last, beginning with the latest.
+    pub(crate) recent_projects: Vec<PathBuf>,
+    /// What the user has chosen last. The next three are for the control thread, which does
+    /// without if one of them is not available when the program starts. They stay the same then.
+    ///
+    /// This is the [label](trackrust_core::message::BackendKind::label) of a backend, which may
+    /// not be a part of this build.
+    pub audio_backend: Option<String>,
+    pub buffer_frames: Option<u32>,
+    pub midi_input: Option<String>,
 }
 
 impl Default for Settings {
@@ -41,7 +70,64 @@ impl Default for Settings {
             colored_lanes: false,
             show_track_outputs: true,
             loop_over_tracks: false,
+            snap: Snap::default(),
+            follow: true,
+            autosave: true,
+            autosave_seconds: DEFAULT_AUTOSAVE_SECONDS,
+            recent_projects: Vec::new(),
+            audio_backend: None,
+            buffer_frames: None,
+            midi_input: None,
         }
+    }
+}
+
+impl Settings {
+    /// Reads the settings from a file. Without one, all of them have their default values. If the
+    /// file cannot be read, this is the case as well, and there is a message about it.
+    pub fn load(file: &Path) -> (Self, Option<String>) {
+        let (mut settings, problem) = match read_ron::<Self>(file) {
+            Ok(settings) => (settings.unwrap_or_default(), None),
+            Err(error) => {
+                let file = file.display();
+                let problem = format!("Using the default settings, {file} is damaged: {error}");
+                (Self::default(), Some(problem))
+            }
+        };
+        // The file may have been edited, and nobody could read a window with a scale of 0%.
+        if !DISPLAY_SCALES.contains(&settings.display_scale) {
+            settings.display_scale = 100;
+        }
+        settings.autosave_seconds = settings.autosave_seconds.clamp(10, 3_600);
+        settings.prune_recent();
+        (settings, problem)
+    }
+
+    pub(crate) fn save(&self, file: &Path) -> io::Result<()> {
+        write_ron(file, self)
+    }
+
+    /// The part that the control thread needs to know about all the time.
+    pub fn preferences(&self) -> Preferences {
+        Preferences {
+            snap: self.snap,
+            autosave: self.autosave,
+            autosave_seconds: self.autosave_seconds,
+        }
+    }
+
+    /// Puts a project at the beginning of the list.
+    pub(crate) fn remember_project(&mut self, path: &Path) {
+        let recent = &mut self.recent_projects;
+        recent.retain(|other| !is_same_path(other, path));
+        recent.insert(0, path.to_owned());
+        recent.truncate(MAX_RECENT_PROJECTS);
+    }
+
+    /// Removes the projects from the list whose files are gone.
+    pub(crate) fn prune_recent(&mut self) {
+        self.recent_projects.retain(|path| path.is_file());
+        self.recent_projects.truncate(MAX_RECENT_PROJECTS);
     }
 }
 
@@ -78,6 +164,96 @@ impl TrackColors {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+    use trackrust_core::arrangement::SnapGrid;
+
+    /// A file in an empty folder of its own.
+    fn file(name: &str) -> PathBuf {
+        let name = format!("trackrust-ui-{}-{name}", std::process::id());
+        let folder = std::env::temp_dir().join(name);
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).unwrap();
+        folder.join("settings.ron")
+    }
+
+    #[test]
+    fn settings_survive_in_a_file() {
+        let file = file("settings");
+        assert_eq!(Settings::load(&file), (Settings::default(), None));
+        let project = file.with_file_name("song.trackrust");
+        fs::write(&project, "").unwrap();
+        let settings = Settings {
+            color_scheme: ColorScheme::Light,
+            display_scale: 125,
+            show_waveforms: false,
+            show_clip_names: false,
+            link_clip_colors: false,
+            auto_track_colors: false,
+            colored_lanes: true,
+            show_track_outputs: false,
+            loop_over_tracks: true,
+            snap: Snap {
+                enabled: false,
+                grid: SnapGrid::Bar,
+            },
+            follow: false,
+            autosave: false,
+            autosave_seconds: 600,
+            recent_projects: vec![project],
+            audio_backend: Some("ASIO".into()),
+            buffer_frames: Some(64),
+            midi_input: Some("Keyboard".into()),
+        };
+        settings.save(&file).unwrap();
+        assert_eq!(Settings::load(&file), (settings, None));
+        fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn files_of_other_versions_can_be_read() {
+        let file = file("other-versions");
+        let text = "(show_waveforms: false, from_the_future: (a: [1, Some(X)]), follow: false)";
+        fs::write(&file, text).unwrap();
+        let expected = Settings {
+            show_waveforms: false,
+            follow: false,
+            ..Settings::default()
+        };
+        assert_eq!(Settings::load(&file), (expected, None));
+
+        // Values that make no sense do not make the window useless.
+        fs::write(&file, "(display_scale: 0, autosave_seconds: 0)").unwrap();
+        let (settings, _) = Settings::load(&file);
+        assert_eq!(
+            (settings.display_scale, settings.autosave_seconds),
+            (100, 10)
+        );
+
+        fs::write(&file, "(display_scale: ").unwrap();
+        let (settings, problem) = Settings::load(&file);
+        assert_eq!(settings, Settings::default());
+        assert!(problem.unwrap().contains("settings.ron"));
+        fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn recent_projects_begin_with_the_latest() {
+        let file = file("recent");
+        let path = |number: usize| file.with_file_name(format!("{number}.trackrust"));
+        let mut settings = Settings::default();
+        for number in 0..12 {
+            fs::write(path(number), "").unwrap();
+            settings.remember_project(&path(number));
+        }
+        settings.remember_project(&path(5));
+        let expected = [5, 11, 10, 9, 8, 7, 6, 4, 3, 2].map(path);
+        assert_eq!(settings.recent_projects, expected);
+        fs::remove_file(path(11)).unwrap();
+        settings.prune_recent();
+        assert_eq!(settings.recent_projects.len(), 9);
+        assert!(!settings.recent_projects.contains(&path(11)));
+        fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    }
 
     #[test]
     fn new_tracks_go_through_the_colors() {

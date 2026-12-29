@@ -14,7 +14,8 @@
 //! the bottom. In the same place, the [`piano_roll`] shows the notes of a MIDI clip. Below each
 //! row there can be a lane for its [`automation`]. The [`editor`] turns what the user does to
 //! clips into commands. Everything else that can be asked for, by menu, panel or key, is an
-//! [`Action`](action::Action), which the [`app`] carries out.
+//! [`Action`](action::Action), which the [`app`] carries out. What has to be settled before
+//! another project can be opened is up to [`projects`].
 
 mod action;
 mod app;
@@ -28,6 +29,7 @@ mod left_panel;
 mod mixer;
 mod piano_roll;
 mod plugin_panel;
+mod projects;
 mod settings;
 mod settings_page;
 mod shell;
@@ -39,3 +41,4 @@ mod transport;
 mod widgets;
 
 pub use app::TrackRustApp;
+pub use settings::Settings;

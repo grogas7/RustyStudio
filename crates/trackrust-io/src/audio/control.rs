@@ -7,10 +7,13 @@ use std::time::{Duration, Instant};
 
 use trackrust_core::arrangement::Track;
 use trackrust_core::message::{
-    AudioCommand, AudioEvent, CommandReceiver, EventSender, TelemetryWriter,
+    AudioCommand, AudioEvent, BackendKind, CommandReceiver, EventSender, Preferences,
+    ProjectStatus, TelemetryWriter,
 };
 use trackrust_core::mixer::StripId;
 use trackrust_core::plugin::{self, PluginDescriptor, PluginScan};
+use trackrust_core::project::PROJECT_EXTENSION;
+use trackrust_core::recovery::Recovery;
 
 use super::{AudioError, Player, PluginStatus};
 
@@ -22,15 +25,31 @@ const UPDATE_INTERVAL: Duration = Duration::from_millis(10);
 /// plugins repaint their editor without end.
 const MAX_MESSAGE_TIME: Duration = Duration::from_millis(50);
 
-/// Starts the control thread. It opens an arrangement with a few empty tracks and puts the
-/// WAV file `initial` on the first one, if there is one. Then it handles commands until every
-/// sender is gone.
+/// What the control thread begins with.
+#[derive(Debug, Clone, Default)]
+pub struct StartOptions {
+    /// A project to open, or a WAV file for the first track.
+    pub file: Option<PathBuf>,
+    /// The [label](BackendKind::label) of the backend that the user prefers.
+    pub backend: Option<String>,
+    /// The size of the buffer that the user prefers for this backend.
+    pub buffer_frames: Option<u32>,
+    pub midi_input: Option<String>,
+    pub preferences: Preferences,
+    /// The folder for autosaved copies. Without one, nothing is autosaved.
+    pub recovery: Option<PathBuf>,
+}
+
+/// Starts the control thread. It opens an arrangement with a few empty tracks, or a project, and
+/// then handles commands until every sender is gone.
+///
+/// If something that the user prefers is not available, it reports that and does without.
 ///
 /// The thread opens the audio device and loads plugins itself because those are tied to
 /// the thread that created them. For plugins, this is the "main thread" of CLAP and the "UI
 /// thread" of VST3, so it also owns their editor windows.
 pub fn spawn_control_thread(
-    initial: Option<PathBuf>,
+    options: StartOptions,
     commands: CommandReceiver,
     events: EventSender,
     telemetry: TelemetryWriter,
@@ -43,8 +62,9 @@ pub fn spawn_control_thread(
                 events,
                 scan: None,
                 history: (false, false),
+                project: None,
             };
-            control.open(initial.as_deref());
+            control.open(&options);
             loop {
                 match commands.recv_timeout(UPDATE_INTERVAL) {
                     Ok(command) => control.handle(command),
@@ -91,40 +111,91 @@ struct Control {
     scan: Option<PluginScan>,
     /// What the UI knows about [`Player::history`].
     history: (bool, bool),
+    /// What the UI knows about [`Player::project_status`], or `None` if it is to be told again.
+    project: Option<ProjectStatus>,
 }
 
 impl Control {
-    fn open(&mut self, initial: Option<&Path>) {
+    fn open(&mut self, options: &StartOptions) {
+        self.player.set_preferences(options.preferences);
+        if let Some(folder) = &options.recovery {
+            self.player.set_recovery(Recovery::new(folder.clone()));
+        }
+        // The first one was created without the preferences.
+        self.player.new_project();
+        let is_project = |path: &&Path| {
+            let extension = path.extension();
+            extension.is_some_and(|extension| extension.eq_ignore_ascii_case(PROJECT_EXTENSION))
+        };
+        let project = options.file.as_deref().filter(is_project);
+        let audio = options.file.as_deref().filter(|path| !is_project(path));
+
         let first_track = self.player.arrangement().tracks.first().map(|t| t.id);
-        if let (Some(path), Some(track_id)) = (initial, first_track)
+        if let (Some(path), Some(track_id)) = (audio, first_track)
             && let Err(error) = self.player.import_clip(track_id, path, 0.0)
         {
             self.report(&error);
         }
-        let mut result = self.open_device();
+        let mut result = self.open_device(options);
         if let (Err(error), (true, _)) = (&result, self.player.history()) {
             // Probably no device runs at the file's sample rate. Go on without it.
             self.report(error);
-            result = self.player.undo().and_then(|()| self.open_device());
+            result = self.player.undo().and_then(|()| self.open_device(options));
         }
         if let Err(error) = result {
             self.report(&error);
         }
+        if let Some(port) = &options.midi_input
+            && let Err(error) = self.player.select_midi_input(Some(port))
+        {
+            self.report(&error);
+        }
         // The user has not done anything yet.
         self.player.clear_history();
+        self.player.set_unchanged();
         self.announce_device();
-        self.announce_arrangement_changes();
+        self.announce_changes();
         self.update_midi();
         // Also if there are none.
         self.announce_midi_inputs();
+        match self.player.find_recoverable() {
+            Ok(found) if found.is_empty() => {}
+            Ok(found) => self.emit(AudioEvent::RecoveryFound(found)),
+            Err(error) => self.report(&error),
+        }
+        if let Some(path) = project {
+            let path = std::path::absolute(path).unwrap_or(path.to_owned());
+            self.open_project(|player| player.open_project(&path));
+        }
     }
 
-    fn open_device(&mut self) -> Result<(), AudioError> {
+    /// Opens the device that the user prefers, or else any.
+    fn open_device(&mut self, options: &StartOptions) -> Result<(), AudioError> {
         let events = self.events.clone();
-        self.player.open(|backend, error| {
-            let message = format!("Not using {}: {error}", backend.label());
+        let report = |message| {
             let _ = events.send(AudioEvent::Error(message));
-        })
+        };
+        let label = options.backend.as_deref();
+        let preferred = label.and_then(BackendKind::from_label);
+        if let (Some(label), None) = (label, preferred) {
+            report(format!(
+                "Not using {label}: it is not part of this version of TrackRust"
+            ));
+        }
+        self.player.open(preferred, |backend, error| {
+            report(format!("Not using {}: {error}", backend.label()));
+        })?;
+        // The size was chosen for one backend, and others may not like it.
+        let frames = options
+            .buffer_frames
+            .filter(|_| label.is_none() || self.player.backend() == preferred)
+            .filter(|frames| *frames != self.player.engine().device_info().buffer_size);
+        if let Some(frames) = frames
+            && let Err(error) = self.player.engine_mut().set_buffer_size(frames)
+        {
+            report(format!("Not using a buffer of {frames} frames: {error}"));
+        }
+        Ok(())
     }
 
     /// Regular work that no command asks for.
@@ -141,8 +212,11 @@ impl Control {
         if let Err(error) = self.player.update_recording() {
             self.report(&error);
         }
+        if let Err(error) = self.player.autosave_if_due() {
+            self.emit(AudioEvent::Error(format!("Could not autosave: {error}")));
+        }
         // A recording may have become a clip.
-        self.announce_arrangement_changes();
+        self.announce_changes();
     }
 
     /// Notices when MIDI devices come and go.
@@ -192,6 +266,10 @@ impl Control {
     }
 
     fn handle(&mut self, command: AudioCommand) {
+        if command.changes_project() {
+            // The UI has assumed that this works, and has to know if it does not.
+            self.project = None;
+        }
         let result = match command {
             AudioCommand::SetBufferSize(frames) => {
                 let result = self.player.engine_mut().set_buffer_size(frames);
@@ -329,14 +407,62 @@ impl Control {
                 self.announce_plugin(strip);
                 Ok(())
             }
+            AudioCommand::NewProject => {
+                self.open_project(|player| {
+                    player.new_project();
+                    Ok(Vec::new())
+                });
+                Ok(())
+            }
+            AudioCommand::OpenProject { path } => {
+                self.open_project(|player| player.open_project(&path));
+                Ok(())
+            }
+            AudioCommand::RecoverProject { entry } => {
+                self.open_project(|player| player.recover_project(&entry));
+                Ok(())
+            }
+            AudioCommand::DiscardRecovery { entry } => self.player.discard_recoverable(&entry),
+            AudioCommand::SaveProject { path } => {
+                let result = self.player.save_project(&path);
+                self.announce_changes();
+                self.emit(match result {
+                    Ok(()) => AudioEvent::ProjectSaved,
+                    Err(error) => AudioEvent::ProjectFailed(error.to_string()),
+                });
+                Ok(())
+            }
+            AudioCommand::CloseProject => {
+                self.player.close_project();
+                Ok(())
+            }
+            AudioCommand::SetPreferences(preferences) => {
+                self.player.set_preferences(preferences);
+                Ok(())
+            }
             other => match other.real_time() {
                 Some(command) => self.player.engine_mut().send(command),
                 None => Ok(()),
             },
         };
-        self.announce_arrangement_changes();
+        self.announce_changes();
         if let Err(error) = result {
             self.report(&error);
+        }
+    }
+
+    /// Opens another project, or reports why that is not possible.
+    fn open_project(&mut self, open: impl FnOnce(&mut Player) -> Result<Vec<String>, AudioError>) {
+        match open(&mut self.player) {
+            Ok(warnings) => {
+                // First of all, because the UI forgets everything about the last project.
+                self.emit(AudioEvent::ProjectOpened { warnings });
+                self.project = None;
+                self.announce_changes();
+                self.announce_all_plugins();
+                self.announce_midi_inputs();
+            }
+            Err(error) => self.emit(AudioEvent::ProjectFailed(error.to_string())),
         }
     }
 
@@ -364,9 +490,9 @@ impl Control {
         }
     }
 
-    /// Tells the UI about the arrangement if it has changed. The UI may have shown a change
-    /// already, but this is what counts.
-    fn announce_arrangement_changes(&mut self) {
+    /// Tells the UI about the arrangement and the project if they have changed. The UI may have
+    /// shown a change already, but this is what counts.
+    fn announce_changes(&mut self) {
         if self.player.take_arrangement_changed() {
             let arrangement = self.player.arrangement().clone();
             self.emit(AudioEvent::ArrangementChanged(arrangement));
@@ -376,6 +502,12 @@ impl Control {
             self.history = history;
             let (can_undo, can_redo) = history;
             self.emit(AudioEvent::HistoryChanged { can_undo, can_redo });
+        }
+        let project = self.player.project_status();
+        if self.project.as_ref() != Some(project) {
+            let project = project.clone();
+            self.project = Some(project.clone());
+            self.emit(AudioEvent::ProjectChanged(project));
         }
     }
 
@@ -413,5 +545,161 @@ impl Control {
     fn emit(&self, event: AudioEvent) {
         // Fails while the UI is shutting down, when nobody needs the event.
         let _ = self.events.send(event);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use trackrust_core::arrangement::Arrangement;
+    use trackrust_core::edit::EditCommand;
+    use trackrust_core::message::{EventReceiver, event_channel, telemetry_channel};
+    use trackrust_core::project::Project;
+
+    use super::*;
+
+    /// A control thread without a thread, and without any device.
+    fn control() -> (Control, EventReceiver) {
+        let (telemetry, _) = telemetry_channel();
+        let (events, receiver) = event_channel();
+        let no_device = Box::new(|_| Err(AudioError::DeviceNotFound));
+        let control = Control {
+            player: Player::with_backends(telemetry, no_device),
+            events,
+            scan: None,
+            history: (false, false),
+            project: None,
+        };
+        (control, receiver)
+    }
+
+    /// The events since the last call, apart from those that have nothing to do with projects.
+    fn about_project(events: &EventReceiver) -> Vec<AudioEvent> {
+        let is_other = |event: &AudioEvent| {
+            matches!(
+                event,
+                AudioEvent::ArrangementChanged(_)
+                    | AudioEvent::HistoryChanged { .. }
+                    | AudioEvent::MidiInputsChanged { .. }
+                    | AudioEvent::PluginUnloaded { .. }
+            )
+        };
+        events.try_iter().filter(|event| !is_other(event)).collect()
+    }
+
+    fn status(path: Option<&Path>, dirty: bool) -> AudioEvent {
+        AudioEvent::ProjectChanged(ProjectStatus {
+            path: path.map(Path::to_owned),
+            dirty,
+        })
+    }
+
+    fn folder(name: &str) -> PathBuf {
+        let name = format!("trackrust-control-{}-{name}", std::process::id());
+        let folder = std::env::temp_dir().join(name);
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).unwrap();
+        folder
+    }
+
+    #[test]
+    fn starts_with_what_is_available() {
+        let folder = folder("start");
+        let path = folder.join("song.trackrust");
+        let project = Project::new(Arrangement {
+            bpm: 99.0,
+            ..Arrangement::default()
+        });
+        project.save(&path).unwrap();
+        let recovery = Recovery::new(folder.join("recovery"));
+        recovery.autosave(&project, None).unwrap();
+
+        let (mut control, events) = control();
+        control.open(&StartOptions {
+            file: Some(path.clone()),
+            backend: Some("Nonsense".into()),
+            buffer_frames: Some(1),
+            midi_input: Some("Nobody's keyboard".into()),
+            preferences: Preferences::default(),
+            recovery: Some(folder.join("recovery")),
+        });
+        let events: Vec<AudioEvent> = events.try_iter().collect();
+        let errors: Vec<&String> = events
+            .iter()
+            .filter_map(|event| match event {
+                AudioEvent::Error(error) => Some(error),
+                _ => None,
+            })
+            .collect();
+        for text in ["Nonsense", "no audio output device", "Nobody's keyboard"] {
+            assert!(errors.iter().any(|error| error.contains(text)), "{text}");
+        }
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, AudioEvent::RecoveryFound(found) if found.len() == 1))
+        );
+        // The UI has to forget the last project before it hears about the new one.
+        let opened = AudioEvent::ProjectOpened { warnings: vec![] };
+        let opened = events.iter().position(|event| *event == opened).unwrap();
+        assert!(matches!(
+            &events[opened + 1],
+            AudioEvent::ArrangementChanged(arrangement) if arrangement.bpm == 99.0
+        ));
+        assert!(events[opened..].contains(&status(Some(&path), false)));
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn reports_what_happens_to_the_project() {
+        let folder = folder("report");
+        let path = folder.join("song.trackrust");
+        let (mut control, events) = control();
+        control.open(&StartOptions::default());
+        about_project(&events);
+
+        let edit = || AudioCommand::Edit(EditCommand::SetBpm { bpm: 99.0 });
+        control.handle(edit());
+        assert_eq!(about_project(&events), [status(None, true)]);
+        let save = |path: &Path| AudioCommand::SaveProject {
+            path: path.to_owned(),
+        };
+        control.handle(save(&folder.join("missing").join("song.trackrust")));
+        assert!(matches!(
+            &about_project(&events)[..],
+            [AudioEvent::ProjectFailed(_)]
+        ));
+        control.handle(save(&path));
+        assert_eq!(
+            about_project(&events),
+            [status(Some(&path), false), AudioEvent::ProjectSaved]
+        );
+
+        // The UI has shown a star, but nothing has changed.
+        control.handle(AudioCommand::ImportClip {
+            track_id: 1,
+            path: folder.join("missing.wav"),
+            start_beat: 0.0,
+        });
+        assert!(about_project(&events).contains(&status(Some(&path), false)));
+
+        control.handle(AudioCommand::NewProject);
+        let opened = AudioEvent::ProjectOpened { warnings: vec![] };
+        assert_eq!(
+            about_project(&events),
+            [opened.clone(), status(None, false)]
+        );
+        control.handle(AudioCommand::OpenProject {
+            path: folder.join("missing.trackrust"),
+        });
+        assert!(matches!(
+            &about_project(&events)[..],
+            [AudioEvent::ProjectFailed(_)]
+        ));
+        control.handle(AudioCommand::OpenProject { path: path.clone() });
+        assert_eq!(about_project(&events), [opened, status(Some(&path), false)]);
+        assert_eq!(control.player.arrangement().bpm, 99.0);
+        fs::remove_dir_all(&folder).unwrap();
     }
 }

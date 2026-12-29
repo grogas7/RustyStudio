@@ -80,7 +80,7 @@ impl<'a> Row<'a> {
         self
     }
 
-    /// For something that does not exist yet. `when` is a milestone, such as `(M6)`, or says so.
+    /// For something that does not exist yet. `when` says so, or when it comes.
     pub fn later(self, when: &'a str) -> Self {
         self.enabled(false).hint(when)
     }

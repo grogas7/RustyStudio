@@ -9,6 +9,7 @@ use egui::{
 
 use crate::action::Action;
 use crate::app::ViewState;
+use crate::projects::name_of;
 use crate::theme::{self, colors};
 use crate::timeline::Zoom;
 use crate::widgets::icon;
@@ -124,15 +125,16 @@ pub(crate) fn show_menus(
             let browser = show_or_hide(shell.browser, "Browser");
             let mixer = show_or_hide(shell.mixer, "Mixer");
             let device = show_or_hide(shell.device, "Device Settings");
-            use Entry::{Do, Later, Separator};
+            use Entry::{Do, RecentProjects, Separator};
             menu(
                 "File",
                 &[
-                    Later("New", "(M6)"),
-                    Later("Open…", "(M6)"),
+                    Do("New", Action::NewProject),
+                    Do("Open…", Action::OpenProject),
+                    RecentProjects,
                     Separator,
-                    Later("Save", "(M6)"),
-                    Later("Save As…", "(M6)"),
+                    Do("Save", Action::SaveProject),
+                    Do("Save As…", Action::SaveProjectAs),
                     Separator,
                     Do("Quit", Action::Quit),
                 ],
@@ -166,8 +168,8 @@ pub(crate) fn show_menus(
 
 enum Entry<'a> {
     Do(&'a str, Action),
-    /// Comes with a later milestone.
-    Later(&'a str, &'a str),
+    /// A menu of its own.
+    RecentProjects,
     Separator,
 }
 
@@ -187,8 +189,19 @@ fn show_entry(
                 actions.push(action.clone());
             }
         }
-        Entry::Later(name, milestone) => {
-            ui.add_enabled(false, Button::new(*name).shortcut_text(*milestone));
+        Entry::RecentProjects => {
+            let recent = &view.settings.recent_projects;
+            ui.add_enabled_ui(!recent.is_empty(), |ui| {
+                ui.menu_button("Recent Projects", |ui| {
+                    for path in recent {
+                        let button = ui.button(name_of(path));
+                        let button = button.on_hover_text(path.display().to_string());
+                        if button.clicked() {
+                            actions.push(Action::OpenRecent(path.clone()));
+                        }
+                    }
+                });
+            });
         }
         Entry::Separator => {
             ui.separator();
@@ -309,14 +322,6 @@ pub(crate) fn show_welcome(ui: &mut Ui, actions: &mut Vec<Action>) {
         if ui.add(button).clicked() {
             actions.push(Action::OpenTab(Tab::Edit));
         }
-    });
-}
-
-pub(crate) fn show_projects(ui: &mut Ui) {
-    page_center(ui, |ui| {
-        ui.label(RichText::new("Projects").size(26.0).color(colors().heading));
-        ui.add_space(6.0);
-        ui.weak(RichText::new("Coming in M6").size(15.0));
     });
 }
 

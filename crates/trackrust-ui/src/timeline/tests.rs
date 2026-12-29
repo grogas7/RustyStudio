@@ -150,6 +150,7 @@ impl Screen {
                 offset_samples: 0,
                 sample_rate: 48_000,
                 peak: Arc::new(vec![(-0.5, 0.5); 750]),
+                missing: false,
             });
         }
         screen.frame(Vec::new());

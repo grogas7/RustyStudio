@@ -8,8 +8,8 @@ interface. It is in early development: so far it arranges and edits WAV files an
 tracks in a zoomable timeline, with undo, and mixes them: tracks and buses with sends in between,
 each with a gain, pan, mute, solo and one CLAP or VST3 effect plugin, and a master with a limiter.
 All of that, and the parameters of plugins, can be automated. Notes are drawn in a piano roll or
-recorded from a MIDI keyboard, and played by a simple built-in synthesizer. Neither projects nor
-settings can be saved yet.
+recorded from a MIDI keyboard, and played by a simple built-in synthesizer. Projects can be saved,
+including the settings of their plugins, and there is a copy to go back to after a crash.
 
 See the [roadmap](docs/ROADMAP.md) for the planned milestones.
 
@@ -20,6 +20,7 @@ Requires Rust 1.95 or newer.
 ```sh
 cargo build --workspace
 cargo run                             # opens the window with four empty tracks
+cargo run -- song.trackrust           # opens a project
 cargo run -- file.wav                 # puts a WAV file on the first track
 cargo run -- --headless [file.wav]    # measures latency without a window
 ```
@@ -33,12 +34,33 @@ and in the other tabs. Entries that are greyed out wait for a later milestone.
 - The browser lists plugins, WAV files and tracks. Select a track, then double-click a plugin
   to load it there, or a file to put it at the playhead. Plugins have to be scanned once per
   session.
-- **Settings** has three colour schemes and options for clips and tracks. They last until you
-  quit. Playback goes on while another tab is open.
+- **Settings** has three colour schemes, options for clips and tracks, and more. They are saved at
+  once, for all projects. Playback goes on while another tab is open.
 - The **Master** row above the tracks has the gain, the levels and the limiter of the sum of
   all tracks. The limiter keeps it from clipping, and is on at first. "GR" shows by how many
   decibels it turns the sound down. It is a safety net, not a tool for mastering.
 - Drag or click the tempo in the **Tempo** row or in the transport bar to change it.
+
+### Projects
+
+The **File** menu and the tab **Projects** open, save and create projects. A project file ends in
+`.trackrust`. It is a text file that contains everything but the audio, to which it only refers.
+
+- A star in the title of the window means that there are changes that have not been saved. Quitting,
+  or opening something else, asks what to do with them. Undoing a change does not remove the star.
+- Keep WAV files in the folder of the project or below it, and the whole folder can be moved or
+  copied. Files somewhere else are found by their full path.
+- If a file or a plugin is not there any more, the project opens without it and says so. A clip
+  without its file has a red outline and is silent. Saving a project without one of its plugins
+  loses the settings of that plugin.
+- The device has to have the sample rate of the clips, as when importing files. Clips that do not
+  fit are silent.
+- Plugins stop for a moment while their settings are saved. That can be heard during playback, also
+  when a copy is made in the background.
+
+Two minutes after a change, TrackRust saves a copy in a folder of its own, and never touches the
+project itself. After a crash, it offers this copy when it starts. The time can be changed in
+**Settings**, **General**, and **File Locations** shows the folders.
 
 ### Mixer
 
@@ -135,6 +157,8 @@ which becomes a clip on each of them.
 | F5 | Zoom to fit |
 | B | Show or hide the browser |
 | M | Show or hide the mixer |
+| Ctrl+N, Ctrl+O | New project, open a project |
+| Ctrl+S, Ctrl+Shift+S | Save the project, or save it somewhere else |
 | Ctrl+Q | Quit |
 
 The same commands are in the menu of a clip. Right-click an empty lane to paste there. Undo

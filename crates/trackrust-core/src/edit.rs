@@ -908,6 +908,7 @@ mod tests {
             offset_samples: 0,
             sample_rate: 48_000,
             peak: Arc::default(),
+            missing: false,
         }
     }
 

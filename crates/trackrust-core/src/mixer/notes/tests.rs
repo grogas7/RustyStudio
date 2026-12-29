@@ -354,6 +354,7 @@ fn audio(id: u64, start_beat: f64) -> Clip {
         offset_samples: 0,
         sample_rate: RATE,
         peak: Arc::default(),
+        missing: false,
     }
 }
 
@@ -747,6 +748,7 @@ fn instruments_are_mixed_like_clips() {
         offset_samples: 0,
         sample_rate: RATE,
         peak: Arc::default(),
+        missing: false,
     });
     let (both, _) = sound(&arrangement, None);
     let near = |a: f32, b: f32| (a - b).abs() < 1e-5;

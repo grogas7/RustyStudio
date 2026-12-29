@@ -23,6 +23,7 @@ use trackrust_core::edit::EditCommand;
 use trackrust_core::message::AudioCommand;
 use trackrust_core::mixer::StripId;
 
+use crate::action::keys_are_free;
 use crate::app::ViewState;
 use crate::automation::{self, AutomationLanes, LANE_HEIGHT};
 use crate::editor::{Editor, Place, split_at};
@@ -160,6 +161,17 @@ impl Areas {
 }
 
 impl Timeline {
+    /// Goes back to the start, because another project has been opened. What was copied can still
+    /// be pasted.
+    pub fn forget_project(&mut self) {
+        *self = Self {
+            width: self.width,
+            follow: self.follow,
+            editor: self.editor.with_same_clipboard(),
+            ..Self::default()
+        };
+    }
+
     /// `selected` is the track that gets imported files.
     pub fn show(
         &mut self,
@@ -317,7 +329,7 @@ impl Timeline {
     fn handle_input(&mut self, ui: &Ui, areas: &Areas, playhead: f64) {
         let lanes = Rect::from_x_y_ranges(areas.lanes, areas.ruler.top()..=areas.rows.bottom());
         self.handle_wheel(ui, lanes);
-        if !ui.ctx().egui_wants_keyboard_input() {
+        if keys_are_free(ui) {
             let pressed =
                 |keys: &[Key]| ui.input(|input| keys.iter().any(|key| input.key_pressed(*key)));
             if pressed(&[Key::Plus, Key::Equals]) {

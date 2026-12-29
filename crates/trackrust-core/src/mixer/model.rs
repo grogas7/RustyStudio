@@ -36,7 +36,7 @@ const MAX_NAME_LENGTH: usize = 64;
 
 /// Something with a strip in the mixer, and with a plugin of its own. Tracks and buses count
 /// their IDs separately.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum StripId {
     Track(u64),
     Bus(u64),

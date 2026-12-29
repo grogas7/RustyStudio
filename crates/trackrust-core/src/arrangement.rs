@@ -115,6 +115,11 @@ pub struct Clip {
     /// saved, because it can be calculated from the file.
     #[serde(skip)]
     pub peak: Arc<Vec<(f32, f32)>>,
+    /// Whether the project has been opened without the audio of this clip, because the file is
+    /// gone, or because the device has another sample rate. The clip is silent, and otherwise
+    /// like any other. Only opening the project again changes this, so it is not saved.
+    #[serde(skip)]
+    pub missing: bool,
 }
 
 impl Clip {
@@ -384,7 +389,7 @@ impl Default for Snap {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Arrangement {
     pub bpm: f64,
     /// Beats per bar and the note value that counts as one, such as 4 and 4.
@@ -404,7 +409,9 @@ pub struct Arrangement {
     pub loop_range: Option<TimeSelection>,
     pub master: Master,
     pub snap: Snap,
-    /// See [`next_clip_id`](Self::next_clip_id).
+    /// See [`next_clip_id`](Self::next_clip_id). Not saved, because an arrangement that is
+    /// opened has no history that could mention the clips of the past.
+    #[serde(skip)]
     pub unused_clip_id: u64,
 }
 
@@ -692,6 +699,7 @@ mod tests {
             offset_samples: 0,
             sample_rate: 48_000,
             peak: Arc::default(),
+            missing: false,
         }
     }
 

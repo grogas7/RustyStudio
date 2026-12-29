@@ -4,8 +4,9 @@
 //! tests. `assert_no_alloc` aborts the test process on a violation, which includes freeing
 //! memory. It is inactive in release builds, so run this without `--release`.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use assert_no_alloc::{AllocDisabler, assert_no_alloc};
 use trackrust_core::arrangement::{
@@ -21,7 +22,7 @@ use trackrust_core::message::{
 use trackrust_core::midi::{MAX_MIDI_QUEUE, MidiClip, MidiEvent, MidiNote};
 use trackrust_core::mixer::{ArrangementSnapshot, ClipSamples, StripId, Transport};
 use trackrust_core::plugin::test_plugin::{self, GAIN_ID};
-use trackrust_core::plugin::{PluginProcessor, vst3_test_plugin};
+use trackrust_core::plugin::{PluginProcessor, PluginStateData, vst3_test_plugin};
 use trackrust_core::undo::UndoStack;
 use trackrust_io::audio::{
     AudioBackend, AudioCallback, AudioError, DeviceInfo, PlaybackEngine, render_converted,
@@ -61,6 +62,7 @@ fn arrangement() -> (Arrangement, ClipSamples) {
                 offset_samples: 0,
                 sample_rate: RATE,
                 peak: Arc::default(),
+                missing: false,
             });
             samples.insert(id, Arc::new(vec![0.25; frames]));
         }
@@ -782,6 +784,104 @@ fn a_busy_control_thread_does_not_make_the_callback_free_memory() {
         assert_no_alloc(|| callback(&mut out));
     }
     assert!(!engine.take_retired().is_empty());
+}
+
+/// Saves the states of a CLAP and a VST3 plugin again and again while the audio thread plays
+/// notes and audio through them. The callback runs on a thread of its own, as in the program, so
+/// this is also about the handshake between the two: the CLAP plugin refuses to save if it has to
+/// process anything at the same time.
+#[test]
+fn saving_the_states_of_plugins_does_not_make_the_callback_allocate() {
+    let mut input = arrangement();
+    let mixer = &mut input.0;
+    let notes = (0..64).map(|index| MidiNote {
+        pitch: 48 + index as u8 % 24,
+        velocity: 100,
+        start_beat: f64::from(index) / 16.0,
+        length_beats: 0.25,
+        channel: 0,
+    });
+    let clips = vec![MidiClip {
+        id: mixer.new_clip_id(),
+        track_id: 1,
+        start_beat: 0.0,
+        length_beats: 4.0,
+        name: "Notes".into(),
+        notes: notes.collect(),
+    }];
+    EditCommand::AddMidiClips { clips }.apply(mixer).unwrap();
+    mixer.set_loop_range(Some(TimeSelection {
+        start: 0.0,
+        end: 4.0,
+    }));
+    mixer.tracks[0].instrument = Some(InstrumentRef::TestSynth);
+    mixer.tracks[0].plugin = Some(test_plugin::descriptor::<2>());
+    let target = AutomationTarget::param(StripId::Track(1), GAIN_ID);
+    for (beat, value) in [(0.0, 0.5), (2.0, 1.5)] {
+        let add = EditCommand::AddAutomationPoint {
+            target,
+            beat,
+            value,
+        };
+        add.apply(mixer).unwrap();
+    }
+    let (mut clap, clap_processor) = test_plugin::slot::<2>(RATE, 1024);
+    let (mut vst3, vst3_processor) = vst3_test_plugin::slot(RATE, 1024);
+    clap.set_param(GAIN_ID, 0.75).unwrap();
+    let mut first = with_plugins(&input, [Some(clap_processor), Some(vst3_processor)]);
+    let synth = InstrumentProcessor::new(InstrumentRef::TestSynth, RATE);
+    first.set_instrument(1, 8, Some(Box::new(synth)), false);
+    let (mut engine, mut callback, mut telemetry) = playing(first);
+    engine.send(RtCommand::SetLoop(true)).unwrap();
+
+    /// Ends the audio thread, also if something fails.
+    struct StopOnDrop<'a>(&'a AtomicBool);
+    impl Drop for StopOnDrop<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let _stop = StopOnDrop(&stop);
+        scope.spawn(|| {
+            let mut out = [0.0_f32; FRAMES * 2];
+            while !stop.load(Ordering::Relaxed) {
+                assert_no_alloc(|| callback(&mut out));
+                std::thread::yield_now();
+            }
+        });
+        for _ in 0..20 {
+            for (slot, manual) in [(&mut clap, vec![(GAIN_ID, 0.75)]), (&mut vst3, vec![])] {
+                slot.suspend();
+                let start = Instant::now();
+                while !slot.is_suspended() {
+                    assert!(start.elapsed() < Duration::from_secs(5), "no answer");
+                    std::thread::yield_now();
+                }
+                let state = slot.save_state(true);
+                slot.resume();
+                assert!(matches!(state.data, PluginStateData::Native(_)));
+                assert_eq!(state.manual, manual);
+            }
+        }
+    });
+
+    // Both of them are heard again, and nothing has stopped.
+    let mut out = [0.0_f32; FRAMES * 2];
+    engine.send(RtCommand::Seek(0)).unwrap();
+    for _ in 0..3 {
+        assert_no_alloc(|| callback(&mut out));
+    }
+    let now = *telemetry.read();
+    assert!(now.playing && now.levels.get(0)[0] > 0.1 && now.levels.get(1)[0] > 0.1);
+    drop(callback);
+    engine.stop().unwrap();
+    let mut processors = engine.take_plugins();
+    processors.sort_by_key(|(instance, _)| *instance);
+    for (slot, (_, processor)) in [clap, vst3].into_iter().zip(processors) {
+        slot.close(processor);
+    }
 }
 
 #[test]

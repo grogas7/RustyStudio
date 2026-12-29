@@ -7,10 +7,13 @@
 pub mod arrangement;
 pub mod automation;
 pub mod edit;
+pub mod files;
 pub mod instrument;
 pub mod master;
 pub mod message;
 pub mod midi;
 pub mod mixer;
 pub mod plugin;
+pub mod project;
+pub mod recovery;
 pub mod undo;

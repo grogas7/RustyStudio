@@ -55,7 +55,11 @@ else that the user can ask for, by menu, panel or key, is an `Action` (`action.r
 strips in `mixer.rs` and the rows of the timeline use the same widgets (`track_controls.rs`) and
 commands.
 
-- **Settings** (`settings.rs`) only affect the UI and are not saved before M6.
+- **Settings** (`settings.rs`) are for all projects, and are saved by the UI as soon as they change.
+  The control thread gets what it needs of them from `main.rs` when it starts, and later as
+  `Preferences`. New fields need a default value, because older files do not have them.
+- **Whatever replaces the project** goes through `Projects::request` (`projects.rs`), which asks
+  about unsaved changes first.
 - **Colours** come from `theme::colors()`, never from constants, so that every colour scheme
   works.
 
@@ -102,6 +106,19 @@ The sum goes through the `MasterChain` (`trackrust-core/src/master.rs`): gain, s
 levels. It is a plain value inside the snapshot, whose state is carried over like the gains of
 tracks.
 
+A project file (`trackrust-core/src/project.rs`) is a `Project` in RON: the `Arrangement`, and the
+states of the plugins. `trackrust-io/src/audio/player/project.rs` saves and opens it on the control
+thread. `recovery.rs` keeps autosaved copies in a folder of the program.
+
+- **The format has a version.** A change that older versions could misunderstand needs a new
+  `FORMAT_VERSION` and an arm in `migrate`. Everything read from a file is checked in `tidy`,
+  because the audio thread relies on the limits.
+- **What only matters while the program runs is not saved**, such as peaks and `Clip::missing`.
+- **Everything that is lost without saving marks the project as changed**: `Player::changed` for
+  the arrangement, and otherwise `OpenProject::touch`. The UI assumes the same with
+  `AudioCommand::changes_project`.
+- **Files are only written with `files::write_atomically`.**
+
 A plugin (`trackrust-core/src/plugin`) is split between threads as well, and every track and
 every bus can have one. `PluginSlot` stays on the control thread, which is CLAP's "main thread" and VST3's
 "UI thread": it creates, restarts and destroys the plugin and owns its editor window.
@@ -111,6 +128,8 @@ two backends: `clap.rs` (clack-host) and `vst3/` (our own host on the bindings o
 crate). The UI may use only `PluginDescriptor`, `ParamInfo`, `EditorState`, `SkippedPlugin`
 and `plugin_folders`.
 
+- **A plugin never saves its state while it processes audio.** The control thread suspends it first,
+  see `plugin/suspension.rs`. The audio thread goes on with silence in the meantime.
 - **VST3 parameters** have to reach both halves of a plugin: the controller, and the audio
   processor through the queue. That includes edits made in the plugin's own editor.
 - **VST3 libraries are never unloaded** while the program runs, and `plugin::shut_down()`

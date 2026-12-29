@@ -12,7 +12,8 @@ pub(super) fn app() -> (TrackRustApp, CommandReceiver, EventSender, TelemetryWri
     let (commands, receiver) = command_channel();
     let (events, event_receiver) = event_channel();
     let (writer, reader) = telemetry_channel();
-    let app = TrackRustApp::new(commands, event_receiver, reader);
+    let settings = Settings::default();
+    let app = TrackRustApp::new(commands, event_receiver, reader, settings, None);
     (app, receiver, events, writer)
 }
 
@@ -108,6 +109,7 @@ fn edits_show_at_once_unless_they_create_clips() {
         offset_samples: 0,
         sample_rate: 48_000,
         peak: Arc::default(),
+        missing: false,
     });
     let changed = |state: &Arrangement| {
         events

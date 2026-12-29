@@ -7,21 +7,24 @@ use std::time::{Duration, Instant};
 use egui::{CentralPanel, Color32, Context, Frame, Margin, Panel, Ui, ViewportCommand, Window};
 use trackrust_core::arrangement::{Arrangement, samples_to_beats};
 use trackrust_core::edit::EditCommand;
+use trackrust_core::files::AppFolders;
 use trackrust_core::instrument::InstrumentRef;
 use trackrust_core::message::{
-    AudioCommand, AudioEvent, BackendKind, CommandSender, DeviceInfo, EventReceiver, Telemetry,
-    TelemetryReader,
+    AudioCommand, AudioEvent, BackendKind, CommandSender, DeviceInfo, EventReceiver, Preferences,
+    ProjectStatus, Telemetry, TelemetryReader,
 };
 use trackrust_core::mixer::StripId;
 use trackrust_core::plugin::{
     EditorState, ParamInfo, PluginDescriptor, SkippedPlugin, plugin_folders,
 };
+use trackrust_core::project::PROJECT_EXTENSION;
 
 use crate::action::{Action, pressed_keys};
 use crate::browser::{self, Browser};
 use crate::left_panel::{self, LeftPanel};
 use crate::mixer::{self, Mixer};
 use crate::piano_roll::{self, PianoRoll};
+use crate::projects::{self, Dialog, Next, Projects, Step};
 use crate::settings::{Settings, TrackColors};
 use crate::settings_page::{self, Category};
 use crate::shell::{self, Shell, Tab};
@@ -51,6 +54,21 @@ pub struct TrackRustApp {
     settings_category: Category,
     /// The settings that the look of egui has been adjusted to.
     applied_settings: Settings,
+    /// The settings as they are in the file.
+    saved_settings: Settings,
+    /// What the control thread knows about the settings.
+    sent_preferences: Preferences,
+    /// Whether the user has just chosen a device or buffer size, which are remembered if they work.
+    device_chosen: bool,
+    /// Where the program keeps its own files. `None` if it has to do without.
+    folders: Option<AppFolders>,
+    projects: Projects,
+    /// What to do about the project, as soon as the current frame has been shown.
+    steps: Vec<Step>,
+    /// The title of the window.
+    title: String,
+    /// The next arrangement belongs to another project.
+    project_opened: bool,
     /// Keeps its place and goes on working while another tab is open.
     timeline: Timeline,
     mixer: Mixer,
@@ -106,21 +124,40 @@ pub(crate) struct LoadedPlugin {
 }
 
 impl TrackRustApp {
-    pub fn new(commands: CommandSender, events: EventReceiver, telemetry: TelemetryReader) -> Self {
+    /// The control thread has to be started with the same `settings`. They are saved in `folders`
+    /// whenever they change.
+    pub fn new(
+        commands: CommandSender,
+        events: EventReceiver,
+        telemetry: TelemetryReader,
+        settings: Settings,
+        folders: Option<AppFolders>,
+    ) -> Self {
+        let mut timeline = Timeline::default();
+        timeline.follow = settings.follow;
         Self {
             commands,
             events,
             telemetry,
+            applied_settings: Settings::default(),
+            saved_settings: settings.clone(),
+            sent_preferences: settings.preferences(),
+            device_chosen: false,
+            folders,
+            projects: Projects::default(),
+            steps: Vec::new(),
+            title: String::new(),
+            project_opened: false,
+            timeline,
             view: ViewState {
                 plugin_folders: plugin_folders(),
+                settings,
                 ..ViewState::default()
             },
             shell: Shell::default(),
             left_panel: LeftPanel::default(),
             browser: Browser::default(),
             settings_category: Category::default(),
-            applied_settings: Settings::default(),
-            timeline: Timeline::default(),
             mixer: Mixer::default(),
             piano_roll: PianoRoll::default(),
             record_hint: transport::RecordHint::default(),
@@ -134,13 +171,41 @@ impl TrackRustApp {
     /// Applies the look of the application. To be called once, before the first frame.
     pub fn set_up(ctx: &Context) {
         theme::apply(ctx, Settings::default().color_scheme);
-        // These keys zoom the timeline, not the text.
-        ctx.options_mut(|options| options.zoom_with_keyboard = false);
+        ctx.options_mut(|options| {
+            // These keys zoom the timeline, not the text.
+            options.zoom_with_keyboard = false;
+            // Would close the window without asking about unsaved changes.
+            options.quit_shortcuts.clear();
+        });
+    }
+
+    /// Tells the user about a problem from the time before there was a window.
+    pub fn report(&mut self, problem: String) {
+        self.view.error = Some(problem);
     }
 
     fn receive(&mut self) {
-        for event in self.events.try_iter() {
-            if let AudioEvent::ArrangementChanged(new) = &event {
+        while let Ok(event) = self.events.try_recv() {
+            self.steps.extend(self.projects.apply(&event));
+            match &event {
+                AudioEvent::ProjectOpened { .. } => self.forget_project(),
+                // Not one that was recovered and may not exist, or has unsaved changes.
+                AudioEvent::ProjectChanged(ProjectStatus {
+                    path: Some(path),
+                    dirty: false,
+                }) => self.view.settings.remember_project(path),
+                AudioEvent::ProjectFailed(_) => self.view.settings.prune_recent(),
+                AudioEvent::DeviceOpened { backend, info } if self.device_chosen => {
+                    self.device_chosen = false;
+                    let settings = &mut self.view.settings;
+                    settings.audio_backend = Some(backend.label().into());
+                    settings.buffer_frames = (info.buffer_size > 0).then_some(info.buffer_size);
+                }
+                _ => {}
+            }
+            if let AudioEvent::ArrangementChanged(new) = &event
+                && !std::mem::take(&mut self.project_opened)
+            {
                 let old = &self.view.arrangement;
                 self.timeline.editor.arrangement_changed(old, new);
                 let last = new.midi_clips.last();
@@ -174,6 +239,20 @@ impl TrackRustApp {
             self.selected_track = tracks.first().map(|track| track.id);
         }
         self.select_reported_strip();
+    }
+
+    /// Forgets everything that belongs to the last project, because another one has been opened.
+    /// What was copied can still be pasted.
+    fn forget_project(&mut self) {
+        self.timeline.forget_project();
+        self.mixer = Mixer::default();
+        self.piano_roll.forget_project();
+        self.selected_track = None;
+        self.plugin_window = None;
+        self.reported_strip = None;
+        self.view.loaded_plugins.clear();
+        self.view.track_colors = TrackColors::default();
+        self.project_opened = true;
     }
 
     /// The track or bus whose plugin the plugin window shows, if it is open.
@@ -215,6 +294,16 @@ impl TrackRustApp {
         for command in commands {
             if matches!(command, AudioCommand::Undo | AudioCommand::Redo) {
                 self.piano_roll.clear_selection();
+            }
+            self.projects.status.dirty |= command.changes_project();
+            match &command {
+                AudioCommand::SetMidiInputPort { port } => {
+                    self.view.settings.midi_input = port.clone();
+                }
+                AudioCommand::SetBackend(_) | AudioCommand::SetBufferSize(_) => {
+                    self.device_chosen = true;
+                }
+                _ => {}
             }
             self.view.preview(&command);
             if self.commands.send(command).is_err() {
@@ -266,20 +355,42 @@ impl TrackRustApp {
         }
     }
 
-    /// Carries out an action, or returns it if it takes a dialog.
-    fn perform(
-        &mut self,
-        ctx: &Context,
-        action: Action,
-        commands: &mut Vec<AudioCommand>,
-    ) -> Option<Action> {
+    /// Does something else than going on with the current project. That ends a recording, which
+    /// has to be a part of the project before the user decides what to do with it.
+    fn leave_project(&mut self, next: Next, commands: &mut Vec<AudioCommand>) -> Option<Step> {
+        let recording = self.view.telemetry.recording;
+        if recording {
+            commands.push(AudioCommand::StopRecord);
+        }
+        self.projects.request(next, recording)
+    }
+
+    /// Carries out an action. If it takes a dialog, that is returned.
+    fn perform(&mut self, action: Action, commands: &mut Vec<AudioCommand>) -> Option<Dialog> {
         self.shell.perform(&action);
         if self.shell.mixer {
             self.piano_roll.close();
         }
         let editor = &mut self.timeline.editor;
         match action {
-            Action::Quit => ctx.send_viewport_cmd(ViewportCommand::Close),
+            Action::Quit => {
+                let step = self.leave_project(Next::Quit, commands);
+                self.steps.extend(step);
+            }
+            Action::NewProject => {
+                let step = self.leave_project(Next::New, commands);
+                self.steps.extend(step);
+            }
+            Action::OpenProject => {
+                let step = self.leave_project(Next::Choose, commands);
+                self.steps.extend(step);
+            }
+            Action::OpenRecent(path) => {
+                let step = self.leave_project(Next::Open(path), commands);
+                self.steps.extend(step);
+            }
+            Action::SaveProject => self.steps.push(self.projects.save()),
+            Action::SaveProjectAs => self.steps.push(Step::Show(Dialog::SaveProject)),
             Action::PlayPause => commands.push(if self.view.telemetry.playing {
                 AudioCommand::Pause
             } else {
@@ -316,20 +427,26 @@ impl TrackRustApp {
                 self.selected_track
                     .map(|track_id| AudioCommand::SetTrackPlugin { track_id, plugin }),
             ),
-            Action::ImportWav => return Some(action),
+            Action::ImportWav => return Some(Dialog::ImportWav),
+            Action::OpenTab(Tab::Projects) => self.view.settings.prune_recent(),
             // Only change the window.
             Action::ShowAbout | Action::OpenTab(_) | Action::CloseEdit | Action::Toggle(_) => {}
         }
         None
     }
 
-    /// Shows the whole window and carries out what the user does. Returns whether the user
-    /// wants to choose a WAV file, which takes the actual window.
-    fn show(&mut self, ui: &mut Ui) -> bool {
+    /// Shows the whole window and carries out what the user does. Returns the dialog that this
+    /// takes, if any. The answer goes to [`file_chosen`](Self::file_chosen).
+    fn show(&mut self, ui: &mut Ui) -> Option<Dialog> {
         self.receive();
         self.apply_settings(ui.ctx());
         let mut commands = Vec::new();
         let mut actions = pressed_keys(ui, &self.shell);
+        if ui.input(|input| input.viewport().close_requested()) && !self.projects.quitting {
+            // The same as quitting in any other way, which may lead to a question.
+            ui.send_viewport_cmd(ViewportCommand::CancelClose);
+            actions.push(Action::Quit);
+        }
         self.timeline.editor.keys_are_for_notes &= self.piano_roll.is_open();
         if self.timeline.editor.keys_are_for_notes {
             // The piano roll selects all notes with the same keys.
@@ -383,25 +500,53 @@ impl TrackRustApp {
         match self.shell.tab {
             Tab::Edit => self.show_edit(ui, has_selection, &mut actions, &mut commands),
             Tab::Settings => {
-                let category = &mut self.settings_category;
-                settings_page::show(ui, category, &mut self.view, &self.browser, &mut commands);
+                settings_page::show(
+                    ui,
+                    &mut self.settings_category,
+                    &mut self.view,
+                    &self.browser,
+                    &self.projects.status,
+                    self.folders.as_ref(),
+                    &mut commands,
+                );
             }
             Tab::Welcome | Tab::Projects => {
                 CentralPanel::default().show(ui, |ui| match self.shell.tab {
                     Tab::Welcome => shell::show_welcome(ui, &mut actions),
-                    _ => shell::show_projects(ui),
+                    _ => {
+                        let recent = &self.view.settings.recent_projects;
+                        projects::show_page(ui, &self.projects.status, recent, &mut actions);
+                    }
                 });
             }
         }
         self.show_windows(ui, &mut actions, &mut commands);
 
-        let mut choose_file = false;
+        let mut dialog = None;
         for action in actions {
-            if self.perform(ui.ctx(), action, &mut commands).is_some() {
-                choose_file = true;
+            dialog = self.perform(action, &mut commands).or(dialog);
+        }
+        self.save_settings();
+        self.steps.extend(self.projects.show(ui));
+        self.send(commands);
+        for step in std::mem::take(&mut self.steps) {
+            match step {
+                Step::Send(command) => self.send(vec![command]),
+                Step::Show(wanted) => dialog = Some(wanted),
+                Step::Quit { decided } => {
+                    self.projects.quitting = true;
+                    if decided {
+                        self.send(vec![AudioCommand::CloseProject]);
+                    }
+                    ui.send_viewport_cmd(ViewportCommand::Close);
+                }
             }
         }
-        self.send(commands);
+        let title = self.projects.title();
+        if self.title != title {
+            ui.send_viewport_cmd(ViewportCommand::Title(title.clone()));
+            self.title = title;
+        }
         let waiting = self
             .last_command
             .is_some_and(|sent| sent.elapsed() < RESPONSE_TIME);
@@ -410,7 +555,43 @@ impl TrackRustApp {
         } else {
             ui.ctx().request_repaint_after(IDLE_REFRESH);
         }
-        choose_file
+        dialog
+    }
+
+    /// Goes on after a dialog. `path` is what the user has chosen, if anything.
+    fn file_chosen(&mut self, dialog: Dialog, path: Option<PathBuf>) {
+        if dialog == Dialog::ImportWav {
+            let command = path.and_then(|path| self.import(path));
+            self.send(command.into_iter().collect());
+            return;
+        }
+        match self.projects.file_chosen(dialog, path) {
+            // Carried out with the next frame.
+            Ok(step) => self.steps.extend(step),
+            Err(error) => self.view.error = Some(error),
+        }
+    }
+
+    /// Saves the settings if they have changed, and tells the control thread what it needs to know.
+    fn save_settings(&mut self) {
+        let settings = &self.view.settings;
+        let preferences = settings.preferences();
+        if self.sent_preferences != preferences {
+            self.sent_preferences = preferences;
+            // Not `send`, which would remove an error message.
+            let _ = self
+                .commands
+                .send(AudioCommand::SetPreferences(preferences));
+        }
+        if self.saved_settings != *settings {
+            // Also if that fails. Trying it again with every frame would not help.
+            self.saved_settings = settings.clone();
+            if let Some(folders) = &self.folders
+                && let Err(error) = settings.save(&folders.settings_file())
+            {
+                self.view.error = Some(format!("Could not save the settings: {error}"));
+            }
+        }
     }
 
     /// Adjusts the look of egui to the settings if they have changed. Everything else reads
@@ -711,22 +892,42 @@ impl ViewState {
             AudioEvent::PluginUnloaded { strip } => {
                 self.loaded_plugins.remove(&strip);
             }
-            AudioEvent::Error(error) => self.error = Some(error),
+            AudioEvent::ProjectFailed(error) | AudioEvent::Error(error) => self.error = Some(error),
+            // See `Projects`.
+            AudioEvent::ProjectOpened { .. }
+            | AudioEvent::ProjectSaved
+            | AudioEvent::ProjectChanged(_)
+            | AudioEvent::RecoveryFound(_) => {}
         }
     }
 }
 
 impl eframe::App for TrackRustApp {
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
-        if self.show(ui) {
-            // The window waits for the dialog, but audio plays on.
-            let path = rfd::FileDialog::new()
-                .set_parent(frame)
-                .add_filter("WAV audio", &["wav"])
-                .pick_file();
-            let command = path.and_then(|path| self.import(path));
-            self.send(command.into_iter().collect());
-        }
+        let Some(wanted) = self.show(ui) else {
+            return;
+        };
+        // The window waits for the dialog, but audio plays on.
+        let dialog = rfd::FileDialog::new().set_parent(frame);
+        let projects = |dialog: rfd::FileDialog| {
+            let dialog = dialog.add_filter("TrackRust project", &[PROJECT_EXTENSION]);
+            // Begins where the current project is.
+            let path = self.projects.status.path.as_deref();
+            match path.and_then(|path| path.parent()) {
+                Some(folder) => dialog.set_directory(folder),
+                None => dialog,
+            }
+        };
+        let path = match wanted {
+            Dialog::ImportWav => dialog.add_filter("WAV audio", &["wav"]).pick_file(),
+            Dialog::OpenProject => projects(dialog).pick_file(),
+            Dialog::SaveProject => {
+                let name = format!("{}.{PROJECT_EXTENSION}", self.projects.status.name());
+                projects(dialog).set_file_name(name).save_file()
+            }
+        };
+        self.file_chosen(wanted, path);
+        ui.request_repaint();
     }
 }
 

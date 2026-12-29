@@ -66,7 +66,7 @@ pub(crate) fn edge_at(rect: Rect, x: f32) -> Option<Edge> {
     }
 }
 
-/// Draws a clip into its lane, if it is in view.
+/// Draws a clip into its lane, if it is in view. One whose audio is missing has a red outline.
 pub(crate) fn paint(
     painter: &Painter,
     lane: Rect,
@@ -114,7 +114,7 @@ pub(crate) fn paint(
     let area = Rect::from_min_max(title.left_bottom(), rect.max).shrink2(vec2(1.0, 2.0));
     let columns = visible.x_range().shrink(1.0);
     match clip {
-        ClipRef::Audio(clip) if look.waveform => {
+        ClipRef::Audio(clip) if look.waveform && !clip.missing => {
             paint_waveform(&painter, area, columns, scale, bpm, clip, tint(0.85));
         }
         ClipRef::Audio(_) => {}
@@ -123,6 +123,17 @@ pub(crate) fn paint(
 
     if look.selected {
         let outline = Stroke::new(2.0, colors().accent);
+        let corners = CornerRadius::same(CORNER);
+        painter.rect_stroke(rect, corners, outline, StrokeKind::Inside);
+    }
+    if matches!(clip, ClipRef::Audio(clip) if clip.missing) {
+        // Next to the one of selected clips.
+        let rect = if look.selected {
+            rect.shrink(2.0)
+        } else {
+            rect
+        };
+        let outline = Stroke::new(1.5, colors().red);
         let corners = CornerRadius::same(CORNER);
         painter.rect_stroke(rect, corners, outline, StrokeKind::Inside);
     }

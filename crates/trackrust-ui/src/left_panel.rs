@@ -39,7 +39,7 @@ const ENTRIES: [Entry; 28] = {
         Separator,
         Later("Edit Tags…", "", NOT_YET),
         Separator,
-        Later("Save Edit", "CTRL + S", "(M6)"),
+        Do("Save Edit", Action::SaveProject),
         Separator,
         Do("Insert new MIDI clip", Action::InsertMidiClip),
         Later("Insert new Step clip", "", NOT_YET),
