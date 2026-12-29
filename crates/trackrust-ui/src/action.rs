@@ -35,6 +35,10 @@ pub(crate) enum Action {
     JumpToEnd,
     AddTrack,
     SelectTrack(u64),
+    /// Adds an empty clip for notes to the selected track, at the playhead, and opens it.
+    InsertMidiClip,
+    /// Arms all tracks, or disarms them if all are armed already.
+    ArmAll,
     /// Asks for a WAV file.
     ImportWav,
     /// Puts a WAV file on the selected track, at the playhead.
@@ -59,13 +63,15 @@ impl Action {
         match self {
             Self::Undo => view.can_undo,
             Self::Redo => view.can_redo,
-            Self::SelectAllClips => editing && !arrangement.clips.is_empty(),
+            Self::SelectAllClips => editing && arrangement.all_clips().next().is_some(),
             Self::ClearSelection => editing && has_selection,
             Self::Zoom(_) | Self::JumpToStart | Self::JumpToEnd => editing,
             Self::Toggle(Pane::Left | Pane::Browser | Pane::Mixer) => editing,
-            Self::ImportWav | Self::ImportFile(_) | Self::LoadPlugin(_) => {
-                !arrangement.tracks.is_empty()
-            }
+            Self::ImportWav
+            | Self::ImportFile(_)
+            | Self::LoadPlugin(_)
+            | Self::InsertMidiClip
+            | Self::ArmAll => !arrangement.tracks.is_empty(),
             Self::ScanPlugins => view.scan.is_none(),
             _ => true,
         }
@@ -88,13 +94,15 @@ impl Action {
             Self::JumpToStart => "W",
             Self::JumpToEnd => "End",
             Self::AddTrack => "T",
+            Self::InsertMidiClip => "G",
+            Self::ArmAll => "Alt+R",
             _ => "",
         }
     }
 }
 
 /// Every shortcut that works, for the settings page.
-pub(crate) const SHORTCUTS: [(&str, &str); 23] = [
+pub(crate) const SHORTCUTS: [(&str, &str); 26] = [
     ("Space", "Play or pause"),
     ("S", "Split the clip under the pointer, or at the playhead"),
     ("Delete, Backspace", "Delete the selected clips"),
@@ -107,6 +115,15 @@ pub(crate) const SHORTCUTS: [(&str, &str); 23] = [
     ("Ctrl+Z", "Undo"),
     ("Ctrl+Shift+Z, Ctrl+Y", "Redo"),
     ("T", "Insert a new track"),
+    (
+        "G",
+        "Insert a MIDI clip at the playhead, on the selected track",
+    ),
+    ("Alt+R", "Arm or disarm all tracks for the MIDI input"),
+    (
+        "In the MIDI editor",
+        "Delete, Ctrl+C, X, V and A, and Esc are for notes",
+    ),
     (
         "W",
         "Jump to the start of the selected clips, or to the start",
@@ -141,22 +158,36 @@ pub(crate) fn pressed_keys(ui: &Ui, shell: &Shell) -> Vec<Action> {
                 pressed: true,
                 repeat: false,
                 ..
-            } if !modifiers.alt => Some((key, modifiers.command, modifiers.shift)),
+            } => Some((key, modifiers)),
             _ => None,
         })
-        .filter_map(|keys| match keys {
-            (Key::Q, true, false) => Some(Action::Quit),
-            _ if typing || shell.about => None,
-            (Key::A, true, false) if editing => Some(Action::SelectAllClips),
-            (Key::B, false, false) if editing => Some(Action::Toggle(Pane::Browser)),
-            (Key::M, false, false) if editing => Some(Action::Toggle(Pane::Mixer)),
-            (Key::F5, false, false) if editing => Some(Action::Zoom(Zoom::Fit)),
-            (Key::W, false, false) if editing => Some(Action::JumpToStart),
-            (Key::End, false, false) if editing => Some(Action::JumpToEnd),
-            (Key::T, false, false) if editing => Some(Action::AddTrack),
-            // The timeline does this while it is visible. Playback goes on without it.
-            (Key::Space, false, _) if !editing => Some(Action::PlayPause),
-            _ => None,
+        .filter_map(|(key, modifiers)| {
+            if modifiers.alt {
+                let only_alt = !modifiers.command && !modifiers.shift;
+                let wanted = key == Key::R && only_alt && editing && !typing && !shell.about;
+                return wanted.then_some(Action::ArmAll);
+            }
+            Some((key, modifiers.command, modifiers.shift))
+                .and_then(|keys| plain_key(keys, editing, typing || shell.about))
         })
         .collect()
+}
+
+/// The action of a key without Alt. The other values are whether Ctrl and Shift are down.
+fn plain_key(keys: (Key, bool, bool), editing: bool, only_quit: bool) -> Option<Action> {
+    match keys {
+        (Key::Q, true, false) => Some(Action::Quit),
+        _ if only_quit => None,
+        (Key::A, true, false) if editing => Some(Action::SelectAllClips),
+        (Key::B, false, false) if editing => Some(Action::Toggle(Pane::Browser)),
+        (Key::M, false, false) if editing => Some(Action::Toggle(Pane::Mixer)),
+        (Key::F5, false, false) if editing => Some(Action::Zoom(Zoom::Fit)),
+        (Key::W, false, false) if editing => Some(Action::JumpToStart),
+        (Key::End, false, false) if editing => Some(Action::JumpToEnd),
+        (Key::T, false, false) if editing => Some(Action::AddTrack),
+        (Key::G, false, false) if editing => Some(Action::InsertMidiClip),
+        // The timeline does this while it is visible. Playback goes on without it.
+        (Key::Space, false, _) if !editing => Some(Action::PlayPause),
+        _ => None,
+    }
 }

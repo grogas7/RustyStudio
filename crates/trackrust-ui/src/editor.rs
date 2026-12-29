@@ -9,7 +9,7 @@
 use std::collections::BTreeSet;
 
 use egui::{Event, Key, Modifiers, Ui};
-use trackrust_core::arrangement::{Arrangement, Clip, TimeSelection};
+use trackrust_core::arrangement::{AnyClip, Arrangement, ClipRef, TimeSelection};
 use trackrust_core::edit::{Clipboard, EditCommand};
 use trackrust_core::message::AudioCommand;
 
@@ -27,6 +27,9 @@ pub(crate) struct Editor {
     pub hovered: Option<(u64, f64)>,
     /// Where the open context menu belongs to.
     pub menu_beat: f64,
+    /// Whether the user is editing the notes of a clip. Then the keys for selecting, copying and
+    /// deleting are for those, see the [piano roll](crate::piano_roll).
+    pub keys_are_for_notes: bool,
 }
 
 /// A place in the timeline.
@@ -76,7 +79,7 @@ impl Editor {
 
     /// The selected clips that exist, in the order of their IDs.
     fn selection(&self, arrangement: &Arrangement) -> Vec<u64> {
-        let clips = arrangement.clips.iter().map(|clip| clip.id);
+        let clips = arrangement.all_clips().map(ClipRef::id);
         clips.filter(|id| self.is_selected(*id)).collect()
     }
 
@@ -85,7 +88,7 @@ impl Editor {
     }
 
     pub fn select_all(&mut self, arrangement: &Arrangement) {
-        self.selected = arrangement.clips.iter().map(|clip| clip.id).collect();
+        self.selected = arrangement.all_clips().map(ClipRef::id).collect();
     }
 
     pub fn clear_selection(&mut self) {
@@ -95,10 +98,10 @@ impl Editor {
 
     /// From the start of the first to the end of the last selected clip.
     pub fn selected_time(&self, arrangement: &Arrangement) -> Option<TimeSelection> {
-        let clips = arrangement.clips.iter();
+        let clips = arrangement.all_clips();
         clips
-            .filter(|clip| self.is_selected(clip.id))
-            .map(|clip| (clip.start_beat, clip.end_beat()))
+            .filter(|clip| self.is_selected(clip.id()))
+            .map(|clip| (clip.start_beat(), clip.end_beat()))
             .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
             .map(|(start, end)| TimeSelection { start, end })
     }
@@ -106,8 +109,8 @@ impl Editor {
     /// Selects clips that are new, such as imported, pasted and duplicated ones and the
     /// second half of a split one, so that they can be edited right away.
     pub fn arrangement_changed(&mut self, old: &Arrangement, new: &Arrangement) {
-        let known: BTreeSet<u64> = old.clips.iter().map(|clip| clip.id).collect();
-        let ids = || new.clips.iter().map(|clip| clip.id);
+        let known: BTreeSet<u64> = old.all_clips().map(ClipRef::id).collect();
+        let ids = || new.all_clips().map(ClipRef::id);
         let created: BTreeSet<u64> = ids().filter(|id| !known.contains(id)).collect();
         if created.is_empty() {
             let existing: BTreeSet<u64> = ids().collect();
@@ -218,7 +221,7 @@ impl Editor {
         pointer: Place,
         released: bool,
         commands: &mut Vec<AudioCommand>,
-    ) -> Vec<Clip> {
+    ) -> Vec<AnyClip> {
         let arrangement = &view.arrangement;
         let mut preview = Vec::new();
         match &self.drag {
@@ -278,36 +281,38 @@ impl Editor {
         grabbed: u64,
         from_beat: f64,
         pointer: Place,
-    ) -> Vec<Clip> {
-        let Some(grabbed) = arrangement.clip(grabbed) else {
+    ) -> Vec<AnyClip> {
+        let Some(grabbed) = arrangement.any_clip(grabbed) else {
             return Vec::new();
         };
-        let clips = arrangement.clips.iter();
-        let clips: Vec<&Clip> = clips.filter(|clip| self.is_selected(clip.id)).collect();
-        let row = |clip: &Clip| arrangement.track_index(clip.track_id).unwrap_or(0) as i64;
-        let (mut first, mut top, mut bottom) = (grabbed.start_beat, row(grabbed), row(grabbed));
+        let clips = arrangement.all_clips();
+        let clips: Vec<ClipRef> = clips.filter(|clip| self.is_selected(clip.id())).collect();
+        let row = |clip: ClipRef| arrangement.track_index(clip.track_id()).unwrap_or(0) as i64;
+        let (mut first, mut top, mut bottom) = (grabbed.start_beat(), row(grabbed), row(grabbed));
         for clip in &clips {
-            first = first.min(clip.start_beat);
-            top = top.min(row(clip));
-            bottom = bottom.max(row(clip));
+            first = first.min(clip.start_beat());
+            top = top.min(row(*clip));
+            bottom = bottom.max(row(*clip));
         }
 
-        let target = grabbed.start_beat + pointer.beat - from_beat;
-        let target = arrangement.snapped_from(grabbed.start_beat, target);
-        let shift = (target - grabbed.start_beat).max(-first);
+        let target = grabbed.start_beat() + pointer.beat - from_beat;
+        let target = arrangement.snapped_from(grabbed.start_beat(), target);
+        let shift = (target - grabbed.start_beat()).max(-first);
         let last = arrangement.tracks.len() as i64 - 1;
         let down = (pointer.row.floor() as i64 - row(grabbed)).clamp(-top, last - bottom);
         clips
             .into_iter()
-            .map(|clip| Clip {
-                track_id: arrangement.tracks[(row(clip) + down) as usize].id,
+            .map(|clip| {
+                let track_id = arrangement.tracks[(row(clip) + down) as usize].id;
                 // Adding the difference may miss the grid by a tiny bit.
-                start_beat: if clip.id == grabbed.id && shift > -first {
+                let start_beat = if clip.id() == grabbed.id() && shift > -first {
                     target
                 } else {
-                    clip.start_beat + shift
-                },
-                ..clip.clone()
+                    clip.start_beat() + shift
+                };
+                let mut clip = clip.to_owned();
+                clip.move_to(track_id, start_beat);
+                clip
             })
             .collect()
     }
@@ -345,6 +350,16 @@ impl Editor {
                 if key == Key::Escape {
                     self.drag = None;
                 }
+                continue;
+            }
+            let edits_clips = match key {
+                Key::Delete | Key::Backspace | Key::Escape => true,
+                Key::C | Key::X | Key::V | Key::D => modifiers.command,
+                // The pointer says clearly enough what is meant.
+                Key::S => self.hovered.is_none(),
+                _ => false,
+            };
+            if self.keys_are_for_notes && edits_clips {
                 continue;
             }
             match (key, modifiers.command, modifiers.shift) {
@@ -390,19 +405,19 @@ impl Editor {
         if let Some((clip_id, beat)) = self.hovered {
             return split_at(arrangement, clip_id, beat);
         }
-        let split = |wanted: &dyn Fn(&Clip) -> bool| {
-            let clips = arrangement.clips.iter().filter(|clip| wanted(clip));
+        let split = |wanted: &dyn Fn(ClipRef) -> bool| {
+            let clips = arrangement.all_clips().filter(|clip| wanted(*clip));
             let splits: Vec<EditCommand> = clips
                 .filter_map(|clip| {
                     let at_beat = arrangement.split_beat(clip, playhead)?;
-                    let clip_id = clip.id;
+                    let clip_id = clip.id();
                     Some(EditCommand::SplitClip { clip_id, at_beat })
                 })
                 .collect();
             (!splits.is_empty()).then(|| AudioCommand::Edit(EditCommand::batch(splits)))
         };
-        split(&|clip| self.is_selected(clip.id))
-            .or_else(|| split(&|clip| Some(clip.track_id) == selected_track))
+        split(&|clip| self.is_selected(clip.id()))
+            .or_else(|| split(&|clip| Some(clip.track_id()) == selected_track))
     }
 
     pub fn delete(&self, arrangement: &Arrangement) -> Option<AudioCommand> {
@@ -443,7 +458,7 @@ impl Editor {
 
 /// Splits a clip on the grid line that is closest to `beat`, or exactly there without one.
 pub(crate) fn split_at(arrangement: &Arrangement, clip_id: u64, beat: f64) -> Option<AudioCommand> {
-    let at_beat = arrangement.split_beat(arrangement.clip(clip_id)?, beat)?;
+    let at_beat = arrangement.split_beat(arrangement.any_clip(clip_id)?, beat)?;
     Some(AudioCommand::Edit(EditCommand::SplitClip {
         clip_id,
         at_beat,
@@ -456,47 +471,50 @@ pub(crate) fn set_loop_range(range: TimeSelection) -> AudioCommand {
 }
 
 /// The command for clips that have been moved, or `None` if they are where they were.
-fn move_command(arrangement: &Arrangement, moved: &[Clip]) -> Option<AudioCommand> {
+fn move_command(arrangement: &Arrangement, moved: &[AnyClip]) -> Option<AudioCommand> {
     let moves: Vec<EditCommand> = moved
         .iter()
-        .filter(|clip| arrangement.clip(clip.id) != Some(clip))
+        .map(AnyClip::as_ref)
+        .filter(|clip| arrangement.any_clip(clip.id()) != Some(*clip))
         .map(|clip| EditCommand::MoveClip {
-            clip_id: clip.id,
-            track_id: clip.track_id,
-            start_beat: clip.start_beat,
+            clip_id: clip.id(),
+            track_id: clip.track_id(),
+            start_beat: clip.start_beat(),
         })
         .collect();
     (!moves.is_empty()).then(|| AudioCommand::Edit(EditCommand::batch(moves)))
 }
 
 /// A clip with one edge moved by `shift` beats, as far as that is possible.
-fn trimmed(arrangement: &Arrangement, clip_id: u64, edge: Edge, shift: f64) -> Option<Clip> {
-    let mut clip = arrangement.clip(clip_id)?.clone();
+fn trimmed(arrangement: &Arrangement, clip_id: u64, edge: Edge, shift: f64) -> Option<AnyClip> {
+    let clip = arrangement.any_clip(clip_id)?;
     let snapped = |beat: f64| arrangement.snapped_from(beat, beat + shift);
+    let mut trimmed = clip.to_owned();
     match edge {
-        Edge::Left => clip.trim_left(snapped(clip.start_beat), arrangement.bpm),
+        Edge::Left => trimmed.trim_left(snapped(clip.start_beat()), arrangement.bpm),
         Edge::Right => {
-            let length = snapped(clip.end_beat()) - clip.start_beat;
-            clip.trim_right(length, arrangement.bpm);
+            let length = snapped(clip.end_beat()) - clip.start_beat();
+            trimmed.trim_right(length, arrangement.bpm);
         }
     }
-    Some(clip)
+    Some(trimmed)
 }
 
 /// The command for a clip that has been trimmed, or `None` if it has not changed.
-fn trim_command(arrangement: &Arrangement, trimmed: &Clip, edge: Edge) -> Option<AudioCommand> {
-    let clip_id = trimmed.id;
-    if arrangement.clip(clip_id) == Some(trimmed) {
+fn trim_command(arrangement: &Arrangement, trimmed: &AnyClip, edge: Edge) -> Option<AudioCommand> {
+    let trimmed = trimmed.as_ref();
+    let clip_id = trimmed.id();
+    if arrangement.any_clip(clip_id) == Some(trimmed) {
         return None;
     }
     Some(AudioCommand::Edit(match edge {
         Edge::Left => EditCommand::TrimClipLeft {
             clip_id,
-            new_start_beat: trimmed.start_beat,
+            new_start_beat: trimmed.start_beat(),
         },
         Edge::Right => EditCommand::TrimClipRight {
             clip_id,
-            new_length_beats: trimmed.length_beats,
+            new_length_beats: trimmed.length_beats(),
         },
     }))
 }
@@ -506,14 +524,13 @@ fn touched(arrangement: &Arrangement, from: Place, to: Place) -> impl Iterator<I
     let beats = from.beat.min(to.beat)..from.beat.max(to.beat);
     let rows = from.row.min(to.row)..from.row.max(to.row);
     arrangement
-        .clips
-        .iter()
+        .all_clips()
         .filter(move |clip| {
-            let row = arrangement.track_index(clip.track_id).unwrap_or(0) as f32;
-            clip.start_beat < beats.end
+            let row = arrangement.track_index(clip.track_id()).unwrap_or(0) as f32;
+            clip.start_beat() < beats.end
                 && clip.end_beat() > beats.start
                 && row < rows.end
                 && row + 1.0 > rows.start
         })
-        .map(|clip| clip.id)
+        .map(ClipRef::id)
 }

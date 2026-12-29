@@ -1,5 +1,5 @@
 //! The panel on the left: what can be done with the edit, with the keys that do the same.
-//! Entries that wait for a later milestone are there already, but do nothing.
+//! Entries for what does not exist yet are there already, but do nothing.
 
 use std::path::{Path, PathBuf};
 
@@ -21,11 +21,14 @@ enum Entry {
     /// Only a label for now.
     Label(&'static str),
     Do(&'static str, Action),
-    /// The name, the keys that are meant for it, and the milestone that it comes with.
+    /// The name, the keys that are meant for it, and when it comes.
     Later(&'static str, &'static str, &'static str),
     Space(f32),
     Separator,
 }
+
+/// For what is not planned for any milestone of version 0.1.
+const NOT_YET: &str = "Not available yet";
 
 const ENTRIES: [Entry; 28] = {
     use Entry::{Do, Label, Later, Separator, Space};
@@ -34,25 +37,25 @@ const ENTRIES: [Entry; 28] = {
         Label("Info"),
         Space(14.0),
         Separator,
-        Later("Edit Tags…", "", "Not available yet"),
+        Later("Edit Tags…", "", NOT_YET),
         Separator,
         Later("Save Edit", "CTRL + S", "(M6)"),
         Separator,
-        Later("Insert new MIDI clip", "G", "(M5)"),
-        Later("Insert new Step clip", "", "(M5)"),
+        Do("Insert new MIDI clip", Action::InsertMidiClip),
+        Later("Insert new Step clip", "", NOT_YET),
         Separator,
         Do("Insert new track", Action::AddTrack),
-        Later("Insert new Folder track", "", "(M5)"),
+        Later("Insert new Folder track", "", NOT_YET),
         Separator,
         Do("Jump to the start of selected clips", Action::JumpToStart),
         Do("Jump to the end of selected clips", Action::JumpToEnd),
-        Later("Arm or disarm all inputs", "ALT + R", "(M5)"),
+        Do("Arm or disarm all inputs", Action::ArmAll),
         Separator,
         Do("Zoom to fit", Action::Zoom(Zoom::Fit)),
-        Later("Show or hide big input meters", "F12", "(M5)"),
+        Later("Show or hide big input meters", "F12", NOT_YET),
         Do("Show or hide Mixer", Action::Toggle(Pane::Mixer)),
-        Later("Show or hide plugins", "V", "(M5)"),
-        Later("Show or hide inputs", "SHIFT + F12", "(M5)"),
+        Later("Show or hide plugins", "V", NOT_YET),
+        Later("Show or hide inputs", "SHIFT + F12", NOT_YET),
         Do("Show or hide Browser", Action::Toggle(Pane::Browser)),
         Do("Show or hide Device Settings", Action::Toggle(Pane::Device)),
         Separator,
@@ -90,7 +93,7 @@ impl LeftPanel {
                 Row::new("Add Macro")
                     .right(icon::CLOSED)
                     .size(20.0, 12.0)
-                    .later("(M5)")
+                    .later(NOT_YET)
                     .show(ui);
             });
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {

@@ -19,6 +19,9 @@ in `trackrust-core/src/message.rs`:
 - The **audio callback** drains its commands first, renders, then writes `Telemetry`
   (`triple_buffer`).
 
+MIDI has two queues of its own (`rtrb`): from the device's thread to the callback, and, while
+recording, from the callback to the control thread. If one is full, events are dropped and counted.
+
 The control thread owns the `Arrangement` (`trackrust-core/src/arrangement.rs`) through
 `Player`. After every change it builds a complete `ArrangementSnapshot`
 (`trackrust-core/src/mixer.rs`) and sends it as an `Arc` over `rtrb`. The callback swaps it
@@ -35,6 +38,9 @@ snapshot as after any other change. The audio thread knows nothing of edits or u
 
 - **Do not change clips or remove tracks past the history**, or its inverses no longer fit.
   Track settings and plugins are not part of it.
+- **Clips with audio and with notes share their IDs and commands.** `ClipRef` and `AnyClip` stand
+  for either. Notes are referred to by their index, so new ones are added at the end, and nothing
+  may sort them.
 - **Clip IDs are never reused.** The UI shows edits at once by applying them to its copy, except
   those that create clips, because the control thread gives out the IDs.
 - **The plugin of a removed track stays loaded** while undoing can restore the track. Imported
@@ -42,10 +48,12 @@ snapshot as after any other change. The audio thread knows nothing of edits or u
 
 In the UI, `timeline.rs` finds out what the pointer is on, and `editor.rs` turns that into
 commands. The lanes of `automation.rs` do the same for points. One gesture is one command, so
-that it is one step to undo. Everything else that the
-user can ask for, by menu, panel or key, is an `Action` (`action.rs`), which `app.rs` carries
-out. `app/window_tests.rs` tests the whole window without opening one. The strips in `mixer.rs`
-and the rows of the timeline use the same widgets (`track_controls.rs`) and commands.
+that it is one step to undo. `piano_roll.rs` edits the notes of a clip below the timeline, with
+the same `Scale`. `Editor::keys_are_for_notes` tells which of the two gets the keys. Everything
+else that the user can ask for, by menu, panel or key, is an `Action` (`action.rs`), which
+`app.rs` carries out. `app/window_tests.rs` tests the whole window without opening one. The
+strips in `mixer.rs` and the rows of the timeline use the same widgets (`track_controls.rs`) and
+commands.
 
 - **Settings** (`settings.rs`) only affect the UI and are not saved before M6.
 - **Colours** come from `theme::colors()`, never from constants, so that every colour scheme
@@ -74,6 +82,17 @@ contain the active lanes, and `mixer.rs` explains how each block follows them.
   `ParamTable` (`plugin/params.rs`) on the audio thread does.
 - **Lanes go with their track, bus, send or plugin.** `Player::forget_automation` also removes
   them from the history, because only tracks can be restored.
+
+An instrument (`trackrust-core/src/instrument.rs`) turns the notes of a track into sound, before
+the track's plugin. `InstrumentProcessor` moves from snapshot to snapshot like a plugin's
+processor, but has no other half on the control thread. `mixer/notes.rs` plays the notes, exact to
+the sample.
+
+- **All notes are let go of** when playback stops, jumps or loops, and with every new snapshot.
+- **MIDI input is only as exact as a block**, and so is recording. The callback plays an event at
+  the start of the next block and reports it with that beat, see `engine.rs`.
+  `player/recording.rs` makes clips of it, which are an edit like any other.
+- **Whatever moves the playhead ends a recording**, and the loop is ignored in the meantime.
 
 The sum goes through the `MasterChain` (`trackrust-core/src/master.rs`): gain, safety limiter and
 levels. It is a plain value inside the snapshot, whose state is carried over like the gains of

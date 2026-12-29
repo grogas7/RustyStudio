@@ -4,11 +4,12 @@
 
 TrackRust is a digital audio workstation (DAW) written from scratch in Rust,
 with a real-time-safe audio engine and an [egui](https://github.com/emilk/egui)
-interface. It is in early development: so far it arranges and edits WAV files on tracks in a
-zoomable timeline, with undo, and mixes them: tracks and buses with sends in between, each with
-a gain, pan, mute, solo and one CLAP or VST3 effect plugin, and a master with a limiter. All of
-that, and the parameters of plugins, can be automated. Neither projects nor settings can be saved
-yet.
+interface. It is in early development: so far it arranges and edits WAV files and MIDI clips on
+tracks in a zoomable timeline, with undo, and mixes them: tracks and buses with sends in between,
+each with a gain, pan, mute, solo and one CLAP or VST3 effect plugin, and a master with a limiter.
+All of that, and the parameters of plugins, can be automated. Notes are drawn in a piano roll or
+recorded from a MIDI keyboard, and played by a simple built-in synthesizer. Neither projects nor
+settings can be saved yet.
 
 See the [roadmap](docs/ROADMAP.md) for the planned milestones.
 
@@ -70,6 +71,34 @@ mixer. Their lanes are below all tracks.
   in the meantime changes that setting.
 - **On** turns the automation of a parameter off without losing it, and **Clear** removes it.
 
+### MIDI
+
+- **Insert new MIDI clip** in the panel on the left, or G, adds a clip of four bars to the
+  selected track, at the playhead, and opens its notes in the MIDI editor below the timeline. A
+  double click on a MIDI clip opens them again.
+- The track needs an instrument to be heard. So far there is only the **Test Synth**, which a new
+  clip brings along. The field with the ♪ in the row of the track and in the mixer changes it. Its
+  sound goes through the track's plugin, fader and sends, like that of a WAV file.
+- In the MIDI editor, double-click to add a note. Drag it to move it, in time and to other
+  pitches, and drag its right end to change its length. Click with Ctrl or Shift to select several.
+  The bar above has the velocity of the selected notes. Everything snaps to the same grid as clips,
+  and the lines are right below those of the timeline.
+- Delete, Ctrl+C, X, V and A, and Escape are for notes after a click into the MIDI editor, and for
+  clips after a click into the timeline. Pasted notes begin where the pointer is, or at the
+  playhead if it is somewhere else.
+- MIDI clips can be moved, trimmed, split, copied and so on like any other. Trimming only hides
+  notes. Splitting divides a note that goes on across the split.
+
+To play and record with a keyboard, choose it in **Settings**, **MIDI Devices**. Then arm a track
+with **R**: it plays what comes from the keyboard. The record button in the transport bar plays
+from the playhead and records to all armed tracks. Press it again, or stop, to end the recording,
+which becomes a clip on each of them.
+
+- The timing of what is played and recorded is as exact as a buffer of the audio device is long.
+- Only notes and their velocity count, no controllers, pitch bend or sustain pedal.
+- The loop is ignored while recording. Moving the playhead or changing the tempo ends a recording.
+- Changing anything while playing lets go of the notes that sound, also in the mixer.
+
 ### Timeline
 
 - **Import WAV** adds a file to the selected track, at the playhead. The file has to have
@@ -83,7 +112,8 @@ mixer. Their lanes are below all tracks.
 - With **Snap** on, all of this happens on the grid: bars, quarter notes or eighth notes.
 - Drag in the ruler to select time. The loop button repeats it, or everything if nothing is
   selected.
-- At the right end of each track are its plugin, pan, gain, level, mute and solo.
+- At the right end of each track are its plugin and instrument, pan, gain, level, mute, solo,
+  automation, and whether it is armed for MIDI.
   Double-click pan or gain to reset it. Right-click the name of a track to remove it.
 - The button at the top right, next to the tabs, opens the settings of the audio device.
 
@@ -98,6 +128,8 @@ mixer. Their lanes are below all tracks.
 | Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y | Undo, redo |
 | Escape | Cancel a drag, or select nothing |
 | T | Insert a new track |
+| G | Insert a MIDI clip |
+| Alt+R | Arm or disarm all tracks |
 | W, End | Jump to the start or end of the selected clips, or of everything |
 | F5 | Zoom to fit |
 | B | Show or hide the browser |
@@ -105,8 +137,8 @@ mixer. Their lanes are below all tracks.
 | Ctrl+Q | Quit |
 
 The same commands are in the menu of a clip. Right-click an empty lane to paste there. Undo
-covers clips, tracks, automation, tempo, loop range and snapping, but nothing in the mixer:
-neither the settings of tracks, buses and the master, nor sends and plugins.
+covers clips, notes, tracks, automation, tempo, loop range and snapping, but nothing in the mixer:
+neither the settings of tracks, buses and the master, nor sends, plugins and instruments.
 
 ### Plugins
 

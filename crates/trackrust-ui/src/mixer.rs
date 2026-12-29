@@ -18,14 +18,14 @@ use crate::app::ViewState;
 use crate::automation::AutomationLanes;
 use crate::theme::{self, colors};
 use crate::track_controls::{
-    gain_fader, gain_field, gain_now, limiter, mark_automated, paint_levels, pan_now, pan_slider,
-    plugin_chip, send_slider, speaker, toggle,
+    arm_button, gain_fader, gain_field, gain_now, instrument_chip, limiter, mark_automated,
+    paint_levels, pan_now, pan_slider, plugin_chip, send_slider, speaker, toggle,
 };
 use crate::widgets::icon;
 
-const HEIGHT: f32 = 284.0;
-/// The faders are still usable at this height, and everything else is as high as ever.
-const MIN_HEIGHT: f32 = 230.0;
+const HEIGHT: f32 = 304.0;
+/// The faders are still usable at this height, and almost everything else is as high as ever.
+const MIN_HEIGHT: f32 = 250.0;
 /// What the mixer leaves for the timeline, if there is any choice.
 const TIMELINE_HEIGHT: f32 = 240.0;
 
@@ -41,6 +41,7 @@ const SCROLL_BAR_HEIGHT: f32 = 9.0;
 const COLOR_HEIGHT: f32 = 3.0;
 const HEADER_HEIGHT: f32 = 18.0;
 const CHIP_HEIGHT: f32 = 20.0;
+const INSTRUMENT_HEIGHT: f32 = 17.0;
 const SEND_HEIGHT: f32 = 14.0;
 /// Room for all sends that a track can have, and for the button to add one.
 const SENDS_HEIGHT: f32 = 4.0 * (SEND_HEIGHT + 1.0) + 14.0;
@@ -159,6 +160,8 @@ struct Rows {
     color: Rect,
     header: Rect,
     plugin: Rect,
+    /// Empty for buses.
+    instrument: Rect,
     sends: Rect,
     pan: Rect,
     fader: Rect,
@@ -181,6 +184,7 @@ impl Rows {
         };
         let header = next(HEADER_HEIGHT);
         let plugin = next(CHIP_HEIGHT);
+        let instrument = next(INSTRUMENT_HEIGHT);
         let sends = next(SENDS_HEIGHT);
         let pan = next(PAN_HEIGHT);
         let output = area.with_min_y(area.bottom() - OUTPUT_HEIGHT);
@@ -195,6 +199,7 @@ impl Rows {
             color,
             header,
             plugin,
+            instrument,
             sends,
             pan,
             fader,
@@ -203,6 +208,25 @@ impl Rows {
             field,
             output,
         }
+    }
+
+    /// The places for the buttons next to the levels: mute, solo, automation and arm, and for the
+    /// loudspeaker below them. There may be no room for that one.
+    fn buttons(&self) -> ([Rect; 4], Option<Rect>) {
+        let height = (self.side.height() / 3.0).min(21.0);
+        let row = |index: f32| {
+            let top = self.side.top() + index * height;
+            Rect::from_x_y_ranges(self.side.x_range(), top..=top + height - 1.0)
+        };
+        let (automation, arm) = row(2.0).split_left_right_at_fraction(0.5);
+        let buttons = [
+            row(0.0),
+            row(1.0),
+            automation.with_max_x(automation.right() - 0.5),
+            arm.with_min_x(arm.left() + 0.5),
+        ];
+        let speaker = Some(row(3.0)).filter(|row| row.bottom() <= self.side.bottom());
+        (buttons, speaker)
     }
 }
 
@@ -256,6 +280,11 @@ impl Mixer {
                         let selected = selected == Some(track.id);
                         let rows = show_strip(ui, rect, view, &strip, selected, actions, commands);
                         show_track_name(ui, rows.header, track, selected, actions);
+                        let id = strip.egui_id();
+                        let chip = id.with("instrument");
+                        commands.extend(instrument_chip(ui, rows.instrument, chip, track));
+                        let ([.., arm], _) = rows.buttons();
+                        commands.extend(arm_button(ui, arm, id.with("arm"), track));
                         show_sends(ui, rows.sends, view, track, commands);
                     }
                 }
@@ -376,43 +405,27 @@ fn show_strip(
     }
     paint_levels(ui, rows.levels, strip.levels);
 
-    let button = |index: f32| {
-        let size = vec2(rows.side.width(), 20.0);
-        Rect::from_min_size(rows.side.min + vec2(0.0, index * 21.0), size)
-    };
+    let ([mute, solo, automation, _], loudspeaker) = rows.buttons();
     let name = format!("Mute {}", strip.name);
-    if toggle(ui, button(0.0), id.with("mute"), "M", &name, strip.mute) {
+    if toggle(ui, mute, id.with("mute"), "M", &name, strip.mute) {
         commands.push(strip.toggle_mute());
     }
     let name = format!("Solo {}", strip.name);
-    if toggle(ui, button(1.0), id.with("solo"), "S", &name, strip.solo) {
+    if toggle(ui, solo, id.with("solo"), "S", &name, strip.solo) {
         commands.push(strip.toggle_solo());
     }
     let name = format!("Automation of {}", strip.name);
-    if toggle(
-        ui,
-        button(2.0),
-        id.with("automation"),
-        "A",
-        &name,
-        strip.automation,
-    ) {
+    let is_open = strip.automation;
+    if toggle(ui, automation, id.with("automation"), "A", &name, is_open) {
         actions.push(Action::ToggleAutomation(Some(strip.id)));
     }
-    if rows.side.height() > 83.0 {
+    if let Some(place) = loudspeaker {
         let kind = match strip.id {
             StripId::Track(_) => "track",
             StripId::Bus(_) => "bus",
         };
-        let place = button(3.0);
-        speaker(
-            ui,
-            place,
-            id.with("speaker"),
-            kind,
-            strip.audible,
-            strip.mute,
-        );
+        let id = id.with("speaker");
+        speaker(ui, place, id, kind, strip.audible, strip.mute);
     }
     show_output(ui, rows.output, id, strip.name, "Master");
     rows
@@ -697,7 +710,7 @@ mod tests {
     #[test]
     fn the_timeline_keeps_some_room() {
         assert_eq!(height(700.0), HEIGHT);
-        assert_eq!(height(500.0), 260.0);
+        assert_eq!(height(510.0), 270.0);
         // In a very small window, the timeline has to make do with less.
         assert_eq!(height(300.0), MIN_HEIGHT);
     }
@@ -712,6 +725,7 @@ mod tests {
                 rows.color,
                 rows.header,
                 rows.plugin,
+                rows.instrument,
                 rows.sends,
                 rows.pan,
                 rows.fader,
@@ -727,8 +741,16 @@ mod tests {
                     assert!(!common.is_positive(), "{index}: {part} and {other}");
                 }
             }
-            // Room for both buttons.
-            assert!(rows.side.height() >= 40.0, "{}", rows.side.height());
+            let (buttons, speaker) = rows.buttons();
+            assert_eq!(speaker.is_some(), strip.height() > 260.0);
+            for button in buttons {
+                assert!(rows.side.contains_rect(button));
+                // Still large enough to be hit.
+                assert!(
+                    button.width() >= 13.0 && button.height() >= 12.0,
+                    "{button}"
+                );
+            }
         }
     }
 }

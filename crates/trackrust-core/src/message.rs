@@ -8,12 +8,25 @@
 //!    └───────────────────────Telemetry────────────────────────┘
 //!                          triple_buffer
 //! ```
+//!
+//! MIDI has two queues of its own, both with room for [`MAX_MIDI_QUEUE`] entries:
+//!
+//! ```text
+//!    MIDI device ──MidiEvent──▶ audio callback ──Recorded──▶ control thread
+//!                    rtrb                         rtrb
+//! ```
+//!
+//! If one of them is full, new entries are dropped and counted. Nobody ever waits.
 
 use std::fmt;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::arrangement::Arrangement;
 use crate::edit::EditCommand;
+use crate::instrument::InstrumentRef;
+use crate::midi::{MAX_MIDI_QUEUE, MidiEvent};
 use crate::mixer::{MAX_BUSES, MAX_TRACKS, StripId};
 use crate::plugin::{EditorState, ParamInfo, PluginDescriptor, SkippedPlugin};
 
@@ -24,10 +37,20 @@ pub enum AudioCommand {
     Pause,
     /// Pauses and returns to the start.
     Stop,
+    /// Records what arrives from the MIDI input to all armed tracks, from the playhead on, and
+    /// plays if nothing does yet. Fails if no track is armed.
+    StartRecord,
+    /// Ends the recording, which becomes a clip on each armed track that got any notes. Playback
+    /// goes on. Pausing, stopping and seeking end a recording as well.
+    StopRecord,
     SetLoop(bool),
     /// Moves the playhead to a frame of the source.
     Seek(u64),
     SetBufferSize(u32),
+    /// Opens a MIDI input by its name, in place of the one that is open. `None` only closes that.
+    SetMidiInputPort {
+        port: Option<String>,
+    },
     SetBackend(BackendKind),
     /// Changes the arrangement in a way that can be undone.
     Edit(EditCommand),
@@ -59,6 +82,15 @@ pub enum AudioCommand {
     SetTrackSolo {
         track_id: u64,
         solo: bool,
+    },
+    /// Whether a track gets what arrives from the MIDI input.
+    SetTrackArmed {
+        track_id: u64,
+        armed: bool,
+    },
+    SetTrackInstrument {
+        track_id: u64,
+        instrument: Option<InstrumentRef>,
     },
     /// How loud the sum of all tracks is. Not an edit, like the settings of a track.
     SetMasterGain(f32),
@@ -151,10 +183,14 @@ impl AudioCommand {
             Self::Play => Some(RtCommand::Play),
             Self::Pause => Some(RtCommand::Pause),
             Self::Stop => Some(RtCommand::Stop),
+            Self::StopRecord => Some(RtCommand::StopRecord),
             Self::SetLoop(looping) => Some(RtCommand::SetLoop(*looping)),
             Self::Seek(frame) => Some(RtCommand::Seek(*frame)),
+            // Needs an armed track.
+            Self::StartRecord => None,
             Self::SetBufferSize(_)
             | Self::SetBackend(_)
+            | Self::SetMidiInputPort { .. }
             | Self::ScanPlugins
             | Self::OpenPluginEditor { .. }
             | Self::ClosePluginEditor { .. } => None,
@@ -168,6 +204,8 @@ impl AudioCommand {
             | Self::SetTrackPan { .. }
             | Self::SetTrackMute { .. }
             | Self::SetTrackSolo { .. }
+            | Self::SetTrackArmed { .. }
+            | Self::SetTrackInstrument { .. }
             | Self::SetMasterGain(_)
             | Self::SetLimiter(_)
             | Self::AddBus { .. }
@@ -198,8 +236,13 @@ pub enum RtCommand {
     Play,
     Pause,
     Stop,
+    /// Plays and records.
+    Record,
+    StopRecord,
     SetLoop(bool),
     Seek(u64),
+    /// Lets go of all notes, because nobody is left who would do it.
+    ReleaseNotes,
 }
 
 /// An audio output API.
@@ -238,6 +281,11 @@ pub struct Telemetry {
     pub latency_ms: f32,
     pub playing: bool,
     pub looping: bool,
+    pub recording: bool,
+    /// Whether a MIDI input is open.
+    pub midi_input_active: bool,
+    /// How many MIDI events were lost so far because a queue was full.
+    pub midi_events_dropped: u32,
     pub buffer_frames: u32,
     pub sample_rate: u32,
     /// The largest absolute sample value in the latest buffer.
@@ -366,6 +414,11 @@ pub enum AudioEvent {
     ArrangementChanged(Arrangement),
     /// Whether there is something to undo and to redo. Sent when that changes.
     HistoryChanged { can_undo: bool, can_redo: bool },
+    /// The names of all MIDI inputs, and of the one that is open. Sent when either changes.
+    MidiInputsChanged {
+        ports: Vec<String>,
+        open: Option<String>,
+    },
     /// A plugin scan is running and has finished `done` of `total` files.
     PluginScanProgress { done: usize, total: usize },
     /// The result of a plugin scan.
@@ -434,6 +487,84 @@ pub fn telemetry_channel() -> (TelemetryWriter, TelemetryReader) {
     triple_buffer::triple_buffer(&Telemetry::default())
 }
 
+/// MIDI device → audio callback. The device has a thread of its own, which may not wait either.
+pub fn midi_input_channel() -> (MidiInputSender, MidiInputReceiver) {
+    let (sender, receiver) = rtrb::RingBuffer::new(MAX_MIDI_QUEUE);
+    let dropped = Arc::new(AtomicU32::new(0));
+    (
+        MidiInputSender {
+            events: sender,
+            dropped: Arc::clone(&dropped),
+        },
+        MidiInputReceiver {
+            events: receiver,
+            dropped,
+        },
+    )
+}
+
+/// See [`midi_input_channel`].
+pub struct MidiInputSender {
+    events: rtrb::Producer<MidiEvent>,
+    dropped: Arc<AtomicU32>,
+}
+
+impl MidiInputSender {
+    /// Drops the event and counts it if the queue is full.
+    pub fn send(&mut self, event: MidiEvent) {
+        if self.events.push(event).is_err() {
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Stands in for a MIDI device in tests.
+    #[cfg(feature = "test-plugin")]
+    pub fn inject(&mut self, events: &[MidiEvent]) {
+        for event in events {
+            self.send(*event);
+        }
+    }
+}
+
+/// See [`midi_input_channel`]. None of its methods allocate, lock, wait or panic.
+pub struct MidiInputReceiver {
+    events: rtrb::Consumer<MidiEvent>,
+    dropped: Arc<AtomicU32>,
+}
+
+impl MidiInputReceiver {
+    pub fn receive(&mut self) -> Option<MidiEvent> {
+        self.events.pop().ok()
+    }
+
+    /// Counts an event that was received but got lost afterwards.
+    pub fn count_dropped(&self) {
+        self.dropped.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn dropped(&self) -> u32 {
+        self.dropped.load(Ordering::Relaxed)
+    }
+}
+
+/// What the audio callback tells the control thread about a recording. Beats are those of the
+/// playhead at the beginning of the audio block that the event belongs to, so nothing is more
+/// exact than that.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Recorded {
+    Started { beat: f64 },
+    Event { beat: f64, event: MidiEvent },
+    Stopped { beat: f64 },
+}
+
+pub type RecordingSender = rtrb::Producer<Recorded>;
+pub type RecordingReceiver = rtrb::Consumer<Recorded>;
+
+/// Audio callback → control thread.
+pub fn recording_channel() -> (RecordingSender, RecordingReceiver) {
+    rtrb::RingBuffer::new(MAX_MIDI_QUEUE)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -459,6 +590,19 @@ mod tests {
             AudioCommand::SetTrackGain {
                 track_id: 1,
                 gain: 0.5,
+            },
+            AudioCommand::StartRecord,
+            AudioCommand::StopRecord,
+            AudioCommand::SetMidiInputPort {
+                port: Some("Keys".into()),
+            },
+            AudioCommand::SetTrackArmed {
+                track_id: 1,
+                armed: true,
+            },
+            AudioCommand::SetTrackInstrument {
+                track_id: 1,
+                instrument: Some(InstrumentRef::TestSynth),
             },
             AudioCommand::SetMasterGain(0.5),
             AudioCommand::SetLimiter(true),
@@ -518,6 +662,7 @@ mod tests {
             (AudioCommand::Play, RtCommand::Play),
             (AudioCommand::Pause, RtCommand::Pause),
             (AudioCommand::Stop, RtCommand::Stop),
+            (AudioCommand::StopRecord, RtCommand::StopRecord),
             (AudioCommand::SetLoop(true), RtCommand::SetLoop(true)),
             (AudioCommand::Seek(7), RtCommand::Seek(7)),
         ];
@@ -550,6 +695,8 @@ mod tests {
                 enabled: false,
             },
             AudioCommand::RemoveBus { bus_id: 1 },
+            AudioCommand::StartRecord,
+            AudioCommand::SetMidiInputPort { port: None },
             AudioCommand::ScanPlugins,
             AudioCommand::OpenPluginEditor {
                 strip: StripId::Bus(1),
@@ -583,6 +730,25 @@ mod tests {
         assert_eq!((levels.get(64), levels.get(9_999)), ([0.0; 2], [0.0; 2]));
         let levels = BusLevels::new(many());
         assert_eq!((levels.get(15), levels.get(16)), ([15.0, 0.5], [0.0; 2]));
+    }
+
+    #[test]
+    fn a_full_midi_queue_drops_new_events() {
+        let (mut sender, mut receiver) = midi_input_channel();
+        let note = |index: usize| MidiEvent::note_on((index % 16) as u8, (index / 16) as u8, 1);
+        for index in 0..MAX_MIDI_QUEUE + 3 {
+            sender.send(note(index));
+        }
+        assert_eq!(receiver.dropped(), 3);
+        // The first ones are still there.
+        for index in 0..MAX_MIDI_QUEUE {
+            assert_eq!(receiver.receive(), Some(note(index)));
+        }
+        assert_eq!(receiver.receive(), None);
+        sender.inject(&[note(5)]);
+        assert_eq!(receiver.receive(), Some(note(5)));
+        receiver.count_dropped();
+        assert_eq!(receiver.dropped(), 4);
     }
 
     #[test]

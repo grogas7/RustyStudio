@@ -1,6 +1,6 @@
 //! What has been removed from the mixer but is still in use by the audio thread.
 //!
-//! If a bus or a send simply were missing from the next snapshot, its sound would break off
+//! If a bus, a send or an instrument simply were missing from the next snapshot, its sound would break off
 //! with a click. So it is part of one more snapshot, in which it fades to silence like
 //! anything that is muted.
 
@@ -18,6 +18,8 @@ pub(super) struct Leaving {
     plugins: Vec<(StripId, LoadedPlugin)>,
     /// With the IDs of their tracks.
     sends: Vec<(u64, Send)>,
+    /// The tracks and the instance numbers of instruments.
+    instruments: Vec<(u64, u64)>,
 }
 
 impl Leaving {
@@ -33,8 +35,17 @@ impl Leaving {
         self.sends.push((track_id, send));
     }
 
+    pub fn add_instrument(&mut self, track_id: u64, instance: u64) {
+        self.instruments.push((track_id, instance));
+    }
+
+    /// The tracks and the instance numbers of instruments.
+    pub fn instruments(&self) -> impl Iterator<Item = (u64, u64)> {
+        self.instruments.iter().copied()
+    }
+
     pub fn is_empty(&self) -> bool {
-        self.buses.is_empty() && self.sends.is_empty()
+        self.buses.is_empty() && self.sends.is_empty() && self.instruments.is_empty()
     }
 
     pub fn plugins_mut(&mut self) -> impl Iterator<Item = (&StripId, &mut LoadedPlugin)> {
@@ -47,6 +58,7 @@ impl Leaving {
     pub fn clear(&mut self) -> Vec<LoadedPlugin> {
         self.buses.clear();
         self.sends.clear();
+        self.instruments.clear();
         let plugins = std::mem::take(&mut self.plugins).into_iter();
         plugins.map(|(_, plugin)| plugin).collect()
     }

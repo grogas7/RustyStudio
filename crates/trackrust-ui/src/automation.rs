@@ -560,7 +560,7 @@ impl ViewState {
 }
 
 /// A place in time as `bar.beat`, both counted from 1, with a fraction if there is one.
-fn format_beat(arrangement: &Arrangement, beat: f64) -> String {
+pub(crate) fn format_beat(arrangement: &Arrangement, beat: f64) -> String {
     let per_bar = arrangement.beats_per_bar();
     // Without the small addition, rounding could show the end of the bar before.
     let bar = ((beat + 1e-6) / per_bar).floor();

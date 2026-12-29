@@ -1,8 +1,9 @@
-//! Draws a clip with its waveform.
+//! Draws a clip with its waveform or its notes.
 
 use egui::{Align2, Color32, CornerRadius, FontId, Mesh, Painter, Rect, Shape, Stroke, pos2, vec2};
 use egui::{Rangef, StrokeKind};
-use trackrust_core::arrangement::{Clip, PEAK_FRAMES, beats_to_seconds};
+use trackrust_core::arrangement::{Clip, ClipRef, PEAK_FRAMES, beats_to_seconds};
+use trackrust_core::midi::{MAX_VELOCITY, MidiClip};
 
 use crate::editor::Edge;
 use crate::settings::Settings;
@@ -14,6 +15,10 @@ const CORNER: u8 = 4;
 
 /// How close to an edge the pointer has to be to grab it.
 const EDGE_WIDTH: f32 = 7.0;
+
+/// The notes of a clip are spread over at least this many pitches, so that a few similar ones
+/// do not fill it.
+const FEWEST_PITCHES: f32 = 12.0;
 
 /// How a clip looks, apart from its colour.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -43,8 +48,8 @@ impl Look {
 }
 
 /// Where a clip is on the screen. Always wide enough to be seen, no matter how short it is.
-pub(crate) fn rect(lane: Rect, scale: &Scale, clip: &Clip) -> Rect {
-    let left = scale.x(clip.start_beat);
+pub(crate) fn rect(lane: Rect, scale: &Scale, clip: ClipRef) -> Rect {
+    let left = scale.x(clip.start_beat());
     let right = scale.x(clip.end_beat()).max(left + 2.0);
     Rect::from_x_y_ranges(left..=right, lane.y_range().shrink(1.5))
 }
@@ -67,7 +72,7 @@ pub(crate) fn paint(
     lane: Rect,
     scale: &Scale,
     bpm: f64,
-    clip: &Clip,
+    clip: ClipRef,
     color: Color32,
     look: Look,
 ) {
@@ -106,10 +111,14 @@ pub(crate) fn paint(
                 colors().text,
             );
     }
-    if look.waveform {
-        let area = Rect::from_min_max(title.left_bottom(), rect.max).shrink2(vec2(1.0, 2.0));
-        let visible = visible.x_range().shrink(1.0);
-        paint_waveform(&painter, area, visible, scale, bpm, clip, tint(0.85));
+    let area = Rect::from_min_max(title.left_bottom(), rect.max).shrink2(vec2(1.0, 2.0));
+    let columns = visible.x_range().shrink(1.0);
+    match clip {
+        ClipRef::Audio(clip) if look.waveform => {
+            paint_waveform(&painter, area, columns, scale, bpm, clip, tint(0.85));
+        }
+        ClipRef::Audio(_) => {}
+        ClipRef::Midi(clip) => paint_notes(&painter, area, columns, scale, clip, color),
     }
 
     if look.selected {
@@ -125,6 +134,49 @@ pub(crate) fn paint(
         let handle = Rect::from_x_y_ranges(x, rect.y_range());
         painter.rect_filled(handle, 2.0, colors().playhead);
     }
+}
+
+/// How opaque a note is. Even the quietest can be seen.
+pub(crate) fn note_opacity(velocity: u8) -> f32 {
+    0.35 + 0.65 * f32::from(velocity.min(MAX_VELOCITY)) / f32::from(MAX_VELOCITY)
+}
+
+/// Draws a small bar for each note, higher up for higher pitches.
+fn paint_notes(
+    painter: &Painter,
+    area: Rect,
+    columns: Rangef,
+    scale: &Scale,
+    clip: &MidiClip,
+    color: Color32,
+) {
+    let notes = clip.notes.iter();
+    let heard = notes.filter_map(|note| Some((note, clip.audible_part(note)?)));
+    let pitches = || heard.clone().map(|(note, _)| f32::from(note.pitch));
+    let (Some(lowest), Some(highest)) = (pitches().reduce(f32::min), pitches().reduce(f32::max))
+    else {
+        return;
+    };
+    let rows = (highest - lowest + 1.0).max(FEWEST_PITCHES);
+    let row_height = area.height() / rows;
+    // The middle of the pitches is in the middle of the clip.
+    let top = (highest + lowest) / 2.0 + rows / 2.0;
+    let height = row_height.clamp(1.5, 4.0);
+    let mut bars = Mesh::default();
+    for (note, (start, end)) in heard {
+        let left = scale.x(clip.start_beat + start);
+        // Leaves a gap to the next note.
+        let right = (scale.x(clip.start_beat + end) - 1.0).max(left + 1.0);
+        let (left, right) = (left.max(columns.min), right.min(columns.max));
+        if left < right {
+            let y = area.top() + (top - f32::from(note.pitch)) * row_height;
+            let bar =
+                Rect::from_center_size(pos2((left + right) / 2.0, y), vec2(right - left, height));
+            let bar = bar.intersect(area);
+            bars.add_colored_rect(bar, color.gamma_multiply(note_opacity(note.velocity)));
+        }
+    }
+    painter.add(Shape::mesh(bars));
 }
 
 /// Draws the columns that are in view.

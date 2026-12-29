@@ -13,8 +13,12 @@ use trackrust_core::arrangement::{
 };
 use trackrust_core::automation::AutomationTarget;
 use trackrust_core::edit::{Clipboard, EditCommand};
+use trackrust_core::instrument::{InstrumentProcessor, InstrumentRef};
 use trackrust_core::master::LIMITER_CEILING;
-use trackrust_core::message::{RtCommand, TelemetryReader, telemetry_channel};
+use trackrust_core::message::{
+    MidiInputSender, Recorded, RtCommand, TelemetryReader, midi_input_channel, telemetry_channel,
+};
+use trackrust_core::midi::{MAX_MIDI_QUEUE, MidiClip, MidiEvent, MidiNote};
 use trackrust_core::mixer::{ArrangementSnapshot, ClipSamples, StripId, Transport};
 use trackrust_core::plugin::test_plugin::{self, GAIN_ID};
 use trackrust_core::plugin::{PluginProcessor, vst3_test_plugin};
@@ -183,14 +187,28 @@ impl AudioBackend for CapturingBackend {
 
 /// An engine that plays, with its callback in the hands of the test.
 fn playing(snapshot: ArrangementSnapshot) -> (PlaybackEngine, AudioCallback, TelemetryReader) {
+    let (engine, callback, telemetry, _) = playing_with_midi(snapshot);
+    (engine, callback, telemetry)
+}
+
+/// The same, together with what stands in for a MIDI device.
+fn playing_with_midi(
+    snapshot: ArrangementSnapshot,
+) -> (
+    PlaybackEngine,
+    AudioCallback,
+    TelemetryReader,
+    MidiInputSender,
+) {
     let captured = Arc::new(Mutex::new(None));
     let backend = CapturingBackend(Arc::clone(&captured));
     let (writer, telemetry) = telemetry_channel();
-    let mut engine = PlaybackEngine::new(Box::new(backend), snapshot, writer);
+    let (keyboard, midi) = midi_input_channel();
+    let mut engine = PlaybackEngine::new(Box::new(backend), snapshot, writer, midi);
     engine.start().unwrap();
     engine.send(RtCommand::Play).unwrap();
     let callback = captured.lock().unwrap().take().expect("engine started");
-    (engine, callback, telemetry)
+    (engine, callback, telemetry, keyboard)
 }
 
 /// Covers the complete callback of the engine: draining every kind of command from the rtrb
@@ -496,6 +514,174 @@ fn automation_does_not_allocate() {
     assert_eq!(returned.len(), 2);
     vst3.close(returned.remove(1).1);
     clap.close(returned.remove(0).1);
+}
+
+/// Notes on the whole way that there is: from a MIDI clip and from a MIDI device at the same time,
+/// through the Test Synth, the track's plugin, a send, a bus and the limiter. All of it is
+/// recorded, and in the meantime the notes, the instrument and everything about the track change,
+/// and playback stops, jumps and loops.
+#[test]
+fn midi_does_not_allocate() {
+    let mut input = arrangement();
+    let mixer = &mut input.0;
+    for track_id in 3..=TRACKS {
+        mixer.remove_track(track_id);
+    }
+    mixer.master.limiter = true;
+    mixer.add_bus(1, "Reverb").unwrap();
+    mixer.add_send(1, 1).unwrap();
+    mixer.set_loop_range(Some(TimeSelection {
+        start: 0.0,
+        end: samples_to_beats(1_777, DEFAULT_BPM, RATE),
+    }));
+    mixer.tracks[0].armed = true;
+    // Chords of 20 notes, more than there are voices, many times per buffer.
+    let notes = (0..2_000).map(|index| MidiNote {
+        pitch: 30 + index as u8 % 20 * 4,
+        velocity: 1 + index as u8 % 127,
+        start_beat: f64::from(index / 20) / 200.0,
+        length_beats: f64::from(1 + index % 7) / 300.0,
+        channel: 0,
+    });
+    let id = mixer.new_clip_id();
+    let clips = vec![MidiClip {
+        id,
+        track_id: 1,
+        start_beat: 0.0,
+        length_beats: 8.0,
+        name: "Notes".into(),
+        notes: notes.collect(),
+    }];
+    let add = EditCommand::AddMidiClips { clips };
+    add.apply(mixer).unwrap();
+
+    let (mut slot, plugin) = test_plugin::slot::<2>(RATE, 1024);
+    slot.set_param(GAIN_ID, 2.0).unwrap();
+    let synth = || Box::new(InstrumentProcessor::new(InstrumentRef::TestSynth, RATE));
+    // The instrument is `None` if the audio thread has it already.
+    let snapshot = |input: &(Arrangement, ClipSamples), plugin, synth, leaving| {
+        let mut snapshot = ArrangementSnapshot::new(&input.0, &input.1, RATE).unwrap();
+        snapshot.set_plugin(StripId::Track(1), 7, plugin);
+        snapshot.set_instrument(1, 8, synth, leaving);
+        snapshot.set_selected(Some(StripId::Track(1)));
+        snapshot
+    };
+    input.0.tracks[0].instrument = Some(InstrumentRef::TestSynth);
+    let first = snapshot(&input, Some(plugin), Some(synth()), false);
+    let (mut engine, mut callback, mut telemetry, mut keyboard) = playing_with_midi(first);
+    engine.send(RtCommand::SetLoop(true)).unwrap();
+    let mut out = [0.0_f32; FRAMES * 2];
+    let live: Vec<MidiEvent> = (0..64)
+        .map(|index| match index % 3 {
+            0 => MidiEvent::note_off(0, 60 + index / 3),
+            _ => MidiEvent::note_on(0, 60 + index / 3, 100),
+        })
+        .collect();
+
+    assert_no_alloc(|| {
+        for _ in 0..CALLS {
+            keyboard.inject(&live);
+            callback(&mut out);
+        }
+    });
+    assert!(out.iter().any(|sample| sample.abs() > 0.5));
+    let now = *telemetry.read();
+    assert!(now.position <= 1_777 && now.bus_levels.get(0)[0] > 0.1);
+    assert_eq!((now.midi_events_dropped, now.recording), (0, false));
+
+    // Nobody collects the recording, so its queue gets full as well.
+    engine.send(RtCommand::Record).unwrap();
+    assert_no_alloc(|| {
+        for _ in 0..CALLS {
+            keyboard.inject(&live);
+            callback(&mut out);
+        }
+    });
+    let now = *telemetry.read();
+    assert!(now.recording && now.position > CALLS * FRAMES);
+    let expected = CALLS * live.len() - MAX_MIDI_QUEUE;
+    assert!((expected..expected + 100).contains(&(now.midi_events_dropped as usize)));
+
+    for call in 0..CALLS {
+        let mixer = &mut input.0;
+        mixer.tracks[0].armed = call % 3 != 0;
+        mixer.tracks[0].mute = call % 5 == 0;
+        mixer.tracks[0].set_gain(1.0 - call as f32 / 200.0);
+        let command = match call % 4 {
+            0 => EditCommand::MoveNote {
+                clip_id: id,
+                note_index: call,
+                start_beat: 0.01,
+                pitch: 90,
+            },
+            1 => EditCommand::DeleteNotes {
+                clip_id: id,
+                note_indices: vec![call],
+            },
+            2 => EditCommand::MoveClip {
+                clip_id: id,
+                track_id: 1 + call as u64 / 4 % 2,
+                start_beat: 0.0,
+            },
+            _ => EditCommand::ResizeNote {
+                clip_id: id,
+                note_index: call,
+                length_beats: 5.0,
+            },
+        };
+        command.apply(mixer).unwrap();
+        for command in [
+            RtCommand::StopRecord,
+            RtCommand::Seek(call as u64 * 10),
+            match call % 4 {
+                0 => RtCommand::Pause,
+                1 => RtCommand::Record,
+                2 => RtCommand::ReleaseNotes,
+                _ => RtCommand::Play,
+            },
+        ] {
+            engine.send(command).unwrap();
+        }
+        // Goes away and comes back.
+        let removed = call % 10 == 9;
+        let returning = (call % 10 == 0 && call > 0).then(synth);
+        input.0.tracks[0].instrument = (!removed).then_some(InstrumentRef::TestSynth);
+        engine.set_snapshot(snapshot(&input, None, returning, removed));
+        assert_no_alloc(|| {
+            keyboard.inject(&live);
+            callback(&mut out);
+            callback(&mut out);
+        });
+        assert!(out.iter().all(|sample| sample.abs() <= LIMITER_CEILING));
+        for mut retired in engine.take_retired() {
+            let snapshot = Arc::get_mut(&mut retired).unwrap();
+            assert!(snapshot.take_plugins().is_empty());
+            let returned = snapshot.take_instruments();
+            assert_eq!(returned.len(), usize::from(call > 0 && call % 10 == 0));
+        }
+        // Every recording has a start and an end, no matter how full the queue was.
+        let marks =
+            std::iter::from_fn(|| engine.take_recorded()).filter_map(|recorded| match recorded {
+                Recorded::Started { .. } => Some(true),
+                Recorded::Event { .. } => None,
+                Recorded::Stopped { .. } => Some(false),
+            });
+        let marks: Vec<bool> = marks.collect();
+        let expected: &[bool] = match call {
+            0 => &[true, false],
+            _ if call % 4 == 1 => &[true],
+            _ if call % 4 == 2 => &[false],
+            _ => &[],
+        };
+        assert_eq!(marks, expected, "{call}");
+    }
+
+    engine.set_snapshot(ArrangementSnapshot::empty());
+    assert_no_alloc(|| callback(&mut out));
+    let mut retired = engine.take_retired().remove(0);
+    let snapshot = Arc::get_mut(&mut retired).unwrap();
+    assert_eq!(snapshot.take_instruments().len(), 1);
+    slot.close(snapshot.take_plugins().remove(0).1);
 }
 
 /// Edits happen on the control thread. All that the audio thread gets is another snapshot,

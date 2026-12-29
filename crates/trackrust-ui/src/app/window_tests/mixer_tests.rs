@@ -98,7 +98,7 @@ fn the_mixer_opens_by_key_menu_and_panel() {
     // It is right above the transport bar and takes its room from the timeline.
     let top = window.mixer_top();
     let bottom = SIZE.y - transport::HEIGHT;
-    assert!((270.0..=295.0).contains(&(bottom - top)), "{top}");
+    assert!((290.0..=315.0).contains(&(bottom - top)), "{top}");
     assert_eq!(timeline_tracks(&window), track);
     let visible = |window: &Window| window.places("clip1.wav").len();
     assert_eq!(visible(&window), 1);

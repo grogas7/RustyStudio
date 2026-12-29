@@ -84,6 +84,9 @@ pub(crate) struct Palette {
     pub red: Color32,
     pub error_fill: Color32,
     pub error_text: Color32,
+    /// The keys of a piano.
+    pub white_key: Color32,
+    pub black_key: Color32,
 }
 
 const fn rgb(rgb: u32) -> Color32 {
@@ -129,6 +132,8 @@ static WAVEFORM_DARK: Palette = Palette {
     red: rgb(0xdc4c54),
     error_fill: rgb(0x4a1c22),
     error_text: rgb(0xffb4b8),
+    white_key: rgb(0xcfccd6),
+    black_key: rgb(0x1a181d),
 };
 
 static MIDNIGHT_BLUE: Palette = Palette {
@@ -164,6 +169,8 @@ static MIDNIGHT_BLUE: Palette = Palette {
     red: rgb(0xdc4c54),
     error_fill: rgb(0x4a1c22),
     error_text: rgb(0xffb4b8),
+    white_key: rgb(0xc6d0e4),
+    black_key: rgb(0x111a2c),
 };
 
 static LIGHT: Palette = Palette {
@@ -199,6 +206,8 @@ static LIGHT: Palette = Palette {
     red: rgb(0xc5333c),
     error_fill: rgb(0xf3cdd0),
     error_text: rgb(0x7c1018),
+    white_key: rgb(0xfcfbfd),
+    black_key: rgb(0x3a3541),
 };
 
 thread_local! {

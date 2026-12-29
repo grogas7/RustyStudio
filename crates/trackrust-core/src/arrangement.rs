@@ -5,13 +5,16 @@
 //! control thread owns the arrangement. The UI has a copy to display, and the audio thread
 //! gets a prepared version, see [`ArrangementSnapshot`](crate::mixer::ArrangementSnapshot).
 
+use std::borrow::Cow;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde_derive::{Deserialize, Serialize};
 
 use crate::automation::AutomationLane;
+use crate::instrument::InstrumentRef;
 use crate::master::Master;
+use crate::midi::MidiClip;
 use crate::mixer::{Bus, Send, StripId};
 use crate::plugin::PluginDescriptor;
 
@@ -45,6 +48,10 @@ pub struct Track {
     pub pan: f32,
     pub mute: bool,
     pub solo: bool,
+    /// Whether it gets what arrives from the MIDI input, for playing and for recording.
+    pub armed: bool,
+    /// What plays the MIDI clips of the track. Its sound goes through the plugin.
+    pub instrument: Option<InstrumentRef>,
     pub plugin: Option<PluginRef>,
     /// To different buses, and at most
     /// [`MAX_SENDS_PER_TRACK`](crate::mixer::MAX_SENDS_PER_TRACK).
@@ -60,6 +67,8 @@ impl Track {
             pan: 0.0,
             mute: false,
             solo: false,
+            armed: false,
+            instrument: None,
             plugin: None,
             sends: Vec::new(),
         }
@@ -169,7 +178,165 @@ impl Clip {
     }
 
     fn can_split_at(&self, beat: f64) -> bool {
-        beat - self.start_beat >= MIN_CLIP_BEATS && self.end_beat() - beat >= MIN_CLIP_BEATS
+        ClipRef::from(self).can_split_at(beat)
+    }
+}
+
+/// A clip of either kind, for everything that works on both. They share their IDs.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum AnyClip {
+    Audio(Clip),
+    Midi(MidiClip),
+}
+
+/// Like [`AnyClip`], but only a reference to it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ClipRef<'a> {
+    Audio(&'a Clip),
+    Midi(&'a MidiClip),
+}
+
+impl From<Clip> for AnyClip {
+    fn from(clip: Clip) -> Self {
+        Self::Audio(clip)
+    }
+}
+
+impl From<MidiClip> for AnyClip {
+    fn from(clip: MidiClip) -> Self {
+        Self::Midi(clip)
+    }
+}
+
+impl<'a> From<&'a Clip> for ClipRef<'a> {
+    fn from(clip: &'a Clip) -> Self {
+        Self::Audio(clip)
+    }
+}
+
+impl<'a> From<&'a MidiClip> for ClipRef<'a> {
+    fn from(clip: &'a MidiClip) -> Self {
+        Self::Midi(clip)
+    }
+}
+
+impl<'a> From<&'a AnyClip> for ClipRef<'a> {
+    fn from(clip: &'a AnyClip) -> Self {
+        clip.as_ref()
+    }
+}
+
+impl<'a> ClipRef<'a> {
+    pub fn id(self) -> u64 {
+        match self {
+            Self::Audio(clip) => clip.id,
+            Self::Midi(clip) => clip.id,
+        }
+    }
+
+    pub fn track_id(self) -> u64 {
+        match self {
+            Self::Audio(clip) => clip.track_id,
+            Self::Midi(clip) => clip.track_id,
+        }
+    }
+
+    pub fn start_beat(self) -> f64 {
+        match self {
+            Self::Audio(clip) => clip.start_beat,
+            Self::Midi(clip) => clip.start_beat,
+        }
+    }
+
+    pub fn length_beats(self) -> f64 {
+        match self {
+            Self::Audio(clip) => clip.length_beats,
+            Self::Midi(clip) => clip.length_beats,
+        }
+    }
+
+    pub fn end_beat(self) -> f64 {
+        self.start_beat() + self.length_beats()
+    }
+
+    /// For display.
+    pub fn name(self) -> Cow<'a, str> {
+        match self {
+            Self::Audio(clip) => clip.name().into(),
+            Self::Midi(clip) => (&*clip.name).into(),
+        }
+    }
+
+    pub fn to_owned(self) -> AnyClip {
+        match self {
+            Self::Audio(clip) => clip.clone().into(),
+            Self::Midi(clip) => clip.clone().into(),
+        }
+    }
+
+    /// Whether a beat is inside the clip and not too close to its ends.
+    fn can_split_at(self, beat: f64) -> bool {
+        beat - self.start_beat() >= MIN_CLIP_BEATS && self.end_beat() - beat >= MIN_CLIP_BEATS
+    }
+}
+
+impl AnyClip {
+    pub fn as_ref(&self) -> ClipRef<'_> {
+        match self {
+            Self::Audio(clip) => clip.into(),
+            Self::Midi(clip) => clip.into(),
+        }
+    }
+
+    pub(crate) fn set_id(&mut self, id: u64) {
+        match self {
+            Self::Audio(clip) => clip.id = id,
+            Self::Midi(clip) => clip.id = id,
+        }
+    }
+
+    /// Moves the clip, but not to before the start.
+    pub fn move_to(&mut self, track_id: u64, start_beat: f64) {
+        let (track, start) = match self {
+            Self::Audio(clip) => (&mut clip.track_id, &mut clip.start_beat),
+            Self::Midi(clip) => (&mut clip.track_id, &mut clip.start_beat),
+        };
+        *track = track_id;
+        *start = start_beat.max(0.0);
+    }
+
+    /// See [`Clip::trim_left`] and [`MidiClip::trim_left`].
+    pub fn trim_left(&mut self, start_beat: f64, bpm: f64) {
+        match self {
+            Self::Audio(clip) => clip.trim_left(start_beat, bpm),
+            Self::Midi(clip) => clip.trim_left(start_beat),
+        }
+    }
+
+    /// See [`Clip::trim_right`] and [`MidiClip::trim_right`].
+    pub fn trim_right(&mut self, length_beats: f64, bpm: f64) {
+        match self {
+            Self::Audio(clip) => clip.trim_right(length_beats, bpm),
+            Self::Midi(clip) => clip.trim_right(length_beats),
+        }
+    }
+
+    /// Ends the clip at a beat and returns the part after it as a clip with the ID `new_id`.
+    /// `None` if the beat is not inside the clip or too close to its ends.
+    pub(crate) fn split_off(&mut self, at_beat: f64, bpm: f64, new_id: u64) -> Option<Self> {
+        match self {
+            Self::Audio(clip) => clip.split_off(at_beat, bpm, new_id).map(Self::Audio),
+            Self::Midi(clip) => ClipRef::from(&*clip)
+                .can_split_at(at_beat)
+                .then(|| clip.split_off(at_beat, new_id).into()),
+        }
+    }
+
+    /// Adapts a clip from another tempo. Audio keeps its duration, and notes keep their beats.
+    pub(crate) fn change_tempo(&mut self, from: f64, to: f64) {
+        if let Self::Audio(clip) = self {
+            clip.length_beats *= to / from;
+        }
     }
 }
 
@@ -223,8 +390,12 @@ pub struct Arrangement {
     /// Beats per bar and the note value that counts as one, such as 4 and 4.
     pub time_sig: (u8, u8),
     pub tracks: Vec<Track>,
-    /// In the order of their IDs. Where clips overlap, all of them are heard.
+    /// The clips with audio, in the order of their IDs. Where clips overlap, all of them are
+    /// heard.
     pub clips: Vec<Clip>,
+    /// The clips with notes, in the order of their IDs. Those are different from the IDs of
+    /// `clips`.
+    pub midi_clips: Vec<MidiClip>,
     /// What the sends of tracks lead to. See the [`mixer`](crate::mixer) for how to change them.
     pub buses: Vec<Bus>,
     /// At most one for each parameter, in the order of their targets.
@@ -244,6 +415,7 @@ impl Default for Arrangement {
             time_sig: (4, 4),
             tracks: Vec::new(),
             clips: Vec::new(),
+            midi_clips: Vec::new(),
             buses: Vec::new(),
             automation: Vec::new(),
             loop_range: None,
@@ -267,8 +439,40 @@ impl Arrangement {
         self.clips.iter().find(|clip| clip.id == id)
     }
 
-    pub fn clip_mut(&mut self, id: u64) -> Option<&mut Clip> {
-        self.clips.iter_mut().find(|clip| clip.id == id)
+    /// A clip of either kind.
+    pub fn any_clip(&self, id: u64) -> Option<ClipRef<'_>> {
+        let audio = self.clip(id).map(ClipRef::Audio);
+        audio.or_else(|| self.midi_clip(id).map(ClipRef::Midi))
+    }
+
+    /// The clips of both kinds, in the order of their IDs.
+    pub fn all_clips(&self) -> impl Iterator<Item = ClipRef<'_>> {
+        let mut audio = self.clips.iter().peekable();
+        let mut midi = self.midi_clips.iter().peekable();
+        std::iter::from_fn(move || {
+            let audio_is_next = match (audio.peek(), midi.peek()) {
+                (Some(audio), Some(midi)) => audio.id < midi.id,
+                (next, _) => next.is_some(),
+            };
+            if audio_is_next {
+                audio.next().map(ClipRef::Audio)
+            } else {
+                midi.next().map(ClipRef::Midi)
+            }
+        })
+    }
+
+    /// Adds a clip in the order of IDs, or replaces the one with the same ID.
+    pub(crate) fn put_clip(&mut self, clip: AnyClip) {
+        match clip {
+            AnyClip::Audio(clip) => put(&mut self.clips, clip, |clip| clip.id),
+            AnyClip::Midi(clip) => put(&mut self.midi_clips, clip, |clip| clip.id),
+        }
+    }
+
+    pub(crate) fn remove_clips(&mut self, gone: impl Fn(ClipRef) -> bool) {
+        self.clips.retain(|clip| !gone(clip.into()));
+        self.midi_clips.retain(|clip| !gone(clip.into()));
     }
 
     /// Where a track is among the others, counted from the top.
@@ -279,7 +483,7 @@ impl Arrangement {
     /// The ID that the next new clip gets. No clip has ever had it, not even one that was
     /// deleted, so that nothing can be mistaken for it.
     pub fn next_clip_id(&self) -> u64 {
-        let highest = self.clips.iter().map(|clip| clip.id + 1).max();
+        let highest = self.all_clips().map(|clip| clip.id() + 1).max();
         self.unused_clip_id.max(highest.unwrap_or(0))
     }
 
@@ -307,11 +511,12 @@ impl Arrangement {
     /// Removes a track with its clips and its automation.
     pub fn remove_track(&mut self, id: u64) {
         self.tracks.retain(|track| track.id != id);
-        self.clips.retain(|clip| clip.track_id != id);
+        self.remove_clips(|clip| clip.track_id() == id);
         self.remove_automation(|target| target.strip() == Some(StripId::Track(id)));
     }
 
-    /// Changes the tempo. Clips stay at their beat and keep their duration in seconds.
+    /// Changes the tempo. Clips stay at their beat. Those with audio keep their duration in
+    /// seconds, and those with notes their length in beats.
     pub fn set_bpm(&mut self, bpm: f64) {
         if !bpm.is_finite() {
             return;
@@ -347,7 +552,7 @@ impl Arrangement {
 
     /// Where the last clip ends.
     pub fn end_beat(&self) -> f64 {
-        self.clips.iter().map(Clip::end_beat).fold(0.0, f64::max)
+        self.all_clips().map(ClipRef::end_beat).fold(0.0, f64::max)
     }
 
     /// The length of a bar in quarter notes.
@@ -356,13 +561,18 @@ impl Arrangement {
         f64::from(count.max(1)) * 4.0 / f64::from(note_value.max(1))
     }
 
-    /// The distance of the lines that edits snap to, or `None` if they do not.
-    pub fn snap_step(&self) -> Option<f64> {
-        self.snap.enabled.then(|| match self.snap.grid {
+    /// The distance of the lines of the grid, whether edits snap to them or not.
+    pub fn grid_step(&self) -> f64 {
+        match self.snap.grid {
             SnapGrid::Bar => self.beats_per_bar(),
             SnapGrid::Quarter => 1.0,
             SnapGrid::Eighth => 0.5,
-        })
+        }
+    }
+
+    /// The distance of the lines that edits snap to, or `None` if they do not.
+    pub fn snap_step(&self) -> Option<f64> {
+        self.snap.enabled.then(|| self.grid_step())
     }
 
     /// The nearest line of the grid, or `beat` itself if snapping is off.
@@ -388,8 +598,9 @@ impl Arrangement {
     /// Where to split a clip when the user points at `beat`: at the nearest line of the grid
     /// that is inside the clip, or exactly there if there is none or snapping is off. `None`
     /// if the beat is not inside the clip.
-    pub fn split_beat(&self, clip: &Clip, beat: f64) -> Option<f64> {
-        if !(clip.start_beat..clip.end_beat()).contains(&beat) {
+    pub fn split_beat<'a>(&self, clip: impl Into<ClipRef<'a>>, beat: f64) -> Option<f64> {
+        let clip = clip.into();
+        if !(clip.start_beat()..clip.end_beat()).contains(&beat) {
             return None;
         }
         let distance = |line: &f64| (line - beat).abs();
@@ -408,6 +619,14 @@ impl Arrangement {
     pub fn is_audible(&self, track: &Track) -> bool {
         let any_solo = self.tracks.iter().any(|track| track.solo);
         !track.mute && (track.solo || !any_solo)
+    }
+}
+
+/// See [`Arrangement::put_clip`].
+fn put<T>(clips: &mut Vec<T>, clip: T, id: impl Fn(&T) -> u64) {
+    match clips.binary_search_by_key(&id(&clip), &id) {
+        Ok(index) => clips[index] = clip,
+        Err(index) => clips.insert(index, clip),
     }
 }
 
@@ -752,6 +971,53 @@ mod tests {
         assert_eq!(arrangement.new_clip_id(), 8);
         arrangement.clips.clear();
         assert_eq!(arrangement.new_clip_id(), 9);
+    }
+
+    fn midi_clip(id: u64, track_id: u64, start_beat: f64) -> MidiClip {
+        MidiClip {
+            id,
+            track_id,
+            start_beat,
+            length_beats: 4.0,
+            name: "Notes".into(),
+            notes: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn both_kinds_of_clips_share_their_ids() {
+        let mut arrangement = Arrangement::default();
+        arrangement.add_track(1);
+        arrangement.add_track(2);
+        for (id, is_midi) in [(4, false), (1, true), (3, false), (2, true), (5, true)] {
+            arrangement.put_clip(if is_midi {
+                midi_clip(id, 1, 20.0).into()
+            } else {
+                AnyClip::Audio(Clip {
+                    id,
+                    ..clip(2, 0.0, 1.0)
+                })
+            });
+        }
+        let ids = |arrangement: &Arrangement| -> Vec<u64> {
+            arrangement.all_clips().map(ClipRef::id).collect()
+        };
+        assert_eq!(ids(&arrangement), [1, 2, 3, 4, 5]);
+        assert_eq!(
+            (arrangement.next_clip_id(), arrangement.end_beat()),
+            (6, 24.0)
+        );
+        assert!(matches!(arrangement.any_clip(2), Some(ClipRef::Midi(_))));
+        assert!(matches!(arrangement.any_clip(3), Some(ClipRef::Audio(_))));
+        assert_eq!(arrangement.any_clip(9), None);
+        // The tempo is no business of notes.
+        arrangement.set_bpm(60.0);
+        assert_eq!(arrangement.midi_clips[0].length_beats, 4.0);
+        assert_eq!(arrangement.clips[0].length_beats, 0.5);
+
+        arrangement.remove_track(1);
+        assert_eq!(ids(&arrangement), [3, 4]);
+        assert_eq!(arrangement.new_clip_id(), 5);
     }
 
     #[test]

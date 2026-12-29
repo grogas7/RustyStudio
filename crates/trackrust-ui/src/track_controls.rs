@@ -1,21 +1,24 @@
-//! The controls at the right end of a track's row: plugin, pan, gain, level, mute, solo and
-//! whether the track can be heard. The [mixer](crate::mixer) consists of the same controls.
+//! The controls at the right end of a track's row: plugin, instrument, pan, gain, level, mute,
+//! solo, automation, whether the track is armed, and whether it can be heard. The
+//! [mixer](crate::mixer) consists of the same controls.
 
 use egui::text::LayoutJob;
 use egui::{
-    Align2, Color32, CursorIcon, DragValue, FontId, Id, Rect, Response, Role, Sense, Stroke,
-    StrokeKind, Ui, UiBuilder, WidgetInfo, accesskit, pos2, vec2,
+    Align2, Button, Color32, CursorIcon, DragValue, FontId, Id, Popup, Rect, Response, Role, Sense,
+    Stroke, StrokeKind, Ui, UiBuilder, WidgetInfo, accesskit, pos2, vec2,
 };
 use trackrust_core::arrangement::{MAX_GAIN, Track};
 use trackrust_core::automation::AutomationTarget;
+use trackrust_core::instrument::InstrumentRef;
 use trackrust_core::message::AudioCommand;
 use trackrust_core::mixer::{MAX_DB, SILENCE_DB, StripId, db_to_gain, gain_to_db};
 
 use crate::app::ViewState;
 use crate::icons;
-use crate::theme::colors;
+use crate::theme::{self, colors};
+use crate::widgets::icon;
 
-pub(crate) const WIDTH: f32 = 220.0;
+pub(crate) const WIDTH: f32 = 240.0;
 
 const MARGIN: f32 = 3.0;
 const CHIP_WIDTH: f32 = 84.0;
@@ -30,6 +33,7 @@ pub(crate) struct Columns {
     pub fader: Rect,
     pub level: Rect,
     pub toggles: Rect,
+    pub more_toggles: Rect,
     /// What is left at the right end.
     pub monitor: Rect,
 }
@@ -48,6 +52,7 @@ impl Columns {
             fader: next(FADER_WIDTH),
             level: next(LEVEL_WIDTH),
             toggles: next(TOGGLE_WIDTH),
+            more_toggles: next(TOGGLE_WIDTH),
             monitor: Rect::from_min_max(pos2(left, area.top()), area.max),
         }
     }
@@ -96,9 +101,13 @@ pub(crate) fn show(
         fader,
         level: level_rect,
         toggles,
+        more_toggles,
         monitor,
     } = Columns::new(rect);
     let id = Id::unique("track controls").with(track.id);
+    let (plugin, instrument) = plugin.split_top_bottom_at_fraction(0.5);
+    let plugin = plugin.with_max_y(plugin.bottom() - 1.0);
+    let instrument = instrument.with_min_y(instrument.top() + 1.0);
 
     let name = track.plugin.as_ref().map(|plugin| &*plugin.name);
     let mut request = plugin_chip(ui, plugin, id.with("plugin"), &track.name, name)
@@ -108,6 +117,12 @@ pub(crate) fn show(
     if view.has_automated_params(strip) {
         mark_automated(ui, plugin);
     }
+    commands.extend(instrument_chip(
+        ui,
+        instrument,
+        id.with("instrument"),
+        track,
+    ));
 
     let (pan_rect, gain_rect) = fader.split_top_bottom_at_y(fader.top() + PAN_HEIGHT);
     let target = AutomationTarget::pan(strip);
@@ -153,12 +168,12 @@ pub(crate) fn show(
         });
     }
 
-    let (button, monitor) = monitor.split_top_bottom_at_fraction(0.5);
-    let button = button.with_max_x(button.left() + 24.0);
+    let (button, arm) = more_toggles.split_top_bottom_at_fraction(0.5);
     let name = format!("Automation of {}", track.name);
     if toggle(ui, button, id.with("automation"), "A", &name, automation) {
         request = Some(Request::ToggleAutomation);
     }
+    commands.extend(arm_button(ui, arm, id.with("arm"), track));
     if view.settings.show_track_outputs {
         let audible = view.arrangement.is_audible(track);
         let id = id.with("monitor");
@@ -219,6 +234,65 @@ pub(crate) fn plugin_chip(
         .with_clip_rect(rect.intersect(painter.clip_rect()))
         .galley(position.min, galley, text);
     response
+}
+
+/// Shows the instrument of a track, and lets the user choose another one from a menu.
+pub(crate) fn instrument_chip(ui: &Ui, rect: Rect, id: Id, track: &Track) -> Option<AudioCommand> {
+    let name = track.instrument.map_or("None", InstrumentRef::name);
+    let response = ui.interact(rect, id, Sense::click());
+    response.widget_info(|| {
+        let label = format!("Instrument of {}: {name}", track.name);
+        WidgetInfo::labeled(Role::Button, true, label)
+    });
+    let (fill, text) = match track.instrument {
+        Some(_) => (colors().raised, colors().strong_text),
+        None => (colors().lane, colors().weak_text),
+    };
+    let stroke = if response.hovered() || response.has_focus() {
+        Stroke::new(1.0, colors().accent)
+    } else {
+        Stroke::new(1.0, colors().raised)
+    };
+    let painter = ui.painter();
+    painter.rect(rect, 6.0, fill, stroke, StrokeKind::Inside);
+    let painter = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
+    let font = FontId::proportional(11.0);
+    // The note tells it apart from the plugin.
+    let left = rect.left_center() + vec2(6.0, 0.0);
+    painter.text(left, Align2::LEFT_CENTER, icon::NOTE, font.clone(), text);
+    let left = left + vec2(12.0, 0.0);
+    painter.text(left, Align2::LEFT_CENTER, name, font, text);
+
+    let mut chosen = None;
+    Popup::menu(&response)
+        .id(id.with("menu"))
+        .style(theme::menu_style)
+        .show(|ui| {
+            ui.set_min_width(100.0);
+            let instruments = InstrumentRef::ALL.into_iter().map(Some);
+            for option in [None].into_iter().chain(instruments) {
+                let name = option.map_or("No Instrument", InstrumentRef::name);
+                let button = Button::new(name).selected(option == track.instrument);
+                if ui.add(button).clicked() && option != track.instrument {
+                    chosen = Some(option);
+                }
+            }
+        });
+    response.on_hover_text("Choose what plays the MIDI clips of this track");
+    chosen.map(|instrument| AudioCommand::SetTrackInstrument {
+        track_id: track.id,
+        instrument,
+    })
+}
+
+/// Whether a track gets what arrives from the MIDI input.
+pub(crate) fn arm_button(ui: &Ui, rect: Rect, id: Id, track: &Track) -> Option<AudioCommand> {
+    let name = format!("Arm {} for the MIDI input", track.name);
+    let clicked = toggle_in(ui, rect, id, "R", &name, track.armed, colors().red);
+    clicked.then_some(AudioCommand::SetTrackArmed {
+        track_id: track.id,
+        armed: !track.armed,
+    })
 }
 
 /// Returns a new pan if the user changes it. `owner` is the name of the track or bus.
@@ -450,12 +524,25 @@ pub(crate) fn paint_level(ui: &Ui, rect: Rect, level: f32) {
 }
 
 /// Returns whether it was clicked.
-pub(crate) fn toggle(ui: &mut Ui, rect: Rect, id: Id, letter: &str, name: &str, on: bool) -> bool {
+pub(crate) fn toggle(ui: &Ui, rect: Rect, id: Id, letter: &str, name: &str, on: bool) -> bool {
+    toggle_in(ui, rect, id, letter, name, on, colors().accent)
+}
+
+/// The same with another colour for when it is on.
+fn toggle_in(
+    ui: &Ui,
+    rect: Rect,
+    id: Id,
+    letter: &str,
+    name: &str,
+    on: bool,
+    color: Color32,
+) -> bool {
     let rect = rect.shrink2(vec2(0.0, 1.0));
     let response = ui.interact(rect, id, Sense::click());
     response.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, on, name));
     let fill = match (on, response.hovered()) {
-        (true, _) => colors().accent,
+        (true, _) => color,
         (false, true) => colors().raised.lerp_to_gamma(colors().text, 0.15),
         (false, false) => colors().raised,
     };

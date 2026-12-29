@@ -2,7 +2,9 @@ use super::*;
 use std::sync::Arc;
 
 use egui::{CentralPanel, Context, Frame, MouseWheelSource, MouseWheelUnit, RawInput, TouchPhase};
-use trackrust_core::arrangement::SnapGrid;
+use trackrust_core::arrangement::{Clip, SnapGrid};
+use trackrust_core::instrument::InstrumentRef;
+use trackrust_core::midi::{MidiClip, MidiNote};
 use trackrust_core::undo::UndoStack;
 
 fn timeline(pixels_per_beat: f64, scroll: f64) -> Timeline {
@@ -304,7 +306,7 @@ impl Screen {
     }
 
     fn selection(&self) -> Vec<u64> {
-        let ids = self.view.arrangement.clips.iter().map(|clip| clip.id);
+        let ids = self.view.arrangement.all_clips().map(ClipRef::id);
         ids.filter(|id| self.timeline.editor.is_selected(*id))
             .collect()
     }
@@ -391,12 +393,16 @@ fn track_controls_send_commands_for_their_track() {
     let second_row = TRACKS_TOP + ROW_HEIGHT + ROW_SPACING;
     let mute = second_row + ROW_HEIGHT * 0.25;
     let solo = second_row + ROW_HEIGHT * 0.75;
-    screen.click(1_137.0, mute);
-    screen.click(1_137.0, solo);
+    screen.click(1_117.0, mute);
+    screen.click(1_117.0, solo);
     // The top of the fader, and the left end of the pan above it.
-    screen.click(1_080.0, second_row + 15.0);
-    screen.click(1_060.0, second_row + 7.0);
-    screen.click(1_010.0, solo);
+    screen.click(1_060.0, second_row + 15.0);
+    screen.click(1_040.0, second_row + 7.0);
+    // The plugin is above the instrument, and automation above the button to arm the track.
+    screen.click(990.0, mute);
+    screen.click(1_146.0, solo);
+    screen.click(990.0, solo);
+    screen.choose("Test Synth");
     let track_id = 2;
     let gain = trackrust_core::arrangement::MAX_GAIN;
     let expected = [
@@ -412,6 +418,14 @@ fn track_controls_send_commands_for_their_track() {
         AudioCommand::SetTrackPan {
             track_id,
             pan: -1.0,
+        },
+        AudioCommand::SetTrackArmed {
+            track_id,
+            armed: true,
+        },
+        AudioCommand::SetTrackInstrument {
+            track_id,
+            instrument: Some(InstrumentRef::TestSynth),
         },
     ];
     assert_eq!(screen.commands, expected);
@@ -560,7 +574,8 @@ fn a_drag_shows_a_preview_and_escape_cancels_it() {
         editor.update_drag(&screen.view, pointer, false, &mut Vec::new())
     };
     let clips = preview(&mut screen);
-    assert_eq!((clips[0].track_id, clips[0].start_beat), (3, 2.0));
+    let clip = clips[0].as_ref();
+    assert_eq!((clip.track_id(), clip.start_beat()), (3, 2.0));
     // Other shortcuts have to wait.
     screen.key(Modifiers::NONE, Key::Delete);
     screen.key(Modifiers::NONE, Key::Escape);
@@ -841,6 +856,125 @@ fn dragging_to_the_edge_scrolls() {
     let after = screen.timeline.scroll;
     screen.frame(Vec::new());
     assert_eq!(screen.timeline.scroll, after);
+}
+
+impl Screen {
+    /// Adds clip 4 with notes, from beat 16 to 24 on the third track.
+    fn add_notes(&mut self) {
+        let note = |pitch, start_beat| MidiNote {
+            pitch,
+            velocity: 100,
+            start_beat,
+            length_beats: 1.0,
+            channel: 0,
+        };
+        self.view.arrangement.midi_clips.push(MidiClip {
+            id: 4,
+            track_id: 3,
+            start_beat: 16.0,
+            length_beats: 8.0,
+            name: "Melody".into(),
+            notes: vec![note(60, 0.0), note(64, 3.5), note(67, 6.0)],
+        });
+        self.frame(Vec::new());
+    }
+
+    /// The ID, track, start, length and number of notes of every clip with notes.
+    fn midi_clips(&mut self) -> Vec<(u64, u64, f64, f64, usize)> {
+        self.carry_out();
+        let clips = self.view.arrangement.midi_clips.iter();
+        clips
+            .map(|c| {
+                (
+                    c.id,
+                    c.track_id,
+                    c.start_beat,
+                    c.length_beats,
+                    c.notes.len(),
+                )
+            })
+            .collect()
+    }
+}
+
+/// Everything that can be done with a clip with audio works for one with notes, too.
+#[test]
+fn clips_with_notes_are_edited_like_others() {
+    let mut screen = Screen::with_clips();
+    screen.add_notes();
+    let original = (4, 3, 16.0, 8.0, 3);
+    // To another track, together with a clip that has audio.
+    screen.click(at(6.0, 1).0, at(6.0, 1).1);
+    screen.with(CTRL, |screen| screen.click(at(18.0, 2).0, at(18.0, 2).1));
+    assert_eq!(screen.selection(), [3, 4]);
+    screen.drag(at(18.0, 2), at(20.0, 3));
+    assert_eq!(screen.midi_clips(), [(4, 4, 18.0, 8.0, 3)]);
+    assert_eq!(screen.clips()[2], (3, 3, 6.0, 8.0));
+    screen.key(CTRL, Key::Z);
+    assert_eq!(screen.midi_clips(), [original]);
+
+    // Trimming hides notes but keeps them.
+    screen.click(at(28.0, 3).0, at(28.0, 3).1);
+    let edge = |beat, by: f32| {
+        let (x, y) = at(beat, 2);
+        (x + by, y)
+    };
+    screen.drag(edge(16.0, 2.0), edge(18.0, 2.0));
+    assert_eq!(screen.midi_clips(), [(4, 3, 18.0, 6.0, 3)]);
+    screen.drag(edge(24.0, -2.0), edge(25.0, -2.0));
+    assert_eq!(screen.midi_clips(), [(4, 3, 18.0, 7.0, 3)]);
+    screen.key(CTRL, Key::Z);
+    screen.key(CTRL, Key::Z);
+    assert_eq!(screen.midi_clips(), [original]);
+
+    // The second note goes across the split.
+    screen.move_to(at(20.1, 2));
+    screen.key(Modifiers::NONE, Key::S);
+    let halves = [(4, 3, 16.0, 4.0, 2), (5, 3, 20.0, 4.0, 2)];
+    assert_eq!(screen.midi_clips(), halves);
+    screen.key(CTRL, Key::Z);
+    screen.midi_clips();
+
+    screen.click(at(18.0, 2).0, at(18.0, 2).1);
+    screen.key(CTRL, Key::D);
+    assert_eq!(screen.midi_clips()[1..], [(6, 3, 24.0, 8.0, 3)]);
+    // The new one is selected.
+    assert_eq!(screen.selection(), [6]);
+    screen.key(Modifiers::NONE, Key::Delete);
+    assert_eq!(screen.midi_clips(), [original]);
+    screen.click(at(18.0, 2).0, at(18.0, 2).1);
+    screen.frame(vec![Event::Copy]);
+    screen.view.telemetry.position = 24_000 * 30;
+    screen.frame(vec![Event::Paste("Melody".into())]);
+    // On the selected track.
+    assert_eq!(screen.midi_clips()[1..], [(7, 1, 30.0, 8.0, 3)]);
+}
+
+#[test]
+fn a_double_click_opens_the_notes_of_a_clip() {
+    let mut screen = Screen::with_clips();
+    screen.add_notes();
+    let double_click = |screen: &mut Screen, (x, y): (f32, f32)| {
+        screen.request = None;
+        screen.click(x, y);
+        screen.time -= 1.0;
+        screen.click(x, y);
+        screen.request.take()
+    };
+    let request = double_click(&mut screen, at(18.0, 2));
+    let expected = (3, 4);
+    assert!(matches!(
+        request,
+        Some(Request::EditNotes { track_id, clip_id }) if (track_id, clip_id) == expected
+    ));
+    // Clips with audio have no notes.
+    let request = double_click(&mut screen, at(6.0, 1));
+    assert!(matches!(request, Some(Request::SelectTrack(2))));
+    screen.request = None;
+    let (x, y) = at(18.0, 2);
+    screen.click_with(PointerButton::Secondary, x, y);
+    screen.choose("Edit Notes");
+    assert!(matches!(screen.request, Some(Request::EditNotes { .. })));
 }
 
 #[test]

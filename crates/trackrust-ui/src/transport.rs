@@ -1,8 +1,8 @@
-//! The bar at the bottom: play, record (later), pause, stop, loop, tempo and position.
+//! The bar at the bottom: play, record, pause, stop, loop, tempo and position.
 
 use egui::{
-    Align2, Color32, DragValue, FontId, Painter, Pos2, Rect, Role, Sense, Stroke, StrokeKind, Ui,
-    WidgetInfo, vec2,
+    Align2, Color32, DragValue, FontId, Painter, Pos2, Rect, Response, Role, Sense, Stroke,
+    StrokeKind, Ui, WidgetInfo, vec2,
 };
 use trackrust_core::arrangement::{Arrangement, MAX_BPM, MIN_BPM, TimeSelection, samples_to_beats};
 use trackrust_core::edit::EditCommand;
@@ -19,13 +19,25 @@ const BUTTON_WIDTH: f32 = 52.0;
 const BUTTON_HEIGHT: f32 = 32.0;
 const DISPLAY_WIDTH: f32 = 216.0;
 
+/// How long a hint stays, in seconds.
+const HINT_TIME: f64 = 4.0;
+
 type Icon = fn(&Painter, Pos2, f32, Color32);
+
+/// Tells the user for a while what is missing for recording.
+#[derive(Default)]
+pub(crate) struct RecordHint {
+    text: &'static str,
+    /// In the time of egui.
+    until: f64,
+}
 
 /// `selection` is the time that is selected in the timeline.
 pub(crate) fn show(
     ui: &mut Ui,
     view: &ViewState,
     selection: Option<TimeSelection>,
+    hint: &mut RecordHint,
     commands: &mut Vec<AudioCommand>,
 ) {
     let telemetry = &view.telemetry;
@@ -34,18 +46,18 @@ pub(crate) fn show(
     ui.horizontal_centered(|ui| {
         ui.add_space(((ui.available_width() - width) / 2.0).max(0.0));
         let playing = Some((telemetry.playing, colors().green));
-        if button(ui, "Play", icons::play, colors().green, playing) {
+        if button(ui, "Play", icons::play, colors().green, playing).clicked() {
             commands.push(AudioCommand::Play);
         }
-        record_placeholder(ui);
-        if button(ui, "Pause", icons::pause, colors().text, None) {
+        commands.extend(record_button(ui, view, hint));
+        if button(ui, "Pause", icons::pause, colors().text, None).clicked() {
             commands.push(AudioCommand::Pause);
         }
-        if button(ui, "Stop", icons::stop, colors().text, None) {
+        if button(ui, "Stop", icons::stop, colors().text, None).clicked() {
             commands.push(AudioCommand::Stop);
         }
         let looping = Some((telemetry.looping, colors().accent));
-        if button(ui, "Loop", icons::repeat, colors().text, looping) {
+        if button(ui, "Loop", icons::repeat, colors().text, looping).clicked() {
             let range = view.arrangement.loop_range;
             commands.extend(toggle_loop(telemetry.looping, range, selection));
         }
@@ -54,16 +66,41 @@ pub(crate) fn show(
     });
 }
 
-/// Only shows where the button is going to be. There is nothing behind it before milestone M5.
-fn record_placeholder(ui: &mut Ui) {
-    let size = vec2(BUTTON_WIDTH, BUTTON_HEIGHT);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
-    response.widget_info(|| WidgetInfo::labeled(Role::Button, false, "Record"));
-    let fill = colors().button.gamma_multiply(0.5);
-    ui.painter().rect_filled(rect, 3.0, fill);
-    let color = colors().red.gamma_multiply(0.6);
-    icons::record(ui.painter(), rect.center(), 7.0, color);
-    response.on_hover_text("(M5) recording");
+/// Records MIDI to all armed tracks. Without any, it only says so.
+fn record_button(ui: &mut Ui, view: &ViewState, hint: &mut RecordHint) -> Option<AudioCommand> {
+    let recording = view.telemetry.recording;
+    let state = Some((recording, colors().red));
+    let response = button(ui, "Record", icons::record, colors().red, state);
+    let now = ui.input(|input| input.time);
+    let mut command = None;
+    if response.clicked() {
+        let is_armed = view.arrangement.tracks.iter().any(|track| track.armed);
+        let text = match (recording, is_armed) {
+            (true, _) => {
+                command = Some(AudioCommand::StopRecord);
+                ""
+            }
+            (false, true) => {
+                command = Some(AudioCommand::StartRecord);
+                // Records nothing, but that is not obvious.
+                if view.open_midi_port.is_some() {
+                    ""
+                } else {
+                    "No MIDI input is open, choose one in Settings > MIDI Devices"
+                }
+            }
+            (false, false) => "Arm a track to record MIDI",
+        };
+        *hint = RecordHint {
+            text,
+            until: now + HINT_TIME,
+        };
+    }
+    if !hint.text.is_empty() && now < hint.until {
+        response.show_tooltip_text(hint.text);
+        ui.ctx().request_repaint();
+    }
+    command
 }
 
 /// Turning the loop on repeats the selected time, or everything if nothing is selected.
@@ -89,7 +126,7 @@ fn button(
     icon: Icon,
     color: Color32,
     state: Option<(bool, Color32)>,
-) -> bool {
+) -> Response {
     let size = vec2(BUTTON_WIDTH, BUTTON_HEIGHT);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     response.widget_info(|| match state {
@@ -108,7 +145,7 @@ fn button(
     ui.painter()
         .rect(rect, 3.0, fill, stroke, StrokeKind::Inside);
     icon(ui.painter(), rect.center(), 7.0, color);
-    response.on_hover_text(name).clicked()
+    response.on_hover_text(name)
 }
 
 /// Tempo and time signature on the left, the position in both units on the right.

@@ -6,6 +6,8 @@ use std::time::{Duration, Instant};
 
 use egui::{CentralPanel, Color32, Context, Frame, Margin, Panel, Ui, ViewportCommand, Window};
 use trackrust_core::arrangement::{Arrangement, samples_to_beats};
+use trackrust_core::edit::EditCommand;
+use trackrust_core::instrument::InstrumentRef;
 use trackrust_core::message::{
     AudioCommand, AudioEvent, BackendKind, CommandSender, DeviceInfo, EventReceiver, Telemetry,
     TelemetryReader,
@@ -19,6 +21,7 @@ use crate::action::{Action, pressed_keys};
 use crate::browser::{self, Browser};
 use crate::left_panel::{self, LeftPanel};
 use crate::mixer::{self, Mixer};
+use crate::piano_roll::{self, PianoRoll};
 use crate::settings::{Settings, TrackColors};
 use crate::settings_page::{self, Category};
 use crate::shell::{self, Shell, Tab};
@@ -34,6 +37,9 @@ const RESPONSE_TIME: Duration = Duration::from_millis(250);
 
 const TOOLBAR_HEIGHT: f32 = 32.0;
 
+/// How long a new clip for notes is.
+const NEW_CLIP_BARS: f64 = 4.0;
+
 pub struct TrackRustApp {
     commands: CommandSender,
     events: EventReceiver,
@@ -48,6 +54,9 @@ pub struct TrackRustApp {
     /// Keeps its place and goes on working while another tab is open.
     timeline: Timeline,
     mixer: Mixer,
+    /// In the place of the mixer, so only one of them is open at a time.
+    piano_roll: PianoRoll,
+    record_hint: transport::RecordHint,
     /// Imported files go to this track.
     selected_track: Option<u64>,
     plugin_window: Option<PluginWindow>,
@@ -83,6 +92,9 @@ pub(crate) struct ViewState {
     pub plugin_folders: Vec<PathBuf>,
     pub settings: Settings,
     pub track_colors: TrackColors,
+    /// The names of all MIDI inputs, and of the one that is open.
+    pub midi_ports: Vec<String>,
+    pub open_midi_port: Option<String>,
     pub error: Option<String>,
 }
 
@@ -110,6 +122,8 @@ impl TrackRustApp {
             applied_settings: Settings::default(),
             timeline: Timeline::default(),
             mixer: Mixer::default(),
+            piano_roll: PianoRoll::default(),
+            record_hint: transport::RecordHint::default(),
             selected_track: None,
             plugin_window: None,
             reported_strip: None,
@@ -129,10 +143,21 @@ impl TrackRustApp {
             if let AudioEvent::ArrangementChanged(new) = &event {
                 let old = &self.view.arrangement;
                 self.timeline.editor.arrangement_changed(old, new);
+                let last = new.midi_clips.last();
+                if let Some(clip) = last.filter(|clip| old.midi_clip(clip.id).is_none())
+                    && self.piano_roll.take_awaited()
+                {
+                    self.piano_roll.open(clip, &mut self.timeline);
+                    self.shell.mixer = false;
+                }
                 let last = new.clips.last();
                 if let Some(clip) = last.filter(|clip| old.clip(clip.id).is_none()) {
                     self.browser.file_imported(&clip.source_path);
                 }
+            }
+            if let AudioEvent::Error(_) = event {
+                // It may not have been created.
+                self.piano_roll.take_awaited();
             }
             self.view.apply(event);
         }
@@ -188,6 +213,9 @@ impl TrackRustApp {
         self.view.error = None;
         self.last_command = Some(Instant::now());
         for command in commands {
+            if matches!(command, AudioCommand::Undo | AudioCommand::Redo) {
+                self.piano_roll.clear_selection();
+            }
             self.view.preview(&command);
             if self.commands.send(command).is_err() {
                 self.view.error = Some("the audio control thread has stopped".into());
@@ -204,6 +232,40 @@ impl TrackRustApp {
         })
     }
 
+    /// Adds an empty clip for notes to the selected track at the playhead. The track gets an
+    /// instrument if it has none, because the clip could not be heard otherwise. Only the clip
+    /// can be undone.
+    fn insert_midi_clip(&mut self) -> Vec<AudioCommand> {
+        let arrangement = &self.view.arrangement;
+        let track = self.selected_track.and_then(|id| arrangement.track(id));
+        let Some(track) = track else {
+            return Vec::new();
+        };
+        let track_id = track.id;
+        self.piano_roll.await_clip();
+        let instrument = match track.instrument {
+            Some(_) => None,
+            None => Some(AudioCommand::SetTrackInstrument {
+                track_id,
+                instrument: Some(InstrumentRef::TestSynth),
+            }),
+        };
+        let insert = AudioCommand::Edit(EditCommand::AddMidiClip {
+            track_id,
+            start_beat: arrangement.snapped(self.view.playhead()),
+            length_beats: NEW_CLIP_BARS * arrangement.beats_per_bar(),
+            name: arrangement.new_midi_clip_name(),
+        });
+        instrument.into_iter().chain([insert]).collect()
+    }
+
+    fn edit_notes(&mut self, clip_id: u64) {
+        if let Some(clip) = self.view.arrangement.midi_clip(clip_id) {
+            self.piano_roll.open(clip, &mut self.timeline);
+            self.shell.mixer = false;
+        }
+    }
+
     /// Carries out an action, or returns it if it takes a dialog.
     fn perform(
         &mut self,
@@ -212,6 +274,9 @@ impl TrackRustApp {
         commands: &mut Vec<AudioCommand>,
     ) -> Option<Action> {
         self.shell.perform(&action);
+        if self.shell.mixer {
+            self.piano_roll.close();
+        }
         let editor = &mut self.timeline.editor;
         match action {
             Action::Quit => ctx.send_viewport_cmd(ViewportCommand::Close),
@@ -231,6 +296,16 @@ impl TrackRustApp {
             Action::JumpToStart => commands.push(self.timeline.jump(&self.view, false)),
             Action::JumpToEnd => commands.push(self.timeline.jump(&self.view, true)),
             Action::AddTrack => commands.push(AudioCommand::AddTrack),
+            Action::InsertMidiClip => commands.extend(self.insert_midi_clip()),
+            Action::ArmAll => {
+                let tracks = &self.view.arrangement.tracks;
+                let armed = !tracks.iter().all(|track| track.armed);
+                let changed = tracks.iter().filter(|track| track.armed != armed);
+                commands.extend(changed.map(|track| AudioCommand::SetTrackArmed {
+                    track_id: track.id,
+                    armed,
+                }));
+            }
             Action::SelectTrack(track_id) => self.selected_track = Some(track_id),
             Action::ShowPlugins(strip) => self.show_plugins(strip),
             Action::ToggleAutomation(owner) => self.timeline.automation.toggle(owner),
@@ -255,6 +330,11 @@ impl TrackRustApp {
         self.apply_settings(ui.ctx());
         let mut commands = Vec::new();
         let mut actions = pressed_keys(ui, &self.shell);
+        self.timeline.editor.keys_are_for_notes &= self.piano_roll.is_open();
+        if self.timeline.editor.keys_are_for_notes {
+            // The piano roll selects all notes with the same keys.
+            actions.retain(|action| *action != Action::SelectAllClips);
+        }
 
         let has_selection = self.timeline.editor.has_selection(&self.view.arrangement);
         let bar = Frame::new()
@@ -280,7 +360,8 @@ impl TrackRustApp {
                 .frame(bar.fill(colors().panel))
                 .show(ui, |ui| {
                     let selection = self.timeline.editor.time_selection;
-                    transport::show(ui, &self.view, selection, &mut commands);
+                    let hint = &mut self.record_hint;
+                    transport::show(ui, &self.view, selection, hint, &mut commands);
                 });
             if self.shell.mixer {
                 Panel::bottom("mixer")
@@ -399,6 +480,16 @@ impl TrackRustApp {
                         .show(ui, &self.shell, &self.view, track, actions);
                 });
         }
+        if self.piano_roll.is_open() {
+            Panel::bottom("piano roll panel")
+                .exact_size(piano_roll::height(ui.available_height()))
+                .show_separator_line(false)
+                .frame(Frame::new())
+                .show(ui, |ui| {
+                    let timeline = &mut self.timeline;
+                    self.piano_roll.show(ui, &self.view, timeline, commands);
+                });
+        }
         Panel::top("toolbar")
             .exact_size(TOOLBAR_HEIGHT)
             .frame(
@@ -419,6 +510,10 @@ impl TrackRustApp {
             Some(timeline::Request::SelectTrack(track_id)) => self.selected_track = Some(track_id),
             Some(timeline::Request::ShowPlugins(track_id)) => {
                 self.show_plugins(StripId::Track(track_id));
+            }
+            Some(timeline::Request::EditNotes { track_id, clip_id }) => {
+                self.selected_track = Some(track_id);
+                self.edit_notes(clip_id);
             }
             None => {}
         }
@@ -526,6 +621,19 @@ impl ViewState {
                     track.solo = solo;
                 }
             }
+            AudioCommand::SetTrackArmed { track_id, armed } => {
+                if let Some(track) = arrangement.track_mut(track_id) {
+                    track.armed = armed;
+                }
+            }
+            AudioCommand::SetTrackInstrument {
+                track_id,
+                instrument,
+            } => {
+                if let Some(track) = arrangement.track_mut(track_id) {
+                    track.instrument = instrument;
+                }
+            }
             AudioCommand::SetMasterGain(gain) => arrangement.master.set_gain(gain),
             AudioCommand::SetLimiter(on) => arrangement.master.limiter = on,
             AudioCommand::RemoveBus { bus_id } => {
@@ -578,6 +686,9 @@ impl ViewState {
             AudioEvent::ArrangementChanged(arrangement) => self.arrangement = arrangement,
             AudioEvent::HistoryChanged { can_undo, can_redo } => {
                 (self.can_undo, self.can_redo) = (can_undo, can_redo);
+            }
+            AudioEvent::MidiInputsChanged { ports, open } => {
+                (self.midi_ports, self.open_midi_port) = (ports, open);
             }
             AudioEvent::PluginScanProgress { done, total } => self.scan = Some((done, total)),
             AudioEvent::PluginsScanned { plugins, skipped } => {

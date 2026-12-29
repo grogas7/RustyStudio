@@ -80,9 +80,9 @@ impl<'a> Row<'a> {
         self
     }
 
-    /// For something that a later milestone brings, such as `(M5)`.
-    pub fn later(self, milestone: &'a str) -> Self {
-        self.enabled(false).hint(milestone)
+    /// For something that does not exist yet. `when` is a milestone, such as `(M6)`, or says so.
+    pub fn later(self, when: &'a str) -> Self {
+        self.enabled(false).hint(when)
     }
 
     pub fn show(self, ui: &mut Ui) -> Response {
@@ -187,11 +187,13 @@ pub(crate) mod icon {
     pub const RELOAD: &str = "⟲";
     pub const CHECK: &str = "✔";
     pub const DOT: &str = "•";
+    pub const NOTE: &str = "♪";
+    pub const MIDI: &str = "🎹";
 
     #[cfg(test)]
-    pub const ALL: [&str; 23] = [
+    pub const ALL: [&str; 25] = [
         STAR, HOME, FOLDER, SETTINGS, EDIT, SEARCH, PLUGIN, AUDIO, TRACK, SPEAKER, KEYS, LOOK,
-        LIST, PRESET, RACK, CLIP, RECENT, CLOSE, CLOSED, OPEN, RELOAD, CHECK, DOT,
+        LIST, PRESET, RACK, CLIP, RECENT, CLOSE, CLOSED, OPEN, RELOAD, CHECK, DOT, NOTE, MIDI,
     ];
 }
 

@@ -44,6 +44,10 @@ pub enum AudioError {
     /// There is no such track or bus, or a limit is reached.
     MixerError(MixerError),
     PluginError(PluginError),
+    /// There is no track to record to.
+    NothingArmed,
+    /// A MIDI input could not be opened, or was disconnected.
+    MidiError(String),
 }
 
 impl fmt::Display for AudioError {
@@ -60,6 +64,8 @@ impl fmt::Display for AudioError {
             Self::EditError(error) => error.fmt(f),
             Self::MixerError(error) => error.fmt(f),
             Self::PluginError(error) => error.fmt(f),
+            Self::NothingArmed => write!(f, "no track is armed to record MIDI"),
+            Self::MidiError(reason) => reason.fmt(f),
         }
     }
 }

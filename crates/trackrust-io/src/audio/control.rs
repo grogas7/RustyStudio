@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use trackrust_core::arrangement::Track;
 use trackrust_core::message::{
     AudioCommand, AudioEvent, CommandReceiver, EventSender, TelemetryWriter,
 };
@@ -113,6 +114,9 @@ impl Control {
         self.player.clear_history();
         self.announce_device();
         self.announce_arrangement_changes();
+        self.update_midi();
+        // Also if there are none.
+        self.announce_midi_inputs();
     }
 
     fn open_device(&mut self) -> Result<(), AudioError> {
@@ -133,6 +137,31 @@ impl Control {
         if self.scan.as_mut().is_some_and(PluginScan::poll) {
             self.announce_scan();
         }
+        self.update_midi();
+        if let Err(error) = self.player.update_recording() {
+            self.report(&error);
+        }
+        // A recording may have become a clip.
+        self.announce_arrangement_changes();
+    }
+
+    /// Notices when MIDI devices come and go.
+    fn update_midi(&mut self) {
+        let (changed, result) = self.player.update_midi_inputs();
+        if changed {
+            self.announce_midi_inputs();
+        }
+        if let Err(error) = result {
+            self.report(&error);
+        }
+    }
+
+    fn announce_midi_inputs(&self) {
+        let (ports, open) = self.player.midi_inputs();
+        self.emit(AudioEvent::MidiInputsChanged {
+            ports: ports.to_vec(),
+            open: open.map(str::to_owned),
+        });
     }
 
     fn start_scan(&mut self) -> Result<(), AudioError> {
@@ -204,6 +233,23 @@ impl Control {
             AudioCommand::SetTrackSolo { track_id, solo } => {
                 self.player.edit_track(track_id, |track| track.solo = solo);
                 Ok(())
+            }
+            AudioCommand::SetTrackArmed { track_id, armed } => {
+                self.player.arm_track(track_id, armed)
+            }
+            AudioCommand::SetTrackInstrument {
+                track_id,
+                instrument,
+            } => {
+                let set = |track: &mut Track| track.instrument = instrument;
+                self.player.edit_track(track_id, set);
+                Ok(())
+            }
+            AudioCommand::StartRecord => self.player.start_recording(),
+            AudioCommand::SetMidiInputPort { port } => {
+                let result = self.player.select_midi_input(port.as_deref());
+                self.announce_midi_inputs();
+                result
             }
             AudioCommand::SetMasterGain(gain) => {
                 self.player.edit_master(|master| master.set_gain(gain));

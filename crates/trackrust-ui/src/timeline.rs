@@ -17,7 +17,7 @@ use egui::{
     WidgetInfo, pos2, vec2,
 };
 use trackrust_core::arrangement::{
-    Arrangement, Clip, TimeSelection, Track, beats_to_samples, samples_to_beats,
+    Arrangement, ClipRef, TimeSelection, Track, beats_to_samples, samples_to_beats,
 };
 use trackrust_core::edit::EditCommand;
 use trackrust_core::message::AudioCommand;
@@ -32,11 +32,11 @@ use crate::{clip, track_controls};
 const RULER_HEIGHT: f32 = 26.0;
 const ROW_HEIGHT: f32 = 52.0;
 const ROW_SPACING: f32 = 2.0;
-const HEADER_WIDTH: f32 = 96.0;
+pub(crate) const HEADER_WIDTH: f32 = 96.0;
 pub(crate) const COLOR_STRIP: f32 = 4.0;
 const SCROLL_BAR_HEIGHT: f32 = 12.0;
 /// For the vertical scroll bar.
-const RIGHT_MARGIN: f32 = 12.0;
+pub(crate) const RIGHT_MARGIN: f32 = 12.0;
 
 /// Space before the first beat, so that the playhead can be seen there.
 const START_MARGIN: f32 = 12.0;
@@ -63,6 +63,11 @@ pub(crate) enum Request {
     SelectTrack(u64),
     /// Select the track and choose a plugin for it.
     ShowPlugins(u64),
+    /// Select the track and edit the notes of one of its clips.
+    EditNotes {
+        track_id: u64,
+        clip_id: u64,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,7 +122,7 @@ impl Scale {
         self.scroll + f64::from(x - self.left) / self.pixels_per_beat
     }
 
-    fn beats(&self, x: Rangef) -> Range<f64> {
+    pub fn beats(&self, x: Rangef) -> Range<f64> {
         self.beat(x.min).max(0.0)..self.beat(x.max)
     }
 }
@@ -171,7 +176,9 @@ impl Timeline {
         let areas = Areas::new(rect, global_rows::height(&self.automation));
         ui.painter().rect_filled(rect, 0.0, colors().timeline);
         self.width = areas.lanes.span();
-        take_keyboard(ui, rect);
+        if take_keyboard(ui, rect) {
+            self.editor.keys_are_for_notes = false;
+        }
         self.handle_input(ui, &areas, playhead);
         if telemetry.playing && self.follow {
             self.follow_playhead(playhead);
@@ -240,14 +247,16 @@ impl Timeline {
     }
 
     /// Scrolls so that a beat is in view, if it is not.
-    fn reveal(&mut self, beat: f64) {
+    pub fn reveal(&mut self, beat: f64) {
         let visible = self.visible_beats();
         if !(self.scroll..self.scroll + visible * 0.95).contains(&beat) {
             self.scroll = (beat - visible / 2.0).max(0.0);
         }
     }
 
-    fn scale(&self, lanes: Rangef) -> Scale {
+    /// How time is shown in lanes at this place. The piano roll uses the same, so that its lines
+    /// are right below those of the timeline.
+    pub fn scale(&self, lanes: Rangef) -> Scale {
         Scale {
             left: lanes.min + START_MARGIN,
             scroll: self.scroll,
@@ -307,16 +316,7 @@ impl Timeline {
     /// scroll in time. The keys + and - zoom as well.
     fn handle_input(&mut self, ui: &Ui, areas: &Areas, playhead: f64) {
         let lanes = Rect::from_x_y_ranges(areas.lanes, areas.ruler.top()..=areas.rows.bottom());
-        if let Some(pointer) = ui.input(|input| input.pointer.hover_pos())
-            && ui.rect_contains_pointer(lanes)
-        {
-            let (zoom, scroll) =
-                ui.input(|input| (input.zoom_delta(), input.smooth_scroll_delta()));
-            if zoom != 1.0 {
-                self.zoom_by(zoom.into(), self.scale(areas.lanes).beat(pointer.x));
-            }
-            self.scroll -= f64::from(scroll.x) / self.pixels_per_beat;
-        }
+        self.handle_wheel(ui, lanes);
         if !ui.ctx().egui_wants_keyboard_input() {
             let pressed =
                 |keys: &[Key]| ui.input(|input| keys.iter().any(|key| input.key_pressed(*key)));
@@ -325,6 +325,24 @@ impl Timeline {
             }
             if pressed(&[Key::Minus]) {
                 self.zoom_by(1.0 / ZOOM_STEP, self.zoom_center(playhead));
+            }
+        }
+    }
+
+    /// Zooms and scrolls in time while the pointer is over `lanes`.
+    pub fn handle_wheel(&mut self, ui: &Ui, lanes: Rect) {
+        if let Some(pointer) = ui.input(|input| input.pointer.hover_pos())
+            && ui.rect_contains_pointer(lanes)
+        {
+            let (zoom, scroll) =
+                ui.input(|input| (input.zoom_delta(), input.smooth_scroll_delta()));
+            if zoom != 1.0 {
+                self.zoom_by(zoom.into(), self.scale(lanes.x_range()).beat(pointer.x));
+            }
+            self.scroll = (self.scroll - f64::from(scroll.x) / self.pixels_per_beat).max(0.0);
+            if zoom != 1.0 || scroll.x != 0.0 {
+                // What has been drawn already has to follow.
+                ui.ctx().request_repaint();
             }
         }
     }
@@ -372,15 +390,18 @@ impl Timeline {
 }
 
 /// Clicking the timeline takes the keyboard away from whatever has it, such as a button that
-/// was reached with the tab key. Otherwise, the shortcuts would not work.
-fn take_keyboard(ui: &Ui, rect: Rect) {
-    if ui.input(|input| input.pointer.any_pressed()) && ui.rect_contains_pointer(rect) {
+/// was reached with the tab key. Otherwise, the shortcuts would not work. Returns whether that
+/// has happened.
+pub(crate) fn take_keyboard(ui: &Ui, rect: Rect) -> bool {
+    let pressed = ui.input(|input| input.pointer.any_pressed()) && ui.rect_contains_pointer(rect);
+    if pressed {
         ui.memory_mut(|memory| {
             if let Some(focused) = memory.focused() {
                 memory.surrender_focus(focused);
             }
         });
     }
+    pressed
 }
 
 /// How fast to scroll while something is dragged to `position`, which has to be close to
@@ -405,7 +426,7 @@ fn grid_step(pixels_per_beat: f64, beats_per_bar: f64, min_pixels: f64) -> f64 {
 }
 
 /// The multiples of `step` in a range of beats.
-fn multiples(range: Range<f64>, step: f64) -> impl Iterator<Item = f64> {
+pub(crate) fn multiples(range: Range<f64>, step: f64) -> impl Iterator<Item = f64> {
     let first = (range.start / step).ceil() as u64;
     (first..)
         .map(move |index| index as f64 * step)
@@ -500,7 +521,7 @@ fn show_ruler(
 }
 
 /// The range of the loop, if there is anything to show.
-fn visible_loop(view: &ViewState) -> Option<TimeSelection> {
+pub(crate) fn visible_loop(view: &ViewState) -> Option<TimeSelection> {
     if view.telemetry.looping {
         view.arrangement.effective_loop()
     } else {
@@ -526,7 +547,7 @@ fn paint_loop_over_tracks(ui: &Ui, areas: &Areas, scale: &Scale, view: &ViewStat
 
 /// The modifier keys at the time of the last click. They may have been released again since
 /// then, even if that was in the same frame.
-fn modifiers(ui: &Ui) -> Modifiers {
+pub(crate) fn modifiers(ui: &Ui) -> Modifiers {
     ui.input(|input| {
         let clicked = input.events.iter().rev().find_map(|event| match event {
             Event::PointerButton { modifiers, .. } => Some(*modifiers),
@@ -767,7 +788,8 @@ fn show_drag(
 
     let arrangement = &view.arrangement;
     for clip in editor.update_drag(view, rows.place(pointer), released, commands) {
-        let Some(index) = arrangement.track_index(clip.track_id) else {
+        let clip = clip.as_ref();
+        let Some(index) = arrangement.track_index(clip.track_id()) else {
             continue;
         };
         let look = clip::Look {
@@ -777,17 +799,9 @@ fn show_drag(
             opacity: PREVIEW_OPACITY,
             ..clip::Look::new(&view.settings)
         };
-        let color = view.clip_color(clip.track_id);
-        let bpm = arrangement.bpm;
-        clip::paint(
-            &painter,
-            rows.lane(index),
-            &rows.scale,
-            bpm,
-            &clip,
-            color,
-            look,
-        );
+        let color = view.clip_color(clip.track_id());
+        let (lane, bpm) = (rows.lane(index), arrangement.bpm);
+        clip::paint(&painter, lane, &rows.scale, bpm, clip, color, look);
     }
     if edge.is_some() {
         ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
@@ -860,9 +874,14 @@ fn show_row(
         arrangement,
     );
     let mut touched = show_lane(ui, lane, rows, arrangement, track, editor, commands);
-    for clip in &arrangement.clips {
-        if clip.track_id == track.id {
-            touched |= show_clip(ui, lane, rows, view, clip, editor, commands);
+    let mut edit_notes = None;
+    for clip in arrangement.all_clips() {
+        if clip.track_id() == track.id {
+            let (clicked, edit) = show_clip(ui, lane, rows, view, clip, editor, commands);
+            touched |= clicked;
+            if edit {
+                edit_notes = Some(clip.id());
+            }
         }
     }
     painter.with_clip_rect(header.shrink2(vec2(2.0, 0.0))).text(
@@ -895,6 +914,10 @@ fn show_row(
         }
         Some(track_controls::Request::ToggleAutomation) => automation.toggle(owner),
         None => {}
+    }
+    if let Some(clip_id) = edit_notes {
+        let track_id = track.id;
+        return Some(Request::EditNotes { track_id, clip_id });
     }
     touched.then_some(Request::SelectTrack(track.id))
 }
@@ -935,25 +958,26 @@ fn show_lane(
     response.clicked() || response.secondary_clicked()
 }
 
-/// Returns whether the user has clicked or grabbed the clip.
+/// Returns whether the user has clicked or grabbed the clip, and whether to edit its notes.
 fn show_clip(
     ui: &Ui,
     lane: Rect,
     rows: &Rows,
     view: &ViewState,
-    clip: &Clip,
+    clip: ClipRef,
     editor: &mut Editor,
     commands: &mut Vec<AudioCommand>,
-) -> bool {
+) -> (bool, bool) {
     let arrangement = &view.arrangement;
     let rect = clip::rect(lane, &rows.scale, clip);
     let visible = rect.intersect(lane);
     if !visible.is_positive() {
-        return false;
+        return (false, false);
     }
-    let id = Id::unique("clip").with(clip.id);
+    let clip_id = clip.id();
+    let id = Id::unique("clip").with(clip_id);
     let response = ui.interact(visible, id, Sense::click_and_drag());
-    let selected = editor.is_selected(clip.id);
+    let selected = editor.is_selected(clip_id);
     response.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, clip.name()));
     let modifiers = modifiers(ui);
 
@@ -962,30 +986,30 @@ fn show_clip(
         && !editor.is_dragging()
     {
         edge = clip::edge_at(rect, pointer.x);
-        editor.hovered = Some((clip.id, rows.scale.beat(pointer.x)));
+        editor.hovered = Some((clip_id, rows.scale.beat(pointer.x)));
     }
     let grabbed = drag_origin(ui, &response);
     if let Some(origin) = grabbed {
         let beat = rows.scale.beat(origin.x);
         match clip::edge_at(rect, origin.x) {
-            Some(edge) => editor.grab_edge(clip.id, edge, beat),
-            None => editor.grab(clip.id, beat, modifiers),
+            Some(edge) => editor.grab_edge(clip_id, edge, beat),
+            None => editor.grab(clip_id, beat, modifiers),
         }
     }
     if response.clicked() {
-        editor.click_clip(clip.id, modifiers);
+        editor.click_clip(clip_id, modifiers);
     }
     if response.secondary_clicked()
         && let Some(pointer) = response.interact_pointer_pos()
     {
-        editor.open_clip_menu(clip.id, rows.scale.beat(pointer.x));
+        editor.open_clip_menu(clip_id, rows.scale.beat(pointer.x));
     }
 
     let look = clip::Look {
-        selected: editor.is_selected(clip.id),
+        selected: editor.is_selected(clip_id),
         hovered: response.hovered(),
         edge,
-        opacity: if editor.is_lifted(clip.id) {
+        opacity: if editor.is_lifted(clip_id) {
             LIFTED_OPACITY
         } else {
             1.0
@@ -993,25 +1017,32 @@ fn show_clip(
         ..clip::Look::new(&view.settings)
     };
     let (scale, bpm) = (&rows.scale, arrangement.bpm);
-    let color = view.clip_color(clip.track_id);
+    let color = view.clip_color(clip.track_id());
     clip::paint(ui.painter(), lane, scale, bpm, clip, color, look);
 
-    response.context_menu(|ui| clip_menu(ui, arrangement, clip, editor, commands));
+    let has_notes = matches!(clip, ClipRef::Midi(_));
+    let mut edit_notes = has_notes && response.double_clicked();
+    response.context_menu(|ui| {
+        if has_notes && ui.button("Edit Notes").clicked() {
+            edit_notes = true;
+        }
+        clip_menu(ui, arrangement, clip_id, editor, commands);
+    });
     let touched = response.clicked() || response.secondary_clicked() || grabbed.is_some();
     if edge.is_some() {
         response.on_hover_cursor(CursorIcon::ResizeHorizontal);
     }
-    touched
+    (touched, edit_notes)
 }
 
 fn clip_menu(
     ui: &mut Ui,
     arrangement: &Arrangement,
-    clip: &Clip,
+    clip_id: u64,
     editor: &mut Editor,
     commands: &mut Vec<AudioCommand>,
 ) {
-    let split = split_at(arrangement, clip.id, editor.menu_beat);
+    let split = split_at(arrangement, clip_id, editor.menu_beat);
     let button = Button::new("Split").shortcut_text("S");
     if ui.add_enabled(split.is_some(), button).clicked() {
         commands.extend(split);

@@ -28,16 +28,18 @@ pub(crate) enum Category {
     FileLocations,
     General,
     KeyboardShortcuts,
+    MidiDevices,
     Plugins,
 }
 
 impl Category {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Appearance,
         Self::AudioDevices,
         Self::FileLocations,
         Self::General,
         Self::KeyboardShortcuts,
+        Self::MidiDevices,
         Self::Plugins,
     ];
 
@@ -48,6 +50,7 @@ impl Category {
             Self::FileLocations => "File Locations",
             Self::General => "General",
             Self::KeyboardShortcuts => "Keyboard Shortcuts",
+            Self::MidiDevices => "MIDI Devices",
             Self::Plugins => "Plugins",
         }
     }
@@ -59,6 +62,7 @@ impl Category {
             Self::FileLocations => icon::FOLDER,
             Self::General => icon::SETTINGS,
             Self::KeyboardShortcuts => icon::KEYS,
+            Self::MidiDevices => icon::MIDI,
             Self::Plugins => icon::PLUGIN,
         }
     }
@@ -73,6 +77,10 @@ impl Category {
             Self::FileLocations => "Where TrackRust looks for audio files.",
             Self::General => "",
             Self::KeyboardShortcuts => "The keys that work in the edit.",
+            Self::MidiDevices => {
+                "Choose the keyboard that plays and records. Its notes go to all tracks that are \
+                 armed with R."
+            }
             Self::Plugins => "Where TrackRust looks for plugins.",
         }
     }
@@ -122,6 +130,7 @@ pub(crate) fn show(
                         text_row(ui, effect, keys);
                     }
                 }
+                Category::MidiDevices => show_midi(ui, view, commands),
                 Category::Plugins => {
                     section(ui, "Plugin Folders");
                     for folder in &view.plugin_folders {
@@ -191,6 +200,31 @@ fn show_appearance(ui: &mut Ui, settings: &mut Settings) {
     check(ui, "Show track outputs", &mut settings.show_track_outputs);
     let markers = &mut settings.loop_over_tracks;
     check(ui, "Loop markers extend over tracks", markers);
+}
+
+/// The input to choose, and what is known about it. The list follows what is connected.
+fn show_midi(ui: &mut Ui, view: &ViewState, commands: &mut Vec<AudioCommand>) {
+    section(ui, "MIDI Devices");
+    let open = view.open_midi_port.as_deref();
+    choice(ui, "MIDI input", open.unwrap_or("None"), |ui| {
+        let ports = view.midi_ports.iter().map(|port| Some(&**port));
+        for option in [None].into_iter().chain(ports) {
+            let name = option.unwrap_or("None");
+            if ui.selectable_label(option == open, name).clicked() && option != open {
+                commands.push(AudioCommand::SetMidiInputPort {
+                    port: option.map(str::to_owned),
+                });
+            }
+        }
+    });
+    let state = match (view.telemetry.midi_input_active, view.midi_ports.len()) {
+        (true, _) => "Open",
+        (false, 0) => "No MIDI device is connected",
+        (false, _) => "Closed",
+    };
+    text_row(ui, "State", state);
+    let dropped = view.telemetry.midi_events_dropped;
+    text_row(ui, "Lost events", &dropped.to_string());
 }
 
 /// A heading with a line below.

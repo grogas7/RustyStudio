@@ -11,8 +11,9 @@
 //! it, the [panel on the left](left_panel), the [browser] on the right, and the
 //! [transport bar](transport). A track's gain, pan, mute, solo and plugin are at the right end
 //! of its row, see [`track_controls`], and in its strip in the [`mixer`], which can be shown at
-//! the bottom. Below each row there can be a lane for its [`automation`]. The [`editor`] turns what the user does to clips into
-//! commands. Everything else that can be asked for, by menu, panel or key, is an
+//! the bottom. In the same place, the [`piano_roll`] shows the notes of a MIDI clip. Below each
+//! row there can be a lane for its [`automation`]. The [`editor`] turns what the user does to
+//! clips into commands. Everything else that can be asked for, by menu, panel or key, is an
 //! [`Action`](action::Action), which the [`app`] carries out.
 
 mod action;
@@ -25,6 +26,7 @@ mod editor;
 mod icons;
 mod left_panel;
 mod mixer;
+mod piano_roll;
 mod plugin_panel;
 mod settings;
 mod settings_page;

@@ -6,6 +6,16 @@
 //!
 //! What to play comes as an [`ArrangementSnapshot`]. The [`mixer`](trackrust_core::mixer)
 //! module explains how snapshots are exchanged and why the audio thread never drops one.
+//!
+//! # Recording MIDI
+//!
+//! The callback takes what the MIDI input has sent since its last run, plays it, and passes it
+//! on to the control thread while recording, together with the beat of the playhead at the
+//! beginning of the buffer. So the timing of a recording is as exact as a buffer is long. The
+//! control thread also learns from the same queue at which beats the recording began and ended.
+//!
+//! Everything that moves the playhead to another beat ends a recording: stopping, seeking, and
+//! changes of tempo. The loop would do so as well, so it is ignored while recording.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
@@ -13,9 +23,11 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use trackrust_core::message::{
-    BusLevels, DeviceInfo, RtCommand, RtCommandReceiver, RtCommandSender, Telemetry,
-    TelemetryWriter, TrackLevels, rt_command_channel,
+    BusLevels, DeviceInfo, MidiInputReceiver, Recorded, RecordingReceiver, RecordingSender,
+    RtCommand, RtCommandReceiver, RtCommandSender, Telemetry, TelemetryWriter, TrackLevels,
+    recording_channel, rt_command_channel,
 };
+use trackrust_core::midi::MidiEvent;
 use trackrust_core::mixer::{ArrangementSnapshot, MAX_BLOCK_FRAMES, Transport};
 use trackrust_core::plugin::PluginProcessor;
 
@@ -31,6 +43,10 @@ const NEW_SNAPSHOTS: usize = 1;
 /// the stream closes.
 const RETIRED_SNAPSHOTS: usize = 2;
 
+/// How much of the queue to the control thread is kept free of notes, so that there is always
+/// room for the end of a recording.
+const RESERVED_FOR_MARKS: usize = 16;
+
 type Snapshot = Arc<ArrangementSnapshot>;
 
 /// Plays an arrangement at the device sample rate.
@@ -43,6 +59,7 @@ pub struct PlaybackEngine {
     /// Snapshots that are not in use any more. They wait here for the owner of the plugins
     /// that are in them.
     retired: Vec<Snapshot>,
+    recorded: RecordingReceiver,
 }
 
 /// The engine's connection to the callback of an open stream.
@@ -57,6 +74,66 @@ struct StreamLink {
 struct Loan {
     telemetry: TelemetryWriter,
     snapshot: Snapshot,
+    midi: MidiInputReceiver,
+    recorded: RecordingSender,
+}
+
+impl Loan {
+    /// Applies a command to the state, and reports if a recording begins or ends with it.
+    ///
+    /// Runs on the audio thread: it does not allocate, lock, perform I/O or panic.
+    fn apply(&mut self, state: &State, command: RtCommand) {
+        let before = state.playhead.load(Ordering::Relaxed);
+        let was_recording = state.recording.load(Ordering::Relaxed);
+        state.apply(command);
+        match (was_recording, state.recording.load(Ordering::Relaxed)) {
+            (false, true) => {
+                let beat = self
+                    .snapshot
+                    .beat_at(state.playhead.load(Ordering::Relaxed));
+                self.report(Recorded::Started { beat });
+            }
+            (true, false) => {
+                let beat = self.snapshot.beat_at(before);
+                self.report(Recorded::Stopped { beat });
+            }
+            _ => {}
+        }
+        if command == RtCommand::ReleaseNotes
+            && let Some(snapshot) = Arc::get_mut(&mut self.snapshot)
+        {
+            snapshot.release_notes();
+        }
+    }
+
+    /// Plays what the MIDI input has sent, and passes it on while recording. To be called once
+    /// before each buffer.
+    fn receive_midi(&mut self, state: &State) {
+        let transport = state.transport();
+        let beat = self.snapshot.beat_at(transport.position);
+        while let Some(event) = self.midi.receive() {
+            if let Some(snapshot) = Arc::get_mut(&mut self.snapshot) {
+                snapshot.play_live(transport, event);
+            }
+            if state.recording.load(Ordering::Relaxed) {
+                self.record(beat, event);
+            }
+        }
+    }
+
+    fn record(&mut self, beat: f64, event: MidiEvent) {
+        if self.recorded.slots() > RESERVED_FOR_MARKS {
+            self.report(Recorded::Event { beat, event });
+        } else {
+            self.midi.count_dropped();
+        }
+    }
+
+    fn report(&mut self, recorded: Recorded) {
+        if self.recorded.push(recorded).is_err() {
+            self.midi.count_dropped();
+        }
+    }
 }
 
 /// Playback state that outlives individual streams. Only the audio callback changes
@@ -66,6 +143,9 @@ struct State {
     playhead: AtomicUsize,
     looping: AtomicBool,
     playing: AtomicBool,
+    recording: AtomicBool,
+    /// Whether a MIDI input is open, which only matters to the telemetry.
+    midi_open: AtomicBool,
     /// The bits of an `f32`.
     latency_ms: AtomicU32,
     buffer_frames: AtomicU32,
@@ -73,36 +153,50 @@ struct State {
 }
 
 impl State {
+    /// To be called through [`Loan::apply`], which also reports recordings.
     fn apply(&self, command: RtCommand) {
         match command {
             RtCommand::Play => self.playing.store(true, Ordering::Relaxed),
-            RtCommand::Pause => self.playing.store(false, Ordering::Relaxed),
+            RtCommand::Pause => {
+                self.playing.store(false, Ordering::Relaxed);
+                self.recording.store(false, Ordering::Relaxed);
+            }
             RtCommand::Stop => {
                 self.playing.store(false, Ordering::Relaxed);
+                self.recording.store(false, Ordering::Relaxed);
                 self.playhead.store(0, Ordering::Relaxed);
             }
+            RtCommand::Record => {
+                self.playing.store(true, Ordering::Relaxed);
+                self.recording.store(true, Ordering::Relaxed);
+            }
+            RtCommand::StopRecord => self.recording.store(false, Ordering::Relaxed),
             RtCommand::SetLoop(looping) => self.looping.store(looping, Ordering::Relaxed),
             RtCommand::Seek(sample) => {
                 let sample = usize::try_from(sample).unwrap_or(usize::MAX);
+                self.recording.store(false, Ordering::Relaxed);
                 self.playhead.store(sample, Ordering::Relaxed);
             }
+            RtCommand::ReleaseNotes => {}
         }
     }
 
+    /// What to render. The loop is ignored while recording.
     fn transport(&self) -> Transport {
+        let recording = self.recording.load(Ordering::Relaxed);
         Transport {
             position: self.playhead.load(Ordering::Relaxed),
             playing: self.playing.load(Ordering::Relaxed),
-            looping: self.looping.load(Ordering::Relaxed),
+            looping: self.looping.load(Ordering::Relaxed) && !recording,
         }
     }
 
-    fn telemetry(&self, peak: f32, snapshot: &mut ArrangementSnapshot) -> Telemetry {
-        let Transport {
-            position,
-            playing,
-            looping,
-        } = self.transport();
+    fn telemetry(
+        &self,
+        peak: f32,
+        snapshot: &mut ArrangementSnapshot,
+        midi_events_dropped: u32,
+    ) -> Telemetry {
         let (bpm, track_count) = (snapshot.bpm(), snapshot.track_count());
         let bus_count = snapshot.bus_count();
         let levels = TrackLevels::new(snapshot.levels());
@@ -110,10 +204,13 @@ impl State {
         let master = *snapshot.master();
         let plugin = snapshot.selected_plugin();
         Telemetry {
-            position,
+            position: self.playhead.load(Ordering::Relaxed),
             latency_ms: f32::from_bits(self.latency_ms.load(Ordering::Relaxed)),
-            playing,
-            looping,
+            playing: self.playing.load(Ordering::Relaxed),
+            looping: self.looping.load(Ordering::Relaxed),
+            recording: self.recording.load(Ordering::Relaxed),
+            midi_input_active: self.midi_open.load(Ordering::Relaxed),
+            midi_events_dropped,
             buffer_frames: self.buffer_frames.load(Ordering::Relaxed),
             sample_rate: self.sample_rate.load(Ordering::Relaxed),
             peak,
@@ -135,21 +232,26 @@ impl State {
 
 impl PlaybackEngine {
     /// Creates a paused engine. The snapshot has to be for the device's sample rate, like
-    /// all that follow.
+    /// all that follow. `midi` is what the MIDI input sends.
     pub fn new(
         device: Box<dyn AudioBackend>,
         snapshot: ArrangementSnapshot,
         telemetry: TelemetryWriter,
+        midi: MidiInputReceiver,
     ) -> Self {
+        let (recording, recorded) = recording_channel();
         let mut engine = Self {
             device,
             state: Arc::default(),
             loan: Some(Loan {
                 telemetry,
                 snapshot: Arc::new(snapshot),
+                midi,
+                recorded: recording,
             }),
             stream: None,
             retired: Vec::new(),
+            recorded,
         };
         engine.device_changed();
         engine
@@ -160,9 +262,12 @@ impl PlaybackEngine {
         if self.stream.is_some() {
             self.stop()?;
         }
-        let loan = self.loan.take().ok_or_else(|| {
+        let mut loan = self.loan.take().ok_or_else(|| {
             AudioError::StreamError("the previous audio stream did not shut down".into())
         })?;
+        // Forgets what was played while nobody could hear it. That may include the end of a note.
+        while loan.midi.receive().is_some() {}
+        loan.apply(&self.state, RtCommand::ReleaseNotes);
         let (commands, command_receiver) = rt_command_channel();
         let (new_snapshots, new_receiver) = rtrb::RingBuffer::new(NEW_SNAPSHOTS);
         let (retired_sender, retired_snapshots) = rtrb::RingBuffer::new(RETIRED_SNAPSHOTS);
@@ -209,15 +314,34 @@ impl PlaybackEngine {
                 .commands
                 .push(command)
                 .map_err(|_| AudioError::StreamError("the audio thread is not responding".into())),
-            None if command == RtCommand::Play => {
+            None if matches!(command, RtCommand::Play | RtCommand::Record) => {
                 Err(AudioError::StreamError("no audio stream is open".into()))
             }
             None => {
-                self.state.apply(command);
+                self.apply(command);
                 self.publish();
                 Ok(())
             }
         }
+    }
+
+    /// Applies a command without a stream.
+    fn apply(&mut self, command: RtCommand) {
+        match &mut self.loan {
+            Some(loan) => loan.apply(&self.state, command),
+            None => self.state.apply(command),
+        }
+    }
+
+    /// The next thing that the audio callback has reported about a recording.
+    pub fn take_recorded(&mut self) -> Option<Recorded> {
+        self.recorded.pop().ok()
+    }
+
+    /// Makes telemetry say whether a MIDI input is open.
+    pub fn set_midi_open(&mut self, open: bool) {
+        self.state.midi_open.store(open, Ordering::Relaxed);
+        self.publish();
     }
 
     /// Whether the audio callback has picked up the last snapshot, so that
@@ -283,7 +407,7 @@ impl PlaybackEngine {
         // The rebuild failed so badly that the callback is gone.
         if matches!(&self.stream, Some(stream) if stream.commands.is_abandoned()) {
             self.close_link();
-            self.state.apply(RtCommand::Pause);
+            self.apply(RtCommand::Pause);
         }
         self.device_changed();
         result
@@ -356,7 +480,9 @@ impl PlaybackEngine {
         if let Some(loan) = &mut self.loan
             && let Some(snapshot) = Arc::get_mut(&mut loan.snapshot)
         {
-            loan.telemetry.write(self.state.telemetry(0.0, snapshot));
+            let dropped = loan.midi.dropped();
+            let telemetry = self.state.telemetry(0.0, snapshot, dropped);
+            loan.telemetry.write(telemetry);
         }
     }
 }
@@ -389,22 +515,25 @@ struct EngineCallback {
 }
 
 impl EngineCallback {
-    /// Applies pending commands and snapshots, renders the arrangement to `out` and
-    /// publishes telemetry.
+    /// Applies pending commands, snapshots and MIDI events, renders the arrangement to `out`
+    /// and publishes telemetry.
     ///
     /// Runs on the audio thread: it does not allocate, lock, perform I/O or panic.
     fn process(&mut self, out: &mut [f32]) {
         self.drain_commands();
         self.swap_snapshot();
         let state = &*self.state;
-        // The reference is always there, see `swap`.
-        let Some(Loan {
-            telemetry,
-            snapshot,
-        }) = &mut self.loan
-        else {
+        let Some(loan) = &mut self.loan else {
             return out.fill(0.0);
         };
+        loan.receive_midi(state);
+        let Loan {
+            telemetry,
+            snapshot,
+            midi,
+            ..
+        } = loan;
+        // The reference is always there, see `swap`.
         let Some(snapshot) = Arc::get_mut(snapshot) else {
             return out.fill(0.0);
         };
@@ -424,7 +553,7 @@ impl EngineCallback {
                 write_stereo(sides, frame);
             }
         }
-        telemetry.write(state.telemetry(peak, snapshot));
+        telemetry.write(state.telemetry(peak, snapshot, midi.dropped()));
     }
 
     /// Puts a waiting snapshot into use and hands the previous one back, so that the control
@@ -438,6 +567,10 @@ impl EngineCallback {
             return;
         }
         if let Ok(new) = self.new_snapshots.pop() {
+            // The beats of a recording would not fit together any more.
+            if new.bpm() != loan.snapshot.bpm() {
+                loan.apply(&self.state, RtCommand::StopRecord);
+            }
             let old = swap(&mut loan.snapshot, new);
             // There is room, so this neither fails nor drops the snapshot.
             let _ = self.retired_snapshots.push(old);
@@ -447,7 +580,10 @@ impl EngineCallback {
     fn drain_commands(&mut self) {
         // `pop` returns an error instead of waiting when the queue is empty.
         while let Ok(command) = self.commands.pop() {
-            self.state.apply(command);
+            match &mut self.loan {
+                Some(loan) => loan.apply(&self.state, command),
+                None => self.state.apply(command),
+            }
         }
     }
 }
@@ -487,7 +623,7 @@ mod tests {
     use std::sync::Mutex;
     use std::thread;
     use trackrust_core::arrangement::{Arrangement, Clip, samples_to_beats};
-    use trackrust_core::message::{TelemetryReader, telemetry_channel};
+    use trackrust_core::message::{TelemetryReader, midi_input_channel, telemetry_channel};
     use trackrust_core::mixer::{ClipSamples, StripId};
     use trackrust_core::plugin::test_plugin::{self, GAIN_ID};
 
@@ -569,7 +705,9 @@ mod tests {
             ..ManualDevice::default()
         };
         let (writer, reader) = telemetry_channel();
-        let mut engine = PlaybackEngine::new(Box::new(device.clone()), snapshot(source), writer);
+        let (_, midi) = midi_input_channel();
+        let snapshot = snapshot(source);
+        let mut engine = PlaybackEngine::new(Box::new(device.clone()), snapshot, writer, midi);
         engine.start().unwrap();
         (engine, device, reader)
     }

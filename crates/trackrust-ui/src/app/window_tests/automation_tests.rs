@@ -18,7 +18,7 @@ impl Window {
     }
 
     /// Where a beat is on the screen, before scrolling and zooming.
-    fn x(&self, beat: f32) -> f32 {
+    pub(super) fn x(&self, beat: f32) -> f32 {
         const PER_BEAT: f32 = 32.0;
         // The label of the first bar is right next to its line.
         let (_, label) = self.texts.iter().find(|(text, _)| text == "Bar 1").unwrap();
@@ -76,7 +76,7 @@ impl Window {
 
 /// The only edit that was sent. Selecting a track does not count.
 #[track_caller]
-fn edit(mut commands: Vec<AudioCommand>) -> EditCommand {
+pub(super) fn edit(mut commands: Vec<AudioCommand>) -> EditCommand {
     commands.retain(|command| !matches!(command, AudioCommand::SelectStrip { .. }));
     match &commands[..] {
         [AudioCommand::Edit(edit)] => edit.clone(),
@@ -449,7 +449,7 @@ fn the_master_and_buses_have_lanes_too() {
     window.arrangement.add_bus(1, "Reverb").unwrap();
     window.report();
     window.key(Modifiers::NONE, Key::M);
-    window.click("Show or hide Browser");
+    window.key(Modifiers::NONE, Key::B);
     let in_mixer = |window: &Window| {
         let left = window.places("Reverb")[0].x;
         let mut buttons = window.places("A").into_iter();

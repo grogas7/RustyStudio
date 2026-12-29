@@ -308,6 +308,13 @@ impl Window {
                 AudioCommand::SetTrackSolo { track_id, solo } => {
                     arrangement.track_mut(*track_id).unwrap().solo = *solo;
                 }
+                AudioCommand::SetTrackArmed { track_id, armed } => {
+                    arrangement.track_mut(*track_id).unwrap().armed = *armed;
+                }
+                AudioCommand::SetTrackInstrument {
+                    track_id,
+                    instrument,
+                } => arrangement.track_mut(*track_id).unwrap().instrument = *instrument,
                 AudioCommand::RemoveBus { bus_id } => {
                     arrangement.remove_bus(*bus_id).unwrap();
                 }
@@ -453,25 +460,6 @@ fn panels_open_and_close_by_menu_and_key() {
     assert!(window.app.shell.device && window.shows("Audio device"));
     window.menu("View", "Hide Device Settings");
     assert!(!window.app.shell.device);
-}
-
-#[test]
-fn the_record_button_is_only_a_placeholder() {
-    let mut window = Window::new();
-    let transport = SIZE.y - transport::HEIGHT;
-    let mut circles = window.circles.iter().map(|(_, center)| *center);
-    let button = circles.find(|center| center.y > transport);
-    let button = button.expect("a red circle in the transport bar");
-    window.click_at(button);
-    window.click("Arm or disarm all inputs");
-    assert!(window.carry_out().is_empty());
-    // It says why.
-    window.frame(vec![Event::PointerMoved(button)]);
-    for _ in 0..3 {
-        window.time += 1.0;
-        window.frame(Vec::new());
-    }
-    assert!(window.shows("(M5) recording"));
 }
 
 #[test]
@@ -796,4 +784,5 @@ fn is_purple(color: Color32) -> bool {
 }
 
 mod automation_tests;
+mod midi_tests;
 mod mixer_tests;

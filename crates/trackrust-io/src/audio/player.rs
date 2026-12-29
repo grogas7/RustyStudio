@@ -2,6 +2,7 @@
 //! on the chosen device.
 
 mod leaving;
+mod recording;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -11,8 +12,12 @@ use std::time::Duration;
 use trackrust_core::arrangement::{Arrangement, Clip, Track, peaks, samples_to_beats};
 use trackrust_core::automation::AutomationTarget;
 use trackrust_core::edit::EditCommand;
+use trackrust_core::instrument::{InstrumentProcessor, InstrumentRef};
 use trackrust_core::master::Master;
-use trackrust_core::message::{BackendKind, DeviceInfo, RtCommand, TelemetryWriter};
+use trackrust_core::message::{
+    BackendKind, DeviceInfo, Recorded, RtCommand, TelemetryWriter, midi_input_channel,
+};
+use trackrust_core::midi::MAX_NOTES_PER_CLIP;
 use trackrust_core::mixer::{
     ArrangementSnapshot, Bus, ClipSamples, MAX_BLOCK_FRAMES, MixerError, SampleRateMismatch,
     StripId, check_sample_rate,
@@ -25,7 +30,9 @@ use trackrust_core::undo::UndoStack;
 use super::backend::open_backend;
 use super::tone::test_tone;
 use super::{AudioBackend, AudioCallback, AudioError, PlaybackEngine, load_wav};
+use crate::midi::MidiInputs;
 use leaving::Leaving;
+use recording::Take;
 
 const INITIAL_TRACKS: u64 = 4;
 
@@ -59,7 +66,9 @@ pub struct Player {
     /// The tracks that such a plugin has left or returned to since the last
     /// [`update`](Self::update).
     changed_plugins: Vec<StripId>,
-    /// Buses and sends that have been removed, until they have faded out.
+    /// The instrument of each track that has one in the snapshot.
+    instruments: BTreeMap<u64, LoadedInstrument>,
+    /// Buses, sends and instruments that have been removed, until they have faded out.
     leaving: Leaving,
     /// Plugins that are not wanted any more, until the audio thread has given them back.
     closing: Vec<LoadedPlugin>,
@@ -71,8 +80,21 @@ pub struct Player {
     next_track_id: u64,
     next_bus_id: u64,
     next_source_id: u64,
+    /// Plugins and instruments share these.
     next_instance: u64,
+    midi: MidiInputs,
+    /// What has been recorded so far, while recording.
+    take: Option<Take>,
     open_backend: Box<OpenBackend>,
+}
+
+/// An instrument in use. Unlike a plugin, it has nothing that stays on this thread.
+struct LoadedInstrument {
+    /// Tells the instrument apart from others that were on the same track before.
+    instance: u64,
+    kind: InstrumentRef,
+    /// While it is not in a snapshot.
+    processor: Option<Box<InstrumentProcessor>>,
 }
 
 /// The control half of a plugin.
@@ -108,8 +130,9 @@ impl Player {
         }
         // Several loud tracks should not clip unless the user wants them to.
         arrangement.master.limiter = true;
+        let (midi_sender, midi) = midi_input_channel();
         Self {
-            engine: PlaybackEngine::new(Box::new(NoDevice), nothing, telemetry),
+            engine: PlaybackEngine::new(Box::new(NoDevice), nothing, telemetry, midi),
             backend: None,
             arrangement,
             history: UndoStack::default(),
@@ -118,6 +141,7 @@ impl Player {
             plugins: BTreeMap::new(),
             parked: BTreeMap::new(),
             changed_plugins: Vec::new(),
+            instruments: BTreeMap::new(),
             leaving: Leaving::default(),
             closing: Vec::new(),
             selected: None,
@@ -127,6 +151,8 @@ impl Player {
             next_bus_id: 1,
             next_source_id: 1,
             next_instance: 1,
+            midi: MidiInputs::new(midi_sender),
+            take: None,
             open_backend,
         }
     }
@@ -287,6 +313,99 @@ impl Player {
         }
     }
 
+    /// Whether a track gets what arrives from the MIDI input.
+    pub fn arm_track(&mut self, track_id: u64, armed: bool) -> Result<(), AudioError> {
+        // What was played before still goes to the tracks that were armed then.
+        let result = self.update_recording();
+        if let (false, Some(take)) = (armed, &mut self.take) {
+            let sample_rate = self.engine.device_info().sample_rate;
+            let position = self.engine.position();
+            let beat = samples_to_beats(position, self.arrangement.bpm, sample_rate);
+            take.disarm(track_id, beat);
+        }
+        self.edit_track(track_id, |track| track.armed = armed);
+        result
+    }
+
+    /// Plays from the playhead and records MIDI to all armed tracks.
+    pub fn start_recording(&mut self) -> Result<(), AudioError> {
+        if !self.arrangement.tracks.iter().any(|track| track.armed) {
+            return Err(AudioError::NothingArmed);
+        }
+        self.engine.send(RtCommand::Record)
+    }
+
+    /// Collects what has been recorded since the last call. When the recording has ended, it
+    /// becomes a clip on every armed track that has got notes, which is an edit like any other.
+    /// To be called regularly.
+    pub fn update_recording(&mut self) -> Result<(), AudioError> {
+        let mut result = Ok(());
+        while let Some(recorded) = self.engine.take_recorded() {
+            match recorded {
+                Recorded::Started { beat } => self.take = Some(Take::new(beat)),
+                Recorded::Event { beat, event } => {
+                    if let Some(take) = &mut self.take {
+                        let tracks = self.arrangement.tracks.iter();
+                        let armed = tracks.filter(|track| track.armed).map(|track| track.id);
+                        take.receive(beat, event, armed);
+                    }
+                }
+                Recorded::Stopped { beat } => {
+                    if let Some(take) = self.take.take() {
+                        result = result.and(self.finish_take(take, beat));
+                    }
+                }
+            }
+        }
+        result
+    }
+
+    fn finish_take(&mut self, take: Take, stop_beat: f64) -> Result<(), AudioError> {
+        let was_full = take.is_full();
+        let clips = take.finish(stop_beat, &mut self.arrangement);
+        if !clips.is_empty() {
+            self.edit(&EditCommand::AddMidiClips { clips })?;
+        }
+        if was_full {
+            return Err(AudioError::MidiError(format!(
+                "A clip can only have {MAX_NOTES_PER_CLIP} notes, the rest was not recorded"
+            )));
+        }
+        Ok(())
+    }
+
+    /// The names of all MIDI inputs, and of the one that is open.
+    pub fn midi_inputs(&self) -> (&[String], Option<&str>) {
+        (self.midi.ports(), self.midi.open_port())
+    }
+
+    /// Opens a MIDI input by its name. `None` closes the one that is open.
+    pub fn select_midi_input(&mut self, port: Option<&str>) -> Result<(), AudioError> {
+        let result = self.midi.select(port);
+        self.midi_input_changed()?;
+        result
+    }
+
+    /// Looks for MIDI devices that have been plugged in or out. Returns whether there are any,
+    /// and an error if the open one is gone. To be called regularly.
+    pub fn update_midi_inputs(&mut self) -> (bool, Result<(), AudioError>) {
+        let (changed, lost) = self.midi.update();
+        let Some(name) = lost else {
+            return (changed, Ok(()));
+        };
+        let result = self.midi_input_changed().and_then(|()| {
+            let reason = format!("The MIDI input {name} was disconnected");
+            Err(AudioError::MidiError(reason))
+        });
+        (changed, result)
+    }
+
+    /// Keys that are down on the previous device would never be let go of.
+    fn midi_input_changed(&mut self) -> Result<(), AudioError> {
+        self.engine.set_midi_open(self.midi.open_port().is_some());
+        self.engine.send(RtCommand::ReleaseNotes)
+    }
+
     /// Changes the master. As with tracks, this cannot be undone.
     pub fn edit_master(&mut self, edit: impl FnOnce(&mut Master)) {
         edit(&mut self.arrangement.master);
@@ -416,7 +535,8 @@ impl Player {
         self.users
             .insert(clip.source_id, Arc::downgrade(&clip.peak));
         self.samples.insert(clip.source_id, Arc::new(samples));
-        self.edit(&EditCommand::PutClips { clips: vec![clip] })?;
+        let clips = vec![clip.into()];
+        self.edit(&EditCommand::PutClips { clips })?;
         Ok(id)
     }
 
@@ -599,14 +719,22 @@ impl Player {
     /// Builds a snapshot of the arrangement and gives it to the engine, together with the
     /// plugins that are not there yet.
     ///
-    /// If something has been removed, this one still contains it, but lets it fade out. It has
+    /// If something has been removed from the mixer, this one still contains it, but lets it fade out. It has
     /// gone from the next one, which cannot be sent before the audio thread has begun with
     /// this one.
     fn send_snapshot(&mut self) -> Result<(), SampleRateMismatch> {
         let sample_rate = self.engine.device_info().sample_rate;
+        self.update_instruments(sample_rate);
         let arrangement = self.leaving.with_what_fades(&self.arrangement);
         let mut snapshot = ArrangementSnapshot::new(&arrangement, &self.samples, sample_rate)?;
         snapshot.set_selected(self.selected);
+        for (track_id, instrument) in &mut self.instruments {
+            let processor = instrument.processor.take();
+            snapshot.set_instrument(*track_id, instrument.instance, processor, false);
+        }
+        for (track_id, instance) in self.leaving.instruments() {
+            snapshot.set_instrument(track_id, instance, None, true);
+        }
         for (strip, plugin) in self.plugins.iter_mut().chain(self.leaving.plugins_mut()) {
             snapshot.set_plugin(*strip, plugin.instance, plugin.processor.take());
         }
@@ -618,12 +746,54 @@ impl Player {
         Ok(())
     }
 
+    /// Creates the instruments that the arrangement has but the audio thread does not, and lets
+    /// go of those that are not wanted any more.
+    fn update_instruments(&mut self, sample_rate: u32) {
+        let arrangement = &self.arrangement;
+        let wanted = |track_id: u64| arrangement.track(track_id)?.instrument;
+        let is_gone = |track_id: &u64, instrument: &mut LoadedInstrument| {
+            wanted(*track_id) != Some(instrument.kind)
+        };
+        for (track_id, instrument) in self.instruments.extract_if(.., is_gone) {
+            // If its track is gone as well, there is nothing left that it could fade out in. If
+            // the audio thread has never had it, it is dropped here.
+            if instrument.processor.is_none() && arrangement.track(track_id).is_some() {
+                self.leaving.add_instrument(track_id, instrument.instance);
+            }
+        }
+        for track in &self.arrangement.tracks {
+            if let Some(kind) = track.instrument {
+                self.instruments.entry(track.id).or_insert_with(|| {
+                    self.next_instance += 1;
+                    LoadedInstrument {
+                        instance: self.next_instance - 1,
+                        kind,
+                        processor: Some(Box::new(InstrumentProcessor::new(kind, sample_rate))),
+                    }
+                });
+            }
+        }
+    }
+
     /// Drops the snapshots that the audio thread has finished with, and closes the plugins
     /// that are left in them.
     fn collect_plugins(&mut self) {
         for mut snapshot in self.engine.take_retired() {
             if let Some(snapshot) = Arc::get_mut(&mut snapshot) {
                 self.receive_plugins(snapshot.take_plugins());
+                self.receive_instruments(snapshot.take_instruments());
+            }
+        }
+    }
+
+    /// Drops the instruments that are not wanted any more.
+    fn receive_instruments(&mut self, returned: Vec<(u64, Box<InstrumentProcessor>)>) {
+        for (instance, processor) in returned {
+            let mut instruments = self.instruments.values_mut();
+            if let Some(instrument) = instruments.find(|i| i.instance == instance) {
+                // Still in use, so it goes along with the next snapshot.
+                instrument.processor = Some(processor);
+                self.snapshot_outdated = true;
             }
         }
     }
@@ -703,6 +873,8 @@ impl Player {
     /// stream, which has to be closed.
     fn restart(&mut self, sample_rate: u32) -> Result<(), AudioError> {
         self.fit_plugins(sample_rate)?;
+        // New ones for the new sample rate. All they lose is what they are playing right now.
+        self.instruments.clear();
         self.send_snapshot()?;
         self.collect_plugins();
         self.engine.start()
@@ -828,6 +1000,7 @@ mod tests {
     use trackrust_core::edit::{Clipboard, EditError};
     use trackrust_core::master::LIMITER_CEILING;
     use trackrust_core::message::{Telemetry, TelemetryReader, telemetry_channel};
+    use trackrust_core::midi::{MAX_MIDI_QUEUE, MIN_NOTE_BEATS, MidiEvent};
     use trackrust_core::mixer::{MAX_BUSES, MAX_TRACKS};
     use trackrust_core::plugin::test_plugin::{self, GAIN_ID};
     #[cfg(windows)]
@@ -1770,6 +1943,321 @@ mod tests {
             fixture.player.load_plugin(OnTrack(99), &descriptor),
             Err(AudioError::TrackNotFound)
         );
+    }
+
+    impl Fixture {
+        /// Gives a track the synthesizer, and arms it if that is wanted.
+        fn add_synth(&mut self, track_id: u64, armed: bool) {
+            self.player.edit_track(track_id, |track| {
+                track.instrument = Some(InstrumentRef::TestSynth);
+            });
+            self.player.arm_track(track_id, armed).unwrap();
+            self.settle();
+        }
+
+        /// Runs callbacks until a beat, which is 40 of them. The control thread does its work
+        /// in between.
+        fn run_to(&mut self, beat: f64) -> f32 {
+            let mut peak = 0.0_f32;
+            // More than enough for every test, in case that the beat never comes.
+            for _ in 0..1_000 {
+                if self.player.engine.position() as f64 >= beat * 4_000.0 {
+                    return peak;
+                }
+                peak = peak.max(self.run().peak);
+                self.player.update();
+                self.player.update_recording().unwrap();
+            }
+            panic!("the playhead does not get to beat {beat}");
+        }
+
+        fn send(&mut self, command: RtCommand) {
+            self.player.engine_mut().send(command).unwrap();
+            self.run();
+            self.player.update_recording().unwrap();
+        }
+
+        fn inject(&mut self, events: &[MidiEvent]) {
+            self.player.midi.inject(events);
+        }
+
+        /// The start and the length of the only MIDI clip, and its notes with pitch, velocity,
+        /// start and length.
+        #[track_caller]
+        fn recorded(&self) -> (f64, f64, Vec<RecordedNote>) {
+            let [clip] = &self.player.arrangement().midi_clips[..] else {
+                panic!("{:?}", self.player.arrangement().midi_clips);
+            };
+            let notes = clip.notes.iter();
+            let notes = notes.map(|n| (n.pitch, n.velocity, n.start_beat, n.length_beats));
+            (clip.start_beat, clip.length_beats, notes.collect())
+        }
+    }
+
+    type RecordedNote = (u8, u8, f64, f64);
+
+    fn on(pitch: u8, velocity: u8) -> MidiEvent {
+        MidiEvent::note_on(0, pitch, velocity)
+    }
+
+    fn off(pitch: u8) -> MidiEvent {
+        MidiEvent::note_off(0, pitch)
+    }
+
+    /// The whole way from the queue of the MIDI device to a clip that can be played and undone.
+    #[test]
+    fn midi_is_recorded_to_a_clip() {
+        let mut fixture = player(&[8_000]);
+        fixture.add_synth(2, true);
+        fixture.player.clear_history();
+        fixture.send(RtCommand::Seek(8_000));
+        // A note that is played before recording is heard but not recorded.
+        fixture.inject(&[on(50, 100)]);
+        assert!(fixture.run().peak > 0.0);
+        fixture.inject(&[off(50)]);
+        fixture.settle();
+
+        fixture.player.start_recording().unwrap();
+        assert!(fixture.run().recording);
+        fixture.run_to(3.0);
+        fixture.inject(&[on(60, 90)]);
+        assert!(fixture.run_to(3.5) > 0.0);
+        fixture.inject(&[on(64, 40), off(60)]);
+        fixture.run_to(4.0);
+        // Both in the same buffer.
+        fixture.inject(&[on(67, 127), off(67), off(64)]);
+        fixture.run_to(5.0);
+        // Still held at the end.
+        fixture.inject(&[on(72, 1)]);
+        fixture.run_to(5.5);
+        assert!(fixture.player.arrangement().midi_clips.is_empty());
+        fixture
+            .player
+            .engine_mut()
+            .send(RtCommand::StopRecord)
+            .unwrap();
+        let now = fixture.run();
+        assert!(now.playing && !now.recording);
+        fixture.player.update_recording().unwrap();
+        fixture.send(RtCommand::Stop);
+
+        let expected = vec![
+            (60, 90, 1.0, 0.5),
+            (64, 40, 1.5, 0.5),
+            (67, 127, 2.0, MIN_NOTE_BEATS),
+            (72, 1, 3.0, 0.5),
+        ];
+        assert_eq!(fixture.recorded(), (2.0, 3.5, expected.clone()));
+        let clip = fixture.player.arrangement().midi_clips[0].clone();
+        assert_eq!((clip.track_id, &*clip.name), (2, "MIDI 1"));
+
+        // It is played like any other clip.
+        for _ in 0..4 {
+            fixture.settle();
+        }
+        fixture.send(RtCommand::Play);
+        assert_eq!(fixture.run_to(3.0), 0.0);
+        assert!(fixture.run_to(3.5) > 0.05);
+
+        assert_eq!(fixture.player.history(), (true, false));
+        fixture.player.undo().unwrap();
+        assert!(fixture.player.arrangement().midi_clips.is_empty());
+        assert_eq!(fixture.player.history(), (false, true));
+        fixture.player.redo().unwrap();
+        assert_eq!(fixture.player.arrangement().midi_clips, [clip]);
+    }
+
+    #[test]
+    fn recording_takes_an_armed_track() {
+        let mut fixture = player(&[8_000]);
+        assert_eq!(
+            fixture.player.start_recording(),
+            Err(AudioError::NothingArmed)
+        );
+        let now = fixture.run();
+        assert!(!now.recording && !now.playing);
+
+        // Tracks can be armed and disarmed while recording. An instrument is not needed.
+        fixture.player.arm_track(1, true).unwrap();
+        fixture.settle();
+        fixture.player.start_recording().unwrap();
+        fixture.run_to(1.0);
+        fixture.inject(&[on(60, 100)]);
+        fixture.run_to(1.5);
+        fixture.player.arm_track(1, false).unwrap();
+        fixture.player.arm_track(3, true).unwrap();
+        fixture.run_to(2.0);
+        fixture.inject(&[off(60), on(62, 100)]);
+        fixture.run_to(3.0);
+        fixture.send(RtCommand::Pause);
+        let clips = &fixture.player.arrangement().midi_clips;
+        let notes: Vec<_> = clips
+            .iter()
+            .flat_map(|c| {
+                c.notes
+                    .iter()
+                    .map(|n| (c.track_id, n.pitch, n.length_beats))
+            })
+            .collect();
+        assert_eq!(notes, [(1, 60, 0.5), (3, 62, 1.0)]);
+
+        // Nothing is played, so nothing is created.
+        fixture.player.clear_history();
+        fixture.player.start_recording().unwrap();
+        fixture.run_to(5.0);
+        fixture.send(RtCommand::Stop);
+        assert_eq!(fixture.player.arrangement().midi_clips.len(), 2);
+        assert_eq!(fixture.player.history(), (false, false));
+        // Neither if the track is gone.
+        fixture.player.start_recording().unwrap();
+        fixture.inject(&[on(60, 100)]);
+        fixture.run_to(1.0);
+        fixture.edit(EditCommand::RemoveTrack { track_id: 3 });
+        fixture.send(RtCommand::Stop);
+        assert_eq!(fixture.player.arrangement().midi_clips.len(), 1);
+    }
+
+    /// The loop is ignored while recording. Whatever else moves the playhead ends it.
+    #[test]
+    fn the_playhead_never_jumps_while_recording() {
+        let mut fixture = player(&[8_000]);
+        fixture.add_synth(1, true);
+        fixture.edit(EditCommand::SetLoopRange {
+            start: 0.0,
+            end: 1.0,
+        });
+        fixture.settle();
+        fixture.send(RtCommand::SetLoop(true));
+        fixture.player.start_recording().unwrap();
+        fixture.run_to(0.5);
+        fixture.inject(&[on(60, 100)]);
+        fixture.run_to(2.0);
+        let now = fixture.run();
+        assert!(now.looping && now.recording && now.position > 8_000);
+        fixture
+            .player
+            .engine_mut()
+            .send(RtCommand::StopRecord)
+            .unwrap();
+        // Back into the loop.
+        assert!(fixture.run().position < 4_000);
+        fixture.player.update_recording().unwrap();
+        let (start, length, notes) = fixture.recorded();
+        assert_eq!((start, length), (0.0, 2.025));
+        assert_eq!(notes, [(60, 100, 0.5, 1.525)]);
+        fixture.player.undo().unwrap();
+
+        for jump in [RtCommand::Seek(16_000), RtCommand::Stop] {
+            fixture.send(RtCommand::Pause);
+            fixture.send(RtCommand::Seek(4_000));
+            fixture.player.start_recording().unwrap();
+            fixture.inject(&[on(60, 100)]);
+            fixture.run_to(1.5);
+            fixture.send(jump);
+            assert_eq!(fixture.recorded().1, 0.5);
+            assert!(!fixture.run().recording);
+            fixture.player.undo().unwrap();
+        }
+        fixture.send(RtCommand::Stop);
+        fixture.player.start_recording().unwrap();
+        fixture.inject(&[on(60, 100)]);
+        fixture.run_to(1.5);
+        fixture.edit(EditCommand::SetBpm { bpm: 60.0 });
+        let now = fixture.run();
+        assert!(now.playing && !now.recording);
+        fixture.player.update_recording().unwrap();
+        assert_eq!(fixture.recorded().1, 1.5);
+    }
+
+    #[test]
+    fn instruments_stay_while_the_arrangement_changes() {
+        let mut fixture = player(&[8_000, 16_000]);
+        fixture.add_synth(1, true);
+        fixture.add_synth(2, false);
+        let instances = |fixture: &Fixture| -> Vec<(u64, u64)> {
+            let instruments = fixture.player.instruments.iter();
+            instruments.map(|(id, i)| (*id, i.instance)).collect()
+        };
+        let before = instances(&fixture);
+        assert_eq!(before.len(), 2);
+        fixture.play();
+        for step in 0..50 {
+            fixture.inject(&[on(60, 100)]);
+            // It is there in every single block, and starts to sound at once.
+            assert!(fixture.run().peak > 0.0, "{step}");
+            fixture.inject(&[off(60)]);
+            fixture
+                .player
+                .edit_track(1, |track| track.set_gain(1.0 - step as f32 / 100.0));
+            fixture.player.add_track().unwrap();
+            // The note fades out across the change.
+            assert!(fixture.run().peak > 0.0, "{step}");
+            fixture.player.undo().unwrap();
+            fixture.player.update();
+        }
+        assert_eq!(instances(&fixture), before);
+        fixture.settle();
+
+        // New ones for the new sample rate.
+        fixture.switch().unwrap();
+        fixture.inject(&[on(69, 127)]);
+        let mut sound = Vec::new();
+        for _ in 0..80 {
+            sound.extend(fixture.render());
+        }
+        let crossings = sound.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0);
+        // Half a second of 440 Hz.
+        assert!((218..=221).contains(&crossings.count()));
+
+        // It fades out, and nothing of it is left. The track comes back with a new one.
+        fixture
+            .player
+            .edit_track(1, |track| track.instrument = None);
+        let mut end = fixture.render();
+        end.insert(0, *sound.last().unwrap());
+        let step = largest_step(&end);
+        assert!(step < 0.05 && end[100].abs() < 0.005, "{step}");
+        fixture.settle();
+        assert_eq!(fixture.run().peak, 0.0);
+        assert!(fixture.player.leaving.is_empty());
+        assert_eq!(instances(&fixture).len(), 1);
+        fixture.edit(EditCommand::RemoveTrack { track_id: 2 });
+        fixture.settle();
+        assert!(instances(&fixture).is_empty() && fixture.player.leaving.is_empty());
+        fixture.player.undo().unwrap();
+        fixture.settle();
+        assert_eq!(instances(&fixture).len(), 1);
+    }
+
+    #[test]
+    fn lost_midi_events_are_counted() {
+        let mut fixture = player(&[8_000]);
+        fixture.add_synth(1, true);
+        let events = vec![on(60, 100); MAX_MIDI_QUEUE + 10];
+        fixture.inject(&events);
+        assert_eq!(fixture.run().midi_events_dropped, 10);
+        // The control thread is busy, so the recording does not fit into its queue. The end of
+        // the recording still does.
+        fixture.player.start_recording().unwrap();
+        for _ in 0..3 {
+            fixture.inject(&vec![on(60, 100); 500]);
+            fixture.run();
+        }
+        let lost = fixture.run().midi_events_dropped;
+        assert!(lost > 400, "{lost}");
+        fixture.send(RtCommand::StopRecord);
+        assert_eq!(fixture.recorded().2.len(), 1_510 - lost as usize);
+
+        // What arrives while there is no stream is too old when it starts again.
+        fixture.player.engine_mut().stop().unwrap();
+        fixture.inject(&[on(60, 100)]);
+        fixture.player.engine_mut().start().unwrap();
+        // The notes that were held before fade out.
+        for _ in 0..4 {
+            fixture.settle();
+        }
+        assert_eq!(fixture.run().peak, 0.0);
+        assert!(!fixture.run().midi_input_active);
     }
 
     /// The complete way of an edit in the plugin's own window to the sound and the telemetry.

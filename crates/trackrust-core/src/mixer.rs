@@ -1,11 +1,12 @@
 //! The mixer: tracks, buses and the sends between them, and how they are rendered.
 //!
 //! ```text
-//!  clips ─▶ track plugin ─▶ gain ─▶ pan ─▶ meter ──┬─────────────────────────▶ master
-//!                                                  └▶ send level ─▶ bus         ▲
-//!                                                                    │          │
-//!                                    bus plugin ◀────────────────────┘          │
-//!                                        └─▶ gain ─▶ pan ─▶ meter ──────────────┘
+//!  notes ─▶ instrument ─┐
+//!  clips ───────────────┴▶ track plugin ─▶ gain ─▶ pan ─▶ meter ─┬───────────────────▶ master
+//!                                                                └▶ send level ─▶ bus    ▲
+//!                                                                                  │     │
+//!                          bus plugin ◀────────────────────────────────────────────┘     │
+//!                              └─▶ gain ─▶ pan ─▶ meter ─────────────────────────────────┘
 //! ```
 //!
 //! Every track and every bus goes to the master, whose gain and limiter are in
@@ -31,6 +32,26 @@
 //! While not playing, the values that the user has set apply. The change from one to the other
 //! is a fade as well.
 //!
+//! # Notes
+//!
+//! A track with an [instrument](crate::instrument) has a list of everything that happens in its
+//! MIDI clips: the beginning and the end of each note, in the order of their samples. For each
+//! block, the instrument plays up to the next entry, carries it out, and goes on. So notes are
+//! exact to the sample. A track that cannot be heard does not play any.
+//!
+//! What a MIDI device sends goes to the instruments of all armed tracks, see
+//! [`ArrangementSnapshot::play_live`]. It takes effect at the beginning of the next block, so
+//! its timing is only as exact as a block is long.
+//!
+//! All instruments let go of all notes, wherever they come from, when
+//!
+//! - playback stops, the playhead is moved, or the loop starts over,
+//! - a snapshot takes over from another one. That is after every change to the arrangement,
+//!   including gains and the like. So editing during playback ends the notes that sound.
+//!
+//! A note only begins at its start. If playback starts in the middle of it, or if it was let go,
+//! it is not heard before the next time.
+//!
 //! # How changes reach the audio thread
 //!
 //! The audio thread never sees the [`Arrangement`] itself. For every change, the control
@@ -50,17 +71,19 @@
 //! - Nobody keeps a second reference to a snapshot that has been sent. That is what allows
 //!   the audio thread to write to its buffers: `Arc::get_mut` succeeds without a lock.
 //! - What has to outlive a snapshot moves from the old to the new one when they are swapped,
-//!   see [`ArrangementSnapshot::take_over`]: plugins, which keep their sound, the current
-//!   gains, which fade to the new ones, and the state of the limiter. A plugin that the new
-//!   snapshot does not want stays in the old one and so finds its way back to the control
-//!   thread, which closes it.
+//!   see [`ArrangementSnapshot::take_over`]: plugins, which keep their sound, instruments, whose
+//!   notes fade out, the current gains, which fade to the new ones, and the state of the limiter.
+//!   A plugin or instrument that the new snapshot does not want stays in the old one and so finds
+//!   its way back to the control thread, which closes it.
 //!
-//! So a plugin is never created again because something else has changed: whatever happens to
-//! faders, sends or other strips, the same instance goes along from one snapshot to the next.
+//! So a plugin or instrument is never created again because something else has changed: whatever
+//! happens to faders, sends or other strips, the same instance goes along from one snapshot to
+//! the next.
 //!
 //! The queues are in `trackrust-io`, together with the audio device.
 
 pub mod model;
+mod notes;
 
 use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_4, SQRT_2};
@@ -71,13 +94,16 @@ use crate::arrangement::{
     Arrangement, Clip, DEFAULT_BPM, Track, beats_to_samples, samples_to_beats,
 };
 use crate::automation::{AutomationLane, AutomationTarget};
+use crate::instrument::InstrumentProcessor;
 use crate::master::{Master, MasterChain};
+use crate::midi::MidiEvent;
 use crate::plugin::PluginProcessor;
 
 pub use model::{
     Bus, MAX_BUSES, MAX_DB, MAX_SENDS_PER_TRACK, MAX_SENDS_TOTAL, MAX_TRACKS, MixerError,
     SILENCE_DB, Send, StripId, db_to_gain, gain_to_db,
 };
+use notes::{InstrumentState, NoteEvent, note_events};
 
 /// The most frames that can be rendered at once, and the size of all buffers.
 pub const MAX_BLOCK_FRAMES: usize = 1024;
@@ -136,6 +162,9 @@ pub struct ArrangementSnapshot {
     sample_rate: u32,
     /// The position that continues the last block, if that was played.
     continues_at: Option<usize>,
+    /// The position after the last block and whether that was played, for noticing when
+    /// instruments have to let go of their notes. `None` before the first one.
+    last_block: Option<(usize, bool)>,
     selected: Option<StripId>,
     /// How much of a displayed level is lost per frame.
     level_fall: f32,
@@ -191,7 +220,11 @@ impl ArrangementSnapshot {
                     };
                     Some(SendState::new(send, bus, active_lane(arrangement, target)))
                 });
-                TrackState::new(track, arrangement, clips, sends.collect())
+                let notes = match track.instrument {
+                    Some(_) => note_events(arrangement, track.id, to_samples),
+                    None => Vec::new(),
+                };
+                TrackState::new(track, arrangement, clips, notes, sends.collect())
             })
             .collect();
         let buses = arrangement.buses.iter();
@@ -209,6 +242,7 @@ impl ArrangementSnapshot {
             bpm: arrangement.bpm,
             sample_rate,
             continues_at: None,
+            last_block: None,
             selected: None,
             level_fall: 1.0 / (LEVEL_FALL_SECONDS * sample_rate.max(1) as f32),
         })
@@ -226,6 +260,7 @@ impl ArrangementSnapshot {
             bpm: DEFAULT_BPM,
             sample_rate: 0,
             continues_at: None,
+            last_block: None,
             selected: None,
             level_fall: 1.0,
         }
@@ -260,6 +295,29 @@ impl ArrangementSnapshot {
             .collect()
     }
 
+    /// Puts an instrument on a track, in the same way as a plugin. If it is `leaving`, it fades
+    /// out within one block and has to be missing from the next snapshot.
+    pub fn set_instrument(
+        &mut self,
+        track_id: u64,
+        instance: u64,
+        processor: Option<Box<InstrumentProcessor>>,
+        leaving: bool,
+    ) {
+        let id = StripId::Track(track_id);
+        if let Some(track) = self.tracks.iter_mut().find(|track| track.strip.id == id) {
+            track.instrument = Some(InstrumentState::new(instance, processor, leaving));
+        }
+    }
+
+    /// Takes out every instrument, with its instance number.
+    pub fn take_instruments(&mut self) -> Vec<(u64, Box<InstrumentProcessor>)> {
+        self.tracks
+            .iter_mut()
+            .filter_map(|track| track.instrument.take()?.into_processor())
+            .collect()
+    }
+
     fn strips_mut(&mut self) -> impl Iterator<Item = &mut StripState> {
         let tracks = self.tracks.iter_mut().map(|track| &mut track.strip);
         tracks.chain(self.buses.iter_mut().map(|bus| &mut bus.strip))
@@ -269,8 +327,8 @@ impl ArrangementSnapshot {
         self.strips_mut().find(|strip| strip.id == id)
     }
 
-    /// Continues where `previous` left off. Moves the plugins over that this snapshot wants,
-    /// and stops the others.
+    /// Continues where `previous` left off. Moves the plugins and instruments over that this
+    /// snapshot wants, and stops the other plugins. Instruments let go of all notes.
     ///
     /// Runs on the audio thread: it does not allocate, free, lock, perform I/O or panic.
     pub fn take_over(&mut self, previous: &mut Self) {
@@ -278,6 +336,9 @@ impl ArrangementSnapshot {
             let known = |old: &&mut TrackState| old.strip.id == track.strip.id;
             if let Some(old) = previous.tracks.iter_mut().find(known) {
                 track.strip.take_over(&mut old.strip);
+                if let (Some(new), Some(old)) = (&mut track.instrument, &mut old.instrument) {
+                    new.take_over(old);
+                }
                 for send in &mut track.sends {
                     let known = |old: &&SendState| old.bus_id == send.bus_id;
                     // A new send begins in silence, so that it does not click.
@@ -293,6 +354,7 @@ impl ArrangementSnapshot {
         }
         self.master.take_over(&previous.master);
         self.continues_at = previous.continues_at;
+        self.last_block = previous.last_block;
         previous.stop_plugins();
     }
 
@@ -306,6 +368,47 @@ impl ArrangementSnapshot {
         }
     }
 
+    /// Plays an event from a MIDI device on the instruments of all armed tracks, right before the
+    /// next block, which will be rendered with the same `transport`.
+    ///
+    /// Runs on the audio thread: it does not allocate, lock, perform I/O or panic.
+    pub fn play_live(&mut self, transport: Transport, event: MidiEvent) {
+        // Otherwise this would end notes that have just begun.
+        self.follow(transport);
+        for track in self.tracks.iter_mut().filter(|track| track.armed) {
+            if let Some(instrument) = &mut track.instrument
+                && track.strip.audible
+            {
+                instrument.play(event);
+            }
+        }
+    }
+
+    /// Lets go of all notes if playback has stopped or the playhead has been moved since the
+    /// last block.
+    fn follow(&mut self, transport: Transport) {
+        let Transport {
+            position, playing, ..
+        } = transport;
+        if let Some((expected, was_playing)) = self.last_block
+            && (position != expected || was_playing && !playing)
+        {
+            self.release_notes();
+        }
+        self.last_block = Some((position, playing));
+    }
+
+    /// Lets all instruments go of all notes.
+    ///
+    /// Runs on the audio thread: it does not allocate, lock, perform I/O or panic.
+    pub fn release_notes(&mut self) {
+        for track in &mut self.tracks {
+            if let Some(instrument) = &mut track.instrument {
+                instrument.release();
+            }
+        }
+    }
+
     /// Renders the next block to `master`, which is interleaved stereo and holds at most
     /// [`MAX_BLOCK_FRAMES`]. Returns the position that follows.
     ///
@@ -314,6 +417,7 @@ impl ArrangementSnapshot {
     ///
     /// Runs on the audio thread: it does not allocate, lock, perform I/O or panic.
     pub fn render(&mut self, transport: Transport, master: &mut [f32]) -> usize {
+        self.follow(transport);
         master.fill(0.0);
         let frames = master.len() / 2;
         let mut segments = Segments {
@@ -338,11 +442,11 @@ impl ArrangementSnapshot {
         // Goes through the segments once more to see where they end.
         while segments.next().is_some() {}
         self.continues_at = transport.playing.then_some(segments.position);
+        self.last_block = Some((segments.position, transport.playing));
         segments.position
     }
 
     fn block_time(&self, mut segments: Segments) -> BlockTime {
-        let to_beats = |position| samples_to_beats(position, self.bpm, self.sample_rate);
         let jumped = self.continues_at != Some(segments.position);
         // The loop may start over right away.
         let start = segments
@@ -350,8 +454,8 @@ impl ArrangementSnapshot {
             .map_or(segments.position, |first| first.start);
         while segments.next().is_some() {}
         BlockTime {
-            start: to_beats(start),
-            end: to_beats(segments.position),
+            start: self.beat_at(start),
+            end: self.beat_at(segments.position),
             jumped,
         }
     }
@@ -372,6 +476,11 @@ impl ArrangementSnapshot {
 
     pub fn bpm(&self) -> f64 {
         self.bpm
+    }
+
+    /// The beat that a sample of the arrangement falls on.
+    pub fn beat_at(&self, position: usize) -> f64 {
+        samples_to_beats(position, self.bpm, self.sample_rate)
     }
 
     pub fn track_count(&self) -> usize {
@@ -535,6 +644,16 @@ impl StripState {
         }
     }
 
+    /// Whether the next block can be heard, at least at its beginning. Something that was muted
+    /// just now still has to fade out.
+    fn is_heard(&self) -> Heard {
+        match (self.audible, self.gains) {
+            (true, _) => Heard::Yes,
+            (false, [0.0, 0.0]) => Heard::No,
+            (false, _) => Heard::FadingOut,
+        }
+    }
+
     fn processor_mut(&mut self) -> Option<&mut PluginProcessor> {
         self.plugin.as_mut()?.processor.get_mut().as_deref_mut()
     }
@@ -568,9 +687,22 @@ impl StripState {
     }
 }
 
+/// See [`StripState::is_heard`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Heard {
+    Yes,
+    FadingOut,
+    No,
+}
+
 struct TrackState {
     strip: StripState,
     clips: Vec<ClipState>,
+    /// Whether it gets what MIDI devices send.
+    armed: bool,
+    instrument: Option<InstrumentState>,
+    /// What the instrument plays, in the order of samples.
+    notes: Vec<NoteEvent>,
     sends: Vec<SendState>,
     /// The sum of the clips. Mono, [`MAX_BLOCK_FRAMES`] long.
     input: Vec<f32>,
@@ -581,6 +713,7 @@ impl TrackState {
         track: &Track,
         arrangement: &Arrangement,
         clips: Vec<ClipState>,
+        notes: Vec<NoteEvent>,
         sends: Vec<SendState>,
     ) -> Self {
         let id = StripId::Track(track.id);
@@ -588,6 +721,9 @@ impl TrackState {
         Self {
             strip: StripState::new(id, track.gain, track.pan, audible, arrangement),
             clips,
+            armed: track.armed,
+            instrument: None,
+            notes,
             sends,
             input: vec![0.0; MAX_BLOCK_FRAMES],
         }
@@ -604,6 +740,7 @@ impl TrackState {
         master: &mut [f32],
     ) {
         self.strip.automate(time);
+        let heard = self.strip.is_heard();
         let frames = master.len() / 2;
         let (Some(input), Some(output)) = (
             self.input.get_mut(..frames),
@@ -617,8 +754,18 @@ impl TrackState {
                 clip.add_to(segment, input);
             }
         }
+        let instrument = self.instrument.as_mut();
+        let sound = instrument
+            .and_then(|instrument| instrument.render(input, segments, &self.notes, heard));
         let plugin = self.strip.plugin.as_mut();
-        if let Some(processor) = plugin.and_then(|plugin| plugin.processor.get_mut().as_mut()) {
+        let processor = plugin.and_then(|plugin| plugin.processor.get_mut().as_mut());
+        if let Some(sound) = sound {
+            // Has both sides, unlike clips.
+            match processor {
+                Some(processor) => processor.process_stereo(sound, output),
+                None => output.copy_from_slice(sound),
+            }
+        } else if let Some(processor) = processor {
             processor.process(input, output);
         } else {
             for (sides, sample) in output.as_chunks_mut::<2>().0.iter_mut().zip(input.iter()) {
