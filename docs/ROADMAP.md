@@ -2,7 +2,7 @@ TrackRust — Roadmap
 
 Target version: 0.1
 
-License: GPLv3
+License: GPLv3 or later
 
 Foundation: Rust from scratch; independent of JUCE/Tracktion
 
@@ -274,7 +274,7 @@ Acceptance criteria: A project saved and reopened after an app restart comes bac
 
 M7 — Built-in Instruments (optional)
 
-Status: M7a complete (subtractive synth with parameters, instrument window, automation, saved settings). M7b pending (WAV sampler, hosting of CLAP and VST3 instrument plugins)
+Status: M7a complete (subtractive synth with parameters, instrument window, automation, saved settings). M7b is post-0.1, see there (WAV sampler, hosting of CLAP and VST3 instrument plugins)
 
 Depends on: M5
 
@@ -308,6 +308,8 @@ Acceptance criteria: A MIDI clip can be played through a built-in instrument.
 
 M8 — Polish, Stability, Packaging (0.1.0)
 
+Status: complete
+
 Depends on: M6 (M7 optional)
 
 Goal: Release-ready 0.1.0.
@@ -320,7 +322,7 @@ TrackRustError (Result-based; no panics in the audio thread)
 
 
 
-Callback audit via cargo flamegraph; zero-allocation verification with CountingAllocator
+Callback audit (tests/audio\_path\_audit.rs); zero-allocation verification in debug and release builds (assert\_no\_alloc); benchmark and soak (docs/PERFORMANCE.md)
 
 
 
@@ -331,6 +333,28 @@ GitHub Actions: Windows .msi, macOS .dmg/.zip
 Release tagging, release notes, user guide, known issues
 
 Acceptance criteria: Windows and macOS packages work; no allocation in the audio thread.
+
+Note: The macOS package is built by GitHub Actions only. It has not been tried out on a real Mac.
+
+
+
+Post-0.1
+
+What is planned, in no particular order. Each item becomes a milestone of its own, with its own scope and acceptance criteria.
+
+- M7b: a sampler (load WAV, pitch-shift by MIDI note), and hosting of CLAP and VST3 instrument plugins.
+
+- Audio input recording: selection of the input device, monitoring, and compensation of the latency.
+
+- Automation write, touch and latch: recording the movements of faders and knobs.
+
+- Sub-block (sample-accurate) events for the parameters of plugins.
+
+- Linux packaging, and testing the macOS version on real hardware.
+
+- Full plugin isolation (optional): running loaded plugins out-of-process, so that a crash does not take TrackRust down.
+
+- The placeholders in the window: step clips, folder tracks, a marker system, macros, and the panels for inputs and plugins.
 
 
 
@@ -351,6 +375,8 @@ Loaded plugin crashes	TrackRust goes down with the plugin	Accepted for 0.1: full
 Architectural baggage from TrackNest	Misguided porting	Carry over DSP algorithms and test scenarios, not code
 
 Known Limitations
+
+Recorded milestone by milestone. docs/KNOWN\_ISSUES.md has the same for users, by topic.
 
 As of M1, all in the opt-in ASIO backend:
 

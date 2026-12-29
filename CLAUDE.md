@@ -146,6 +146,13 @@ and `plugin_folders`.
 **Read `docs/ROADMAP.md` before starting each milestone.** It defines the scope
 and acceptance criteria.
 
+Errors (`trackrust-core/src/error.rs`): every module has its own type, and `TrackRustError` wraps them
+where they leave the program's modules, in `main` and in what the control thread reports. A failed
+command becomes a message in the window. Nothing panics because of a file, a device or a command.
+
+`src/measure.rs` measures the audio callback and looks for leaks, with the real control thread but a
+silent device (`audio/meter.rs`). The results are in `docs/PERFORMANCE.md`.
+
 ## Real-time audio safety
 
 These rules apply to the audio callback and everything it calls, including DSP
@@ -161,6 +168,10 @@ code and plugin `process()` calls:
   lock-free channel and log it on another thread.
 - **No panics.** No `unwrap`, `expect`, `panic!`, or indexing that can go out of
   bounds. Handle every failure, falling back to silence.
+
+`trackrust-io/tests/audio_path_audit.rs` reads the source of these files and fails if there is anything
+that can panic. Add new files of the audio path to it, and exceptions only with a reason.
+`rt_safety.rs` aborts if the callback allocates or frees memory, in debug and release builds.
 
 Known exception: cpal's ASIO host takes two brief locks of its own around every
 callback. They are only contended while a stream is opened or closed. Our own code
@@ -180,15 +191,22 @@ takes none.
 ```sh
 cargo build --workspace
 cargo test --workspace                    # includes the real-time safety test
+cargo test --release -p trackrust-io      # the same with optimizations
 cargo test -p trackrust-io -- --ignored   # needs an audio output device
 cargo test -p trackrust-core -- --ignored # runs every installed CLAP and VST3 plugin
 cargo run                                 # WASAPI on Windows
 cargo run -- --headless                   # latency measurement without a window
 cargo run --features asio                 # ASIO, after scripts/setup-asio.ps1
+cargo run --release -- --bench-callback   # see src/measure.rs
+cargo run --release -- --soak 30          # 30 minutes
 ```
 
 The `asio` feature is opt-in and must stay out of the default features. Never commit
 anything under `third_party/`.
+
+Releases: `CHANGELOG.md` needs a section for the version in `Cargo.toml`. Pushing a tag such as `v0.1.0`
+makes `.github/workflows/release.yml` build the packages (`scripts/build-msi.ps1`,
+`scripts/package-macos.sh`) and publish them. Started by hand, it only builds them.
 
 Dependencies are pinned to exact versions in `[workspace.dependencies]` in the
 root `Cargo.toml`; member crates reference them with `<name>.workspace = true`.
