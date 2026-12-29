@@ -366,11 +366,15 @@ As of M4a, in arrangement and mixing:
 
 - No master volume or limiter; multiple loud tracks can clip.
 
-- Loop range exists in the engine, but the UI cannot set it yet.
-
 - The audio device sample rate cannot be changed while clips are loaded; 48 kHz WAV import is blocked while ASIO runs at 44.1 kHz.
 
-- Ctrl+wheel zoom, wheel scrolling and the right-click menu are covered only by automated UI tests, not manual mouse testing.
+As of M4b, in clip editing:
+
+- Gain, pan, mute, solo and plugin changes are not undoable; arrangement edits are.
+
+- Overlapping clips all play, but the newest clip visually hides those underneath.
+
+- Copying clips also writes clip names to the Windows clipboard.
 
 What to Carry Over from TrackNest
 
