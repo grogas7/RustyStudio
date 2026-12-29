@@ -255,6 +255,12 @@ impl TestSynth {
         self.voices = [Voice::default(); Self::VOICES];
     }
 
+    /// How many notes there have been.
+    #[cfg(test)]
+    pub(crate) fn count(&self) -> u64 {
+        self.count
+    }
+
     /// The pitches of the notes that are held, from the lowest to the highest.
     #[cfg(test)]
     pub(crate) fn held(&self) -> Vec<u8> {

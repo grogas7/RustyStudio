@@ -299,10 +299,6 @@ impl Control {
                 self.player.remove_send(track_id, bus_id);
                 Ok(())
             }
-            AudioCommand::SelectStrip { strip } => {
-                self.player.select(strip);
-                Ok(())
-            }
             AudioCommand::ScanPlugins => self.start_scan(),
             AudioCommand::SetTrackPlugin { track_id, plugin } => {
                 self.load_plugin(StripId::Track(track_id), &plugin)

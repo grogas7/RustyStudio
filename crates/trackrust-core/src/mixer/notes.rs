@@ -4,10 +4,10 @@ use crate::arrangement::Arrangement;
 use crate::instrument::InstrumentProcessor;
 use crate::midi::MidiEvent;
 
-use super::{Heard, MAX_BLOCK_FRAMES, Segments};
+use super::{MAX_BLOCK_FRAMES, Segments};
 
 /// The beginning or the end of a note.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) struct NoteEvent {
     /// The sample of the arrangement.
     at: usize,
@@ -17,7 +17,7 @@ pub(super) struct NoteEvent {
     pitch: u8,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum NoteChange {
     Off,
     On { velocity: u8 },
@@ -82,12 +82,14 @@ impl InstrumentState {
         Some((self.instance, self.processor?))
     }
 
-    /// Takes the instrument over from the previous snapshot if it is the same one, and lets go of
-    /// its notes.
-    pub fn take_over(&mut self, old: &mut Self) {
+    /// Takes the instrument over from the previous snapshot if it is the same one. The notes that
+    /// sound go on, unless they are to be `released`.
+    pub fn take_over(&mut self, old: &mut Self, released: bool) {
         if self.instance == old.instance && self.processor.is_none() {
             std::mem::swap(&mut self.processor, &mut old.processor);
-            self.release();
+            if released {
+                self.release();
+            }
         }
     }
 
@@ -111,22 +113,13 @@ impl InstrumentState {
         clips: &[f32],
         segments: Segments,
         notes: &[NoteEvent],
-        heard: Heard,
     ) -> Option<&[f32]> {
         let processor = self.processor.as_mut()?;
-        if heard == Heard::No {
-            // Nothing of it must be left for when the track can be heard again.
-            processor.reset();
-            return None;
-        }
         let sound = self.sound.get_mut(..clips.len() * 2)?;
         sound.fill(0.0);
         let (block, _) = sound.as_chunks_mut::<2>();
         // New notes would only be cut off again.
-        let notes = match heard {
-            Heard::Yes if !self.leaving => notes,
-            _ => &[],
-        };
+        let notes = if self.leaving { &[] } else { notes };
         play(processor, segments, notes, block);
         if self.leaving {
             let step = 1.0 / block.len().max(1) as f32;

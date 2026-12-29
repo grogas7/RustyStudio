@@ -69,9 +69,7 @@ fn arrangement() -> (Arrangement, ClipSamples) {
 }
 
 fn snapshot((arrangement, samples): &(Arrangement, ClipSamples)) -> ArrangementSnapshot {
-    let mut snapshot = ArrangementSnapshot::new(arrangement, samples, RATE).unwrap();
-    snapshot.set_selected(Some(StripId::Track(1)));
-    snapshot
+    ArrangementSnapshot::new(arrangement, samples, RATE).unwrap()
 }
 
 fn with_plugins(
@@ -205,6 +203,9 @@ fn playing_with_midi(
     let (writer, telemetry) = telemetry_channel();
     let (keyboard, midi) = midi_input_channel();
     let mut engine = PlaybackEngine::new(Box::new(backend), snapshot, writer, midi);
+    engine
+        .send(RtCommand::SelectStrip(StripId::Track(1)))
+        .unwrap();
     engine.start().unwrap();
     engine.send(RtCommand::Play).unwrap();
     let callback = captured.lock().unwrap().take().expect("engine started");
@@ -315,11 +316,13 @@ fn the_whole_mixer_does_not_allocate() {
     let snapshot = |input: &(Arrangement, ClipSamples), processor| {
         let mut snapshot = ArrangementSnapshot::new(&input.0, &input.1, RATE).unwrap();
         snapshot.set_plugin(StripId::Bus(1), 7, processor);
-        snapshot.set_selected(Some(StripId::Bus(1)));
         snapshot
     };
     let (mut engine, mut callback, mut telemetry) = playing(snapshot(&input, Some(processor)));
     engine.send(RtCommand::SetLoop(true)).unwrap();
+    engine
+        .send(RtCommand::SelectStrip(StripId::Bus(1)))
+        .unwrap();
     let mut out = [0.0_f32; FRAMES * 2];
     assert_no_alloc(|| {
         for _ in 0..CALLS {
@@ -438,7 +441,6 @@ fn automation_does_not_allocate() {
         for ((strip, instance), plugin) in strips.into_iter().zip(7..).zip(plugins) {
             snapshot.set_plugin(strip, instance, plugin);
         }
-        snapshot.set_selected(Some(strips[0]));
         snapshot
     };
     let plugins = [Some(clap_processor), Some(vst3_processor)];
@@ -563,7 +565,6 @@ fn midi_does_not_allocate() {
         let mut snapshot = ArrangementSnapshot::new(&input.0, &input.1, RATE).unwrap();
         snapshot.set_plugin(StripId::Track(1), 7, plugin);
         snapshot.set_instrument(1, 8, synth, leaving);
-        snapshot.set_selected(Some(StripId::Track(1)));
         snapshot
     };
     input.0.tracks[0].instrument = Some(InstrumentRef::TestSynth);
@@ -633,6 +634,7 @@ fn midi_does_not_allocate() {
         for command in [
             RtCommand::StopRecord,
             RtCommand::Seek(call as u64 * 10),
+            RtCommand::SelectStrip(StripId::Track(1 + call as u64 % 3)),
             match call % 4 {
                 0 => RtCommand::Pause,
                 1 => RtCommand::Record,

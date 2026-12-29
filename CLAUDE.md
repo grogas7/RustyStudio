@@ -88,7 +88,11 @@ the track's plugin. `InstrumentProcessor` moves from snapshot to snapshot like a
 processor, but has no other half on the control thread. `mixer/notes.rs` plays the notes, exact to
 the sample.
 
-- **All notes are let go of** when playback stops, jumps or loops, and with every new snapshot.
+- **All notes are let go of** when playback stops, jumps or loops. With a new snapshot, only the
+  tracks whose clips or instrument have changed do so. Each track has a hash of these, so it does
+  not matter which command it was. Everything else, such as faders, must not interrupt a note.
+- **The selected track is not a part of the snapshot.** It only matters to the telemetry, so it goes
+  to the callback as an `RtCommand`.
 - **MIDI input is only as exact as a block**, and so is recording. The callback plays an event at
   the start of the next block and reports it with that beat, see `engine.rs`.
   `player/recording.rs` makes clips of it, which are an edit like any other.

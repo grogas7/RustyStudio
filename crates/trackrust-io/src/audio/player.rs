@@ -72,7 +72,6 @@ pub struct Player {
     leaving: Leaving,
     /// Plugins that are not wanted any more, until the audio thread has given them back.
     closing: Vec<LoadedPlugin>,
-    selected: Option<StripId>,
     /// Whether the engine still plays an older version of the arrangement.
     snapshot_outdated: bool,
     /// See [`take_arrangement_changed`](Self::take_arrangement_changed).
@@ -144,7 +143,6 @@ impl Player {
             instruments: BTreeMap::new(),
             leaving: Leaving::default(),
             closing: Vec::new(),
-            selected: None,
             snapshot_outdated: true,
             arrangement_changed: true,
             next_track_id: INITIAL_TRACKS + 1,
@@ -467,13 +465,6 @@ impl Player {
         }
     }
 
-    /// Chooses the track or bus whose plugin is part of the telemetry.
-    pub fn select(&mut self, strip: StripId) {
-        self.selected = Some(strip);
-        self.snapshot_outdated = true;
-        self.sync();
-    }
-
     /// Adds a WAV file to a track and returns the ID of the new clip. The file has to have
     /// the device's sample rate, if a device is open.
     pub fn import_clip(
@@ -727,7 +718,6 @@ impl Player {
         self.update_instruments(sample_rate);
         let arrangement = self.leaving.with_what_fades(&self.arrangement);
         let mut snapshot = ArrangementSnapshot::new(&arrangement, &self.samples, sample_rate)?;
-        snapshot.set_selected(self.selected);
         for (track_id, instrument) in &mut self.instruments {
             let processor = instrument.processor.take();
             snapshot.set_instrument(*track_id, instrument.instance, processor, false);
@@ -1000,7 +990,7 @@ mod tests {
     use trackrust_core::edit::{Clipboard, EditError};
     use trackrust_core::master::LIMITER_CEILING;
     use trackrust_core::message::{Telemetry, TelemetryReader, telemetry_channel};
-    use trackrust_core::midi::{MAX_MIDI_QUEUE, MIN_NOTE_BEATS, MidiEvent};
+    use trackrust_core::midi::{MAX_MIDI_QUEUE, MIN_NOTE_BEATS, MidiEvent, MidiNote};
     use trackrust_core::mixer::{MAX_BUSES, MAX_TRACKS};
     use trackrust_core::plugin::test_plugin::{self, GAIN_ID};
     #[cfg(windows)]
@@ -1059,10 +1049,15 @@ mod tests {
 
         /// Runs a callback of 100 frames and returns the left side.
         fn render(&mut self) -> Vec<f32> {
+            self.render_sides()[0].clone()
+        }
+
+        /// The same for both sides.
+        fn render_sides(&mut self) -> [Vec<f32>; 2] {
             let mut out = [0.0; 200];
             let mut callback = self.running.lock().unwrap();
             callback.as_mut().expect("running")(&mut out);
-            out.chunks(2).map(|frame| frame[0]).collect()
+            [0, 1].map(|side| out.chunks(2).map(|frame| frame[side]).collect())
         }
 
         fn switch(&mut self) -> Result<(), AudioError> {
@@ -1088,6 +1083,12 @@ mod tests {
 
         fn edit(&mut self, command: EditCommand) {
             self.player.edit(&command).unwrap();
+        }
+
+        /// Lets the telemetry report the plugin of a track or bus.
+        fn select(&mut self, strip: StripId) {
+            let command = RtCommand::SelectStrip(strip);
+            self.player.engine_mut().send(command).unwrap();
         }
 
         /// Lets the audio thread catch up with all changes and give back what it has retired.
@@ -1514,7 +1515,7 @@ mod tests {
             .player
             .set_plugin_param(OnTrack(1), GAIN_ID, 0.5)
             .unwrap();
-        fixture.player.select(OnTrack(1));
+        fixture.select(OnTrack(1));
         let now = fixture.run();
         assert_near(now.peak, centred(0.25));
         assert_eq!(
@@ -1522,7 +1523,7 @@ mod tests {
             (Some(OnTrack(1)), &[0.5][..])
         );
 
-        fixture.player.select(OnTrack(3));
+        fixture.select(OnTrack(3));
         fixture.run();
         let now = fixture.run();
         assert_eq!(
@@ -1613,7 +1614,7 @@ mod tests {
                 .set_plugin_param(strip, GAIN_ID, gain)
                 .unwrap();
         }
-        fixture.player.select(OnBus(1));
+        fixture.select(OnBus(1));
         fixture.settle();
         let now = fixture.run();
         // The test plugin halves the right side, so the left one is louder.
@@ -1792,7 +1793,7 @@ mod tests {
         fixture.add_clip(1, 0.4, 8_000);
         fixture.install(OnTrack(1), 8_000);
         fixture.player.clear_history();
-        fixture.player.select(OnTrack(1));
+        fixture.select(OnTrack(1));
         fixture.play();
         let peak = |fixture: &mut Fixture| {
             fixture.settle();
@@ -1903,7 +1904,7 @@ mod tests {
     fn plugins_follow_the_sample_rate() {
         let mut fixture = player(&[8_000, 16_000, 1]);
         fixture.install(OnTrack(1), 8_000);
-        fixture.player.select(OnTrack(1));
+        fixture.select(OnTrack(1));
         fixture
             .player
             .set_plugin_param(OnTrack(1), GAIN_ID, 0.5)
@@ -2229,6 +2230,170 @@ mod tests {
         assert_eq!(instances(&fixture).len(), 1);
     }
 
+    /// A player with two instruments that play a long note each, the first one on the left and
+    /// the second one on the right. The clips have the IDs 1 and 2.
+    fn playing_two_notes() -> Fixture {
+        let mut fixture = player(&[8_000]);
+        fixture.player.edit_master(|master| master.limiter = false);
+        for (track_id, pan, pitch) in [(1, -1.0, 60), (2, 1.0, 67)] {
+            fixture.add_synth(track_id, false);
+            fixture
+                .player
+                .edit_track(track_id, |track| track.set_pan(pan));
+            fixture.edit(EditCommand::AddMidiClip {
+                track_id,
+                start_beat: 0.0,
+                length_beats: 16.0,
+                name: String::new(),
+            });
+            fixture.edit(EditCommand::AddNote {
+                clip_id: track_id,
+                note: MidiNote {
+                    pitch,
+                    velocity: 127,
+                    start_beat: 0.0,
+                    length_beats: 16.0,
+                    channel: 0,
+                },
+            });
+        }
+        fixture.add_bus();
+        fixture.settle();
+        fixture.player.clear_history();
+        fixture.settle();
+        fixture.play();
+        fixture.run_to(0.5);
+        fixture
+    }
+
+    fn rms(sound: &[f32]) -> f32 {
+        let sum: f32 = sound.iter().map(|sample| sample * sample).sum();
+        (sum / sound.len() as f32).sqrt()
+    }
+
+    /// How much louder a sound is than another one, in decibels.
+    fn louder(sound: &[f32], reference: &[f32]) -> f32 {
+        20.0 * (rms(sound) / rms(reference)).log10()
+    }
+
+    /// Every step of a fader is a snapshot of its own. Compares what is heard with the same notes
+    /// without anybody touching a fader.
+    #[test]
+    fn dragging_a_fader_does_not_cut_notes() {
+        let mut reference = playing_two_notes();
+        let mut fixture = playing_two_notes();
+        // Without the sends, so that only the faders matter.
+        for fixture in [&mut reference, &mut fixture] {
+            fixture.player.remove_send(1, 1);
+            fixture.settle();
+        }
+        // The fader of another track, and everything about a bus.
+        for step in 0..60 {
+            let part = step as f32 / 60.0;
+            let player = &mut fixture.player;
+            match step % 4 {
+                0 => player.edit_track(3, |track| track.set_gain(part)),
+                1 => player.edit_bus(1, |bus| bus.set_gain_db(-part)),
+                2 => player.edit_bus(1, |bus| bus.mute = !bus.mute),
+                _ => player.edit_track(4, |track| track.set_pan(part)),
+            }
+            assert_eq!(fixture.render_sides(), reference.render_sides(), "{step}");
+            fixture.player.update();
+        }
+        // Its own fader changes the level by as much as it says, and nothing else.
+        for step in 1..=60 {
+            let gain = 1.0 - step as f32 / 100.0;
+            fixture.player.edit_track(1, |track| track.set_gain(gain));
+            let [left, right] = fixture.render_sides();
+            let [expected_left, expected_right] = reference.render_sides();
+            let change = louder(&left, &expected_left) - 20.0 * gain.log10();
+            assert!(change.abs() < 0.5, "{change} dB at {gain}");
+            assert_eq!(right, expected_right, "{step}");
+            fixture.player.update();
+        }
+        // The master at last, and back again.
+        for gain in [0.9, 0.8, 0.9, 1.0] {
+            fixture.player.edit_master(|master| master.set_gain(gain));
+            fixture.player.edit_track(1, |track| track.set_gain(1.0));
+            fixture.settle();
+            reference.settle();
+        }
+        let [left, right] = fixture.render_sides();
+        let [expected_left, expected_right] = reference.render_sides();
+        assert!(louder(&left, &expected_left).abs() < 0.01);
+        assert!(louder(&right, &expected_right).abs() < 0.01);
+    }
+
+    /// Choosing a track does not even take a new snapshot.
+    #[test]
+    fn selecting_a_track_does_not_cut_notes() {
+        let mut reference = playing_two_notes();
+        let mut fixture = playing_two_notes();
+        for fixture in [&mut reference, &mut fixture] {
+            fixture.install(OnTrack(3), 8_000);
+            fixture.settle();
+        }
+        fixture.player.take_arrangement_changed();
+        for strip in [OnTrack(3), OnTrack(2), OnBus(1), OnTrack(1), OnTrack(3)] {
+            fixture.select(strip);
+            fixture.player.update();
+            // The queue for snapshots is still empty, and there is nothing to be sent.
+            assert!(fixture.player.engine_mut().is_ready_for_snapshot());
+            assert!(!fixture.player.snapshot_outdated);
+            assert_eq!(fixture.render_sides(), reference.render_sides());
+            // The telemetry follows at once.
+            let now = *fixture.telemetry.read();
+            let expected = Some(strip).filter(|strip| *strip == OnTrack(3));
+            assert_eq!(now.plugin_strip, expected);
+        }
+        assert!(!fixture.player.take_arrangement_changed());
+
+        // It stays the same when the stream is opened again.
+        fixture.player.engine_mut().stop().unwrap();
+        fixture.player.engine_mut().start().unwrap();
+        assert_eq!(fixture.run().plugin_strip, Some(OnTrack(3)));
+    }
+
+    #[test]
+    fn editing_a_clip_only_ends_the_notes_of_its_track() {
+        let mut reference = playing_two_notes();
+        let mut fixture = playing_two_notes();
+        let resize = |clip_id| EditCommand::ResizeNote {
+            clip_id,
+            note_index: 0,
+            length_beats: 15.0,
+        };
+        // An edit and undoing it, on one track after the other.
+        for (side, clip_id) in [(0, 1), (1, 2)] {
+            for undone in [false, true] {
+                // Starts the note again.
+                for fixture in [&mut reference, &mut fixture] {
+                    fixture.send(RtCommand::Stop);
+                    fixture.play();
+                    fixture.run_to(0.5);
+                }
+                if undone {
+                    fixture.player.undo().unwrap();
+                } else {
+                    fixture.edit(resize(clip_id));
+                }
+                // The notes that end fade out within a tenth of a second.
+                for block in 0..12 {
+                    let (sound, expected) = (fixture.render_sides(), reference.render_sides());
+                    // Panning lets a tiny bit of the other track through.
+                    let mut other = sound[1 - side].iter().zip(&expected[1 - side]);
+                    let is_same = other.all(|(a, b)| (a - b).abs() < 1e-6);
+                    assert!(is_same, "{clip_id} {block}");
+                    if block > 8 {
+                        assert!(rms(&sound[side]) < 1e-6, "{clip_id} {block}");
+                        assert!(rms(&expected[side]) > 0.1);
+                    }
+                    fixture.player.update();
+                }
+            }
+        }
+    }
+
     #[test]
     fn lost_midi_events_are_counted() {
         let mut fixture = player(&[8_000]);
@@ -2268,7 +2433,7 @@ mod tests {
         fixture.add_clip(2, 0.5, 8_000);
         let (slot, processor) = vst3_test_plugin::slot(8_000, MAX_BLOCK_FRAMES);
         fixture.player.install_plugin(OnTrack(2), slot, processor);
-        fixture.player.select(OnTrack(2));
+        fixture.select(OnTrack(2));
         fixture.play();
         fixture.run();
         fixture.player.update();

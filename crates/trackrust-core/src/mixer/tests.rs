@@ -761,15 +761,11 @@ mod plugins {
 
         // The same instance again: it moves over with its parameters.
         let mut second = with_plugin(&input, 5, None);
-        second.set_selected(Some(StripId::Track(1)));
         second.take_over(&mut first);
         assert!(first.take_plugins().is_empty());
         assert_eq!(left(&mut second, 0, false).0, [0.3; 2]);
-        let (strip, plugin) = second.selected_plugin().unwrap();
-        assert_eq!(
-            (strip, plugin.params().values()[0]),
-            (StripId::Track(1), 0.5)
-        );
+        let plugin = second.plugin(StripId::Track(1)).unwrap();
+        assert_eq!(plugin.params().values()[0], 0.5);
 
         // Another instance: the first one stays behind, to be closed.
         let (other_slot, processor) = test_plugin::slot::<2>(RATE, MAX_BLOCK_FRAMES);
@@ -783,7 +779,7 @@ mod plugins {
         // No plugin at all.
         let mut fourth = snapshot(&input);
         fourth.take_over(&mut third);
-        assert!(fourth.selected_plugin().is_none());
+        assert!(fourth.plugin(StripId::Track(1)).is_none());
         other_slot.close(third.take_plugins().remove(0).1);
     }
 
@@ -844,9 +840,8 @@ mod plugins {
             assert_near(steady::<4>(&mut next), [expected, 0.0]);
             current = next;
         }
-        current.set_selected(Some(StripId::Bus(1)));
-        let (strip, plugin) = current.selected_plugin().unwrap();
-        assert_eq!((strip, plugin.params().values()[0]), (StripId::Bus(1), 2.0));
+        let plugin = current.plugin(StripId::Bus(1)).unwrap();
+        assert_eq!(plugin.params().values()[0], 2.0);
 
         // Without the bus, its plugin stays behind.
         input.0.remove_bus(1).unwrap();

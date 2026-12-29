@@ -97,7 +97,8 @@ which becomes a clip on each of them.
 - The timing of what is played and recorded is as exact as a buffer of the audio device is long.
 - Only notes and their velocity count, no controllers, pitch bend or sustain pedal.
 - The loop is ignored while recording. Moving the playhead or changing the tempo ends a recording.
-- Changing anything while playing lets go of the notes that sound, also in the mixer.
+- Editing the clips of a track while playing ends the notes that sound on it, and so does changing
+  the tempo. Other tracks go on, and nothing in the mixer interrupts a note.
 
 ### Timeline
 

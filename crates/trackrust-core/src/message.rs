@@ -186,6 +186,8 @@ impl AudioCommand {
             Self::StopRecord => Some(RtCommand::StopRecord),
             Self::SetLoop(looping) => Some(RtCommand::SetLoop(*looping)),
             Self::Seek(frame) => Some(RtCommand::Seek(*frame)),
+            // No part of a snapshot, because it changes nothing about the sound.
+            Self::SelectStrip { strip } => Some(RtCommand::SelectStrip(*strip)),
             // Needs an armed track.
             Self::StartRecord => None,
             Self::SetBufferSize(_)
@@ -218,7 +220,6 @@ impl AudioCommand {
             | Self::AddSend { .. }
             | Self::SetSend { .. }
             | Self::RemoveSend { .. }
-            | Self::SelectStrip { .. }
             | Self::SetTrackPlugin { .. }
             | Self::ClearTrackPlugin { .. }
             | Self::SetBusPlugin { .. }
@@ -243,6 +244,8 @@ pub enum RtCommand {
     Seek(u64),
     /// Lets go of all notes, because nobody is left who would do it.
     ReleaseNotes,
+    /// See [`AudioCommand::SelectStrip`].
+    SelectStrip(StripId),
 }
 
 /// An audio output API.
@@ -665,6 +668,12 @@ mod tests {
             (AudioCommand::StopRecord, RtCommand::StopRecord),
             (AudioCommand::SetLoop(true), RtCommand::SetLoop(true)),
             (AudioCommand::Seek(7), RtCommand::Seek(7)),
+            (
+                AudioCommand::SelectStrip {
+                    strip: StripId::Bus(3),
+                },
+                RtCommand::SelectStrip(StripId::Bus(3)),
+            ),
         ];
         let (mut sender, mut receiver) = rt_command_channel();
         for (command, _) in &commands {
