@@ -6,9 +6,12 @@
 //!                                  first track
 //! trackrust --headless [file.wav]  measure latency without a window
 //! trackrust --scan-plugin <file>   print what a plugin file contains, see `PluginScan`
+//! trackrust --bench-callback       measure the audio callback, see `measure`
+//! trackrust --soak                 look for memory leaks, see `measure`
 //! ```
 
 mod headless;
+mod measure;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -28,6 +31,16 @@ fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1).peekable();
     let scan = args.next_if(|arg| arg == SCAN_ARGUMENT).is_some();
     let headless = args.next_if(|arg| arg == "--headless").is_some();
+    let benchmark = args.next_if(|arg| arg == "--bench-callback").is_some();
+    let soak = args.next_if(|arg| arg == "--soak").is_some();
+    if benchmark || soak {
+        let args: Vec<_> = args.map(|arg| arg.to_string_lossy().into_owned()).collect();
+        return finish(if soak {
+            measure::run_soak(&args)
+        } else {
+            measure::run_benchmark(&args)
+        });
+    }
     let path = args.next().map(PathBuf::from);
 
     let result = if scan {
@@ -38,6 +51,10 @@ fn main() -> ExitCode {
     } else {
         run_window(path)
     };
+    finish(result)
+}
+
+fn finish(result: Result<(), TrackRustError>) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -61,6 +78,7 @@ fn run_window(path: Option<PathBuf>) -> Result<(), TrackRustError> {
         midi_input: settings.midi_input.clone(),
         preferences: settings.preferences(),
         recovery: folders.as_ref().map(AppFolders::recovery),
+        meter: None,
     };
     let (command_sender, command_receiver) = command_channel();
     let (event_sender, event_receiver) = event_channel();

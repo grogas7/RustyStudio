@@ -14,7 +14,7 @@ use trackrust_core::plugin::{self, PluginDescriptor, PluginScan};
 use trackrust_core::project::PROJECT_EXTENSION;
 use trackrust_core::recovery::Recovery;
 
-use super::{AudioError, Player, PluginStatus};
+use super::{AudioError, CallbackMeter, Player, PluginStatus};
 
 /// How often to let plugins and drivers do their work on the control thread. Commands do
 /// not wait for this.
@@ -38,6 +38,8 @@ pub struct StartOptions {
     pub preferences: Preferences,
     /// The folder for autosaved copies. Without one, nothing is autosaved.
     pub recovery: Option<PathBuf>,
+    /// Plays to this instead of opening a device, so that nobody hears anything.
+    pub meter: Option<CallbackMeter>,
 }
 
 /// Starts the control thread. It opens an arrangement with a few empty tracks, or a project, and
@@ -56,8 +58,14 @@ pub fn spawn_control_thread(
 ) -> Result<JoinHandle<()>, TrackRustError> {
     let thread = thread::Builder::new().name("audio-control".into());
     let thread = thread.spawn(move || {
+        let player = match options.meter.clone() {
+            Some(meter) => {
+                Player::with_backends(telemetry, Box::new(move |_| Ok(Box::new(meter.device()))))
+            }
+            None => Player::new(telemetry),
+        };
         let mut control = Control {
-            player: Player::new(telemetry),
+            player,
             events,
             scan: None,
             history: (false, false),
@@ -633,6 +641,7 @@ mod tests {
             file: Some(path.clone()),
             backend: Some("Nonsense".into()),
             buffer_frames: Some(1),
+            meter: None,
             midi_input: Some("Nobody's keyboard".into()),
             preferences: Preferences::default(),
             recovery: Some(folder.join("recovery")),

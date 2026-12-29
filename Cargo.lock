@@ -3807,6 +3807,7 @@ name = "trackrust"
 version = "0.1.0"
 dependencies = [
  "eframe",
+ "hound",
  "trackrust-core",
  "trackrust-io",
  "trackrust-ui",

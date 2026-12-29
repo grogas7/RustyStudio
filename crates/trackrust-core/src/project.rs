@@ -240,8 +240,6 @@ fn tidy(arrangement: &mut Arrangement) -> Result<(), String> {
     arrangement.midi_clips.sort_by_key(|clip| clip.id);
     arrangement.automation.sort_by_key(|lane| lane.target);
     arrangement.set_loop_range(arrangement.loop_range);
-    // Without any clips, there is no highest ID to begin after.
-    arrangement.unused_clip_id = arrangement.next_clip_id().max(1);
 
     for track in &mut arrangement.tracks {
         track.set_gain(track.gain);
@@ -274,7 +272,11 @@ fn tidy(arrangement: &mut Arrangement) -> Result<(), String> {
     }
     check_mixer(arrangement)?;
     check_clips(arrangement)?;
-    check_automation(arrangement)
+    check_automation(arrangement)?;
+    // Without any clips, there is no highest ID to begin after. Only once it is certain that there
+    // is room for more.
+    arrangement.unused_clip_id = arrangement.next_clip_id().max(1);
+    Ok(())
 }
 
 fn check(is_valid: bool, what: &str) -> Result<(), String> {

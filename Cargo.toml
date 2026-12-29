@@ -70,6 +70,8 @@ trackrust-core.workspace = true
 trackrust-io.workspace = true
 trackrust-ui.workspace = true
 eframe.workspace = true
+# Writes the files that --bench-callback and --soak play.
+hound.workspace = true
 
 [dev-dependencies]
 # For the VST3 plugin in examples/, which the tests scan.

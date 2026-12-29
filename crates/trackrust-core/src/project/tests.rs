@@ -294,6 +294,8 @@ fn nonsense_is_refused() {
         ("track_id: 1", "track_id: 3"),
         // The two clips.
         ("id: 6", "id: 4"),
+        // There would be no ID for the next one.
+        ("id: 6", "id: 18446744073709551615"),
         ("bus_id: 2", "bus_id: 3"),
         ("start_beat: 4.0", "start_beat: -4.0"),
         ("length_beats: 2.5", "length_beats: 0.0"),
@@ -415,4 +417,63 @@ fn projects_without_settings_for_instruments_have_the_defaults() {
     assert_eq!((params.sustain, params.gain), (0.7, 0.35));
     // Defaults are not written at all, so the other track has none.
     assert_eq!(text.matches("instrument_params").count(), 1);
+}
+
+/// Files can be damaged in any way. Whatever comes out of one can be used, or it is an error, but
+/// nothing panics.
+#[test]
+fn no_damage_leads_to_a_panic() {
+    const NUMBERS: [&str; 8] = [
+        "-1",
+        "NaN",
+        "inf",
+        "1e308",
+        "0",
+        "18446744073709551615",
+        "None",
+        "\"",
+    ];
+    let text = text();
+    // Not really random, so that it is the same every time.
+    let mut state = 1_u64;
+    let mut random = |below: usize| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        (state >> 33) as usize % below.max(1)
+    };
+    let (mut opened, mut refused) = (0, 0);
+    for _ in 0..3000 {
+        let mut damaged: Vec<char> = text.chars().collect();
+        for _ in 0..=random(2) {
+            let at = random(damaged.len());
+            let end = (at + random(60)).min(damaged.len());
+            match random(4) {
+                0 => damaged.truncate(at.max(1)),
+                1 => drop(damaged.drain(at..end)),
+                2 => {
+                    let part = damaged[at..end].to_vec();
+                    damaged.splice(at..at, part);
+                }
+                _ => {
+                    let is_digit = |place: &usize| damaged[*place].is_ascii_digit();
+                    let Some(start) = (at..damaged.len()).find(is_digit) else {
+                        continue;
+                    };
+                    let length = damaged[start..].iter().take_while(|c| c.is_ascii_digit());
+                    let end = start + length.count();
+                    damaged.splice(start..end, NUMBERS[random(NUMBERS.len())].chars());
+                }
+            }
+        }
+        match Project::parse(&damaged.iter().collect::<String>()) {
+            Ok(project) => {
+                opened += 1;
+                assert!(project.arrangement.end_beat().is_finite());
+                assert!(project.arrangement.next_clip_id() > 0);
+            }
+            Err(_) => refused += 1,
+        }
+    }
+    assert!(opened > 100 && refused > 1000, "{opened}, {refused}");
 }
