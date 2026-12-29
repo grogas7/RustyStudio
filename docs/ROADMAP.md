@@ -274,6 +274,8 @@ Acceptance criteria: A project saved and reopened after an app restart comes bac
 
 M7 — Built-in Instruments (optional)
 
+Status: M7a complete (subtractive synth with parameters, instrument window, automation, saved settings). M7b pending (WAV sampler, hosting of CLAP and VST3 instrument plugins)
+
 Depends on: M5
 
 Goal: Turn TrackRust into a full production tool.
@@ -430,8 +432,6 @@ As of M5c, in MIDI:
 
 - A note that begins before the playhead is not heard when playback starts in the middle of it.
 
-- The Test Synth is the only instrument. It has no editor and no parameters, so there is nothing to automate. Hosting instrument plugins and more built-in instruments are M7.
-
 - Choosing an instrument and arming a track are not undoable, like all settings of a track. Undoing "Insert new MIDI clip" leaves the instrument on the track.
 
 - Only the MIDI editor or the mixer can be open at a time.
@@ -483,3 +483,17 @@ As of M6, in projects and settings:
 - The autosave interval is 120 seconds by default and can be changed in Settings. All projects that were never saved share a single autosaved copy.
 
 - There are no project templates, and no migration of older versions, because version 1 is the first one.
+
+As of M7a, in instruments:
+
+- The TrackRust Synth is the only instrument. A sampler and the hosting of instrument plugins are M7b.
+
+- The synth has one oscillator for each of its 16 voices: no unison, no sub-oscillator, and no control over the polyphony. Both sides are the same.
+
+- The waveform is discrete, without a continuous morph. Automation between two waveforms goes through those in between, one after the other.
+
+- The filter is a simple low-pass for each voice (12 dB per octave). It has no envelope of its own and does not follow the pitch.
+
+- The parameters of instruments are not undoable, like the settings of tracks and plugins. Removing an instrument also removes its settings and its automation, and that removal is not undoable either.
+
+- There is no preset system yet.
