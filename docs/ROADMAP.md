@@ -200,6 +200,8 @@ Acceptance criteria: Multiple clips can be imported and edited; undo/redo works.
 
 M5 — Mixer, Routing, Automation, MIDI
 
+Status: complete (M5a, M5b and M5c)
+
 Depends on: M4
 
 Goal: Multi-track mix, sends/returns, automation, MIDI recording and piano roll.
@@ -228,7 +230,7 @@ egui: piano roll (note editing), mixer panel (channel strips, VU meters)
 
 Acceptance criteria: A multi-track mix can be built with automation and MIDI.
 
-Note: M5 is done in three parts. M5a has the mixer panel, buses, sends and channel strips. M5b has parameter automation. M5c has MIDI input, MIDI clips, MIDI recording, the piano roll and a minimal built-in test synth.
+Note: M5 was done in three parts, all of them complete. M5a has the mixer panel, buses, sends and channel strips. M5b has parameter automation. M5c has MIDI input, MIDI clips, MIDI recording, the piano roll and a minimal built-in test synth.
 
 Note: Automation is only read during playback in 0.1. Curves are drawn and edited by hand. Recording the movements of faders and knobs as automation (write, touch, latch) is out of scope.
 
@@ -392,9 +394,7 @@ As of M4c, in the application shell, settings and master:
 
 - File New, Open, Save and Save As are disabled until M6.
 
-- MIDI, step clip and input items are disabled placeholders until M5c.
-
-- The Record button in the transport bar is a disabled placeholder until M5c.
+- Step clips, folder tracks, macros and the panels for inputs and plugins are disabled placeholders.
 
 As of M5a, in the mixer:
 
@@ -419,6 +419,28 @@ As of M5b, in automation:
 - Automation stays where it is when clips are moved, copied or deleted.
 
 - Removing a plugin, bus or send also removes its automation, and that removal is not undoable.
+
+As of M5c, in MIDI:
+
+- The timing resolution of MIDI input and recording is one audio block. Notes in clips are played exactly to the sample.
+
+- Notes and velocity only: controllers (CC), pitch bend and the sustain pedal are ignored.
+
+- Quantization and loop or overdub recording are not supported. The loop is bypassed while recording, and moving the playhead or changing the tempo ends the recording.
+
+- Every edit during playback releases the notes that sound, because every new snapshot does. That includes the mixer: while any fader is being dragged, tracks with an instrument get quieter, by about 5 dB in a test with short notes, and notes that are held stop. Selecting a track has the same effect once.
+
+- A note that begins before the playhead is not heard when playback starts in the middle of it.
+
+- The Test Synth is the only instrument. It has no editor and no parameters, so there is nothing to automate. Hosting instrument plugins and more built-in instruments are M7.
+
+- Choosing an instrument and arming a track are not undoable, like all settings of a track. Undoing "Insert new MIDI clip" leaves the instrument on the track.
+
+- Only the MIDI editor or the mixer can be open at a time.
+
+- Recording was tested with simulated input only. There was no MIDI device or loopback port on the development machine, so opening a real device is untested.
+
+- Step clips and folder tracks remain disabled placeholders.
 
 What to Carry Over from TrackNest
 
