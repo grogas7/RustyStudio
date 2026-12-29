@@ -1,4 +1,4 @@
-//! The bar at the bottom: play, pause, stop, loop, tempo and position.
+//! The bar at the bottom: play, record (later), pause, stop, loop, tempo and position.
 
 use egui::{
     Align2, Color32, DragValue, FontId, Painter, Pos2, Rect, Role, Sense, Stroke, StrokeKind, Ui,
@@ -30,13 +30,14 @@ pub(crate) fn show(
 ) {
     let telemetry = &view.telemetry;
     let spacing = ui.spacing().item_spacing.x;
-    let width = 4.0 * (BUTTON_WIDTH + spacing) + 12.0 + DISPLAY_WIDTH;
+    let width = 5.0 * (BUTTON_WIDTH + spacing) + 12.0 + DISPLAY_WIDTH;
     ui.horizontal_centered(|ui| {
         ui.add_space(((ui.available_width() - width) / 2.0).max(0.0));
         let playing = Some((telemetry.playing, colors().green));
         if button(ui, "Play", icons::play, colors().green, playing) {
             commands.push(AudioCommand::Play);
         }
+        record_placeholder(ui);
         if button(ui, "Pause", icons::pause, colors().text, None) {
             commands.push(AudioCommand::Pause);
         }
@@ -51,6 +52,18 @@ pub(crate) fn show(
         ui.add_space(12.0);
         display(ui, view, commands);
     });
+}
+
+/// Only shows where the button is going to be. There is nothing behind it before milestone M5.
+fn record_placeholder(ui: &mut Ui) {
+    let size = vec2(BUTTON_WIDTH, BUTTON_HEIGHT);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, false, "Record"));
+    let fill = colors().button.gamma_multiply(0.5);
+    ui.painter().rect_filled(rect, 3.0, fill);
+    let color = colors().red.gamma_multiply(0.6);
+    icons::record(ui.painter(), rect.center(), 7.0, color);
+    response.on_hover_text("(M5) recording");
 }
 
 /// Turning the loop on repeats the selected time, or everything if nothing is selected.

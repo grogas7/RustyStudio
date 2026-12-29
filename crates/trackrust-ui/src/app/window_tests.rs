@@ -36,6 +36,8 @@ struct Window {
     texts: Vec<(String, Rect)>,
     /// The filled rectangles of the last frame.
     fills: Vec<(Color32, Rect)>,
+    /// The centres of its circles.
+    circles: Vec<Pos2>,
     wants_file: bool,
     closing: bool,
 }
@@ -60,6 +62,7 @@ impl Window {
             time: 0.0,
             texts: Vec::new(),
             fills: Vec::new(),
+            circles: Vec::new(),
             wants_file: false,
             closing: false,
         };
@@ -124,6 +127,7 @@ impl Window {
             .any(|viewport| viewport.commands.contains(&ViewportCommand::Close));
         self.texts.clear();
         self.fills.clear();
+        self.circles.clear();
         for shape in output.shapes {
             match &shape.shape {
                 Shape::Text(text) => {
@@ -136,6 +140,7 @@ impl Window {
                     let visible = rect.rect.intersect(shape.clip_rect);
                     self.fills.push((rect.fill, visible));
                 }
+                Shape::Circle(circle) => self.circles.push(circle.center),
                 _ => {}
             }
         }
@@ -363,6 +368,24 @@ fn panels_open_and_close_by_menu_and_key() {
     assert!(window.app.shell.device && window.shows("Audio device"));
     window.menu("View", "Hide Device Settings");
     assert!(!window.app.shell.device);
+}
+
+#[test]
+fn the_record_button_is_only_a_placeholder() {
+    let mut window = Window::new();
+    let transport = SIZE.y - transport::HEIGHT;
+    let button = window.circles.iter().find(|center| center.y > transport);
+    let button = *button.expect("a red circle in the transport bar");
+    window.click_at(button);
+    window.click("Arm or disarm all inputs");
+    assert!(window.carry_out().is_empty());
+    // It says why.
+    window.frame(vec![Event::PointerMoved(button)]);
+    for _ in 0..3 {
+        window.time += 1.0;
+        window.frame(Vec::new());
+    }
+    assert!(window.shows("(M5) recording"));
 }
 
 #[test]

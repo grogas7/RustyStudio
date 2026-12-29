@@ -29,6 +29,10 @@ pub(crate) fn stop(painter: &Painter, center: Pos2, radius: f32, color: Color32)
     painter.rect_filled(square, 1.0, color);
 }
 
+pub(crate) fn record(painter: &Painter, center: Pos2, radius: f32, color: Color32) {
+    painter.circle_filled(center, radius * 0.9, color);
+}
+
 /// Two arrows that follow each other.
 pub(crate) fn repeat(painter: &Painter, center: Pos2, radius: f32, color: Color32) {
     let track = Rect::from_center_size(center, vec2(radius * 2.4, radius * 1.4));

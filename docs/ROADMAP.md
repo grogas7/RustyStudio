@@ -228,6 +228,8 @@ egui: piano roll (note editing), mixer panel (channel strips, VU meters)
 
 Acceptance criteria: A multi-track mix can be built with automation and MIDI.
 
+Note: M5 covers MIDI recording and the piano roll. Audio input recording (input device selection, monitoring, latency compensation) is not in 0.1; it is planned for post-0.1 (0.2) as a future milestone.
+
 
 
 M6 — Project File and Session Management
@@ -364,8 +366,6 @@ As of M3b, in VST3 hosting and editor windows:
 
 As of M4a, in arrangement and mixing:
 
-- No master volume or limiter; multiple loud tracks can clip.
-
 - The audio device sample rate cannot be changed while clips are loaded; 48 kHz WAV import is blocked while ASIO runs at 44.1 kHz.
 
 As of M4b, in clip editing:
@@ -375,6 +375,22 @@ As of M4b, in clip editing:
 - Overlapping clips all play, but the newest clip visually hides those underneath.
 
 - Copying clips also writes clip names to the Windows clipboard.
+
+As of M4c, in the application shell, settings and master:
+
+- Settings last for the session only; nothing is saved to disk until M6.
+
+- The limiter is a safety peak limiter without lookahead, not a mastering-grade limiter.
+
+- The plugin tree in the browser is empty until "Scan for plugins" is pressed, once per session.
+
+- The time signature is read-only 4/4.
+
+- File New, Open, Save and Save As are disabled until M6.
+
+- MIDI, step clip, mixer and input items are disabled placeholders until M5.
+
+- The Record button in the transport bar is a disabled placeholder until M5.
 
 What to Carry Over from TrackNest
 
