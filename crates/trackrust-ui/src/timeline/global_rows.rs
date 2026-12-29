@@ -2,19 +2,31 @@
 //! markers, tempo and master.
 
 use egui::{
-    Align2, DragValue, FontId, Id, Rangef, Rect, Role, Sense, Ui, UiBuilder, WidgetInfo, pos2, vec2,
+    Align2, DragValue, FontId, Id, Rangef, Rect, Role, Sense, Stroke, StrokeKind, Ui, UiBuilder,
+    WidgetInfo, pos2, vec2,
 };
 use trackrust_core::arrangement::{MAX_BPM, MIN_BPM};
+use trackrust_core::automation::AutomationTarget;
 use trackrust_core::edit::EditCommand;
 use trackrust_core::message::AudioCommand;
 
 use super::{COLOR_STRIP, ROW_SPACING, Scale, paint_grid};
 use crate::app::ViewState;
+use crate::automation::{AutomationLanes, LANE_HEIGHT};
 use crate::theme::colors;
 use crate::track_controls::{self, Columns};
 
 const ROW_HEIGHT: f32 = 30.0;
 pub(super) const HEIGHT: f32 = 3.0 * (ROW_HEIGHT + ROW_SPACING);
+
+/// The height of all rows, with the automation of the master if it is open.
+pub(super) fn height(automation: &AutomationLanes) -> f32 {
+    if automation.is_open(None) {
+        HEIGHT + LANE_HEIGHT + ROW_SPACING
+    } else {
+        HEIGHT
+    }
+}
 
 /// `rect` goes from the names on the left to the controls on the right, which begin after
 /// `lanes`.
@@ -24,6 +36,7 @@ pub(super) fn show(
     lanes: Rangef,
     scale: &Scale,
     view: &ViewState,
+    automation: &mut AutomationLanes,
     commands: &mut Vec<AudioCommand>,
 ) {
     let mut top = rect.top();
@@ -40,7 +53,15 @@ pub(super) fn show(
     let master = next(ui, "Master");
     let controls = Rangef::new(lanes.max, master.right() - COLOR_STRIP);
     let controls = Rect::from_x_y_ranges(controls, master.y_range());
-    show_master(ui, controls, view, commands);
+    if automation.is_open(None) {
+        let top = master.bottom() + ROW_SPACING;
+        let lane = Rect::from_x_y_ranges(rect.x_range(), top..=top + LANE_HEIGHT);
+        let color = colors().text;
+        automation.show(ui, lane, lanes, scale, view, None, color, commands);
+    }
+    if show_master(ui, controls, view, automation.is_open(None), commands) {
+        automation.toggle(None);
+    }
 
     // Sets the tracks apart from all of this.
     let y = rect.bottom() - ROW_SPACING / 2.0;
@@ -126,8 +147,15 @@ fn show_tempo(
         .widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("Time signature {text}")));
 }
 
-/// Limiter, gain and levels, in the same columns as those of a track.
-fn show_master(ui: &mut Ui, rect: Rect, view: &ViewState, commands: &mut Vec<AudioCommand>) {
+/// Limiter, gain and levels, in the same columns as those of a track. `automation` is whether
+/// that of the master is open. Returns whether to change that.
+fn show_master(
+    ui: &mut Ui,
+    rect: Rect,
+    view: &ViewState,
+    automation: bool,
+    commands: &mut Vec<AudioCommand>,
+) -> bool {
     let master = view.arrangement.master;
     let telemetry = &view.telemetry;
     let columns = Columns::new(rect);
@@ -137,11 +165,25 @@ fn show_master(ui: &mut Ui, rect: Rect, view: &ViewState, commands: &mut Vec<Aud
     commands.extend(limiter.map(AudioCommand::SetLimiter));
 
     let name = "Gain of Master";
-    let gain = id.with("gain");
-    let new = track_controls::gain_fader(ui, columns.fader, gain, name, master.gain);
+    let target = AutomationTarget::MasterGain;
+    let gain = track_controls::gain_now(view, target, master.gain);
+    let new = track_controls::gain_fader(ui, columns.fader, id.with("gain"), name, gain);
+    if view.is_automated(target) {
+        track_controls::mark_automated(ui, columns.fader);
+    }
     track_controls::paint_levels(ui, columns.level, telemetry.master_levels);
     // The fader is small here, so there is a field for exact values as well.
     let field = columns.toggles.union(columns.monitor);
-    let typed = track_controls::gain_field(ui, field, name, master.gain);
+    let (field, button) = field.split_left_right_at_x(field.right() - 19.0);
+    let field = field.with_max_x(field.right() - 2.0);
+    let typed = track_controls::gain_field(ui, field, name, gain);
     commands.extend(new.or(typed).map(AudioCommand::SetMasterGain));
+    let name = "Automation of Master";
+    let clicked = track_controls::toggle(ui, button, id.with("automation"), "A", name, automation);
+    // The row has almost the same colour as the button.
+    let outline = Stroke::new(1.0, colors().button);
+    let edge = button.shrink2(vec2(0.0, 1.0));
+    ui.painter()
+        .rect_stroke(edge, 3.0, outline, StrokeKind::Inside);
+    clicked
 }

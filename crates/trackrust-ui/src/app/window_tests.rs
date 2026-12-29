@@ -38,8 +38,8 @@ struct Window {
     texts: Vec<(String, Rect)>,
     /// The filled rectangles of the last frame.
     fills: Vec<(Color32, Rect)>,
-    /// The centres of its circles.
-    circles: Vec<Pos2>,
+    /// The colours and centres of its circles.
+    circles: Vec<(Color32, Pos2)>,
     wants_file: bool,
     closing: bool,
 }
@@ -144,7 +144,7 @@ impl Window {
                     let visible = rect.rect.intersect(shape.clip_rect);
                     self.fills.push((rect.fill, visible));
                 }
-                Shape::Circle(circle) => self.circles.push(circle.center),
+                Shape::Circle(circle) => self.circles.push((circle.fill, circle.center)),
                 _ => {}
             }
         }
@@ -176,11 +176,15 @@ impl Window {
     }
 
     fn click_at(&mut self, pos: Pos2) {
+        self.click_with(PointerButton::Primary, pos);
+    }
+
+    fn click_with(&mut self, button: PointerButton, pos: Pos2) {
         self.frame(vec![Event::PointerMoved(pos)]);
         for pressed in [true, false] {
             self.frame(vec![Event::PointerButton {
                 pos,
-                button: PointerButton::Primary,
+                button,
                 pressed,
                 modifiers: Modifiers::NONE,
             }]);
@@ -200,6 +204,10 @@ impl Window {
     #[track_caller]
     fn double_click(&mut self, text: &str) {
         let pos = self.find(text);
+        self.double_click_at(pos);
+    }
+
+    fn double_click_at(&mut self, pos: Pos2) {
         self.click_at(pos);
         self.time -= 1.0;
         self.click_at(pos);
@@ -280,8 +288,9 @@ impl Window {
                     let id = arrangement.tracks.last().map_or(1, |track| track.id + 1);
                     let insert = EditCommand::InsertTrack {
                         index: arrangement.tracks.len(),
-                        track: arrangement.new_track(id),
+                        track: Box::new(arrangement.new_track(id)),
                         clips: Vec::new(),
+                        automation: Vec::new(),
                     };
                     self.history.push(&insert, arrangement).unwrap();
                 }
@@ -450,8 +459,9 @@ fn panels_open_and_close_by_menu_and_key() {
 fn the_record_button_is_only_a_placeholder() {
     let mut window = Window::new();
     let transport = SIZE.y - transport::HEIGHT;
-    let button = window.circles.iter().find(|center| center.y > transport);
-    let button = *button.expect("a red circle in the transport bar");
+    let mut circles = window.circles.iter().map(|(_, center)| *center);
+    let button = circles.find(|center| center.y > transport);
+    let button = button.expect("a red circle in the transport bar");
     window.click_at(button);
     window.click("Arm or disarm all inputs");
     assert!(window.carry_out().is_empty());
@@ -785,4 +795,5 @@ fn is_purple(color: Color32) -> bool {
     b > r && r > g
 }
 
+mod automation_tests;
 mod mixer_tests;

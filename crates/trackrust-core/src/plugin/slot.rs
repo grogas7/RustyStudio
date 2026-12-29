@@ -164,6 +164,18 @@ impl PluginProcessor {
         }
     }
 
+    /// Lets a parameter follow automation in the next block, whatever the user has set. The
+    /// value is limited to the parameter's range. To be called again before every block: in the
+    /// first block without it, the parameter returns to the value set by hand.
+    ///
+    /// For the audio thread, like [`process`](Self::process).
+    pub fn automate(&mut self, param_id: u32, value: f64) {
+        match self {
+            Self::Clap(processor) => processor.automate(param_id, value),
+            Self::Vst3(processor) => processor.automate(param_id, value),
+        }
+    }
+
     /// Runs mono `input` through the plugin and writes interleaved stereo to `output`,
     /// which holds two samples per input sample. Every input channel of the plugin gets
     /// the same signal. A mono result goes to both sides, and a failing plugin is silent.

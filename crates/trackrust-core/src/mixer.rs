@@ -12,6 +12,25 @@
 //! [`master`](crate::master). Buses do not send to each other, so it is enough to render all
 //! tracks first and then all buses. [`model`] has the rules for mute and solo, and the limits.
 //!
+//! # Automation
+//!
+//! A snapshot contains the [automation](crate::automation) lanes that are enabled and have
+//! points. While playing, every block is rendered like this:
+//!
+//! - The playhead at the beginning and at the end of the block is converted to beats.
+//! - The value at the end is what the gain, pan or send reaches with the last sample of the
+//!   block, on a straight line from where the previous block has ended. In continuous playback,
+//!   that is the value at the beginning of this one. If the curve has changed in the meantime,
+//!   or the loop starts over, this fades to the new value within the block, without a click.
+//! - Only when playback starts, or the playhead has been moved, the block begins with the
+//!   value at its beginning. A fade would let something of the old value through, such as the
+//!   first moment of a sound that is to be faded in.
+//! - A parameter of a plugin gets the value at the beginning of the block, once per block and
+//!   only if it has changed. Smoothing the steps is up to the plugin.
+//!
+//! While not playing, the values that the user has set apply. The change from one to the other
+//! is a fade as well.
+//!
 //! # How changes reach the audio thread
 //!
 //! The audio thread never sees the [`Arrangement`] itself. For every change, the control
@@ -48,7 +67,10 @@ use std::f32::consts::{FRAC_PI_4, SQRT_2};
 use std::fmt;
 use std::sync::Arc;
 
-use crate::arrangement::{Arrangement, Clip, DEFAULT_BPM, Track, beats_to_samples};
+use crate::arrangement::{
+    Arrangement, Clip, DEFAULT_BPM, Track, beats_to_samples, samples_to_beats,
+};
+use crate::automation::{AutomationLane, AutomationTarget};
 use crate::master::{Master, MasterChain};
 use crate::plugin::PluginProcessor;
 
@@ -105,9 +127,15 @@ pub struct ArrangementSnapshot {
     tracks: Vec<TrackState>,
     buses: Vec<BusState>,
     master: MasterChain,
+    /// What the user has set, for when automation does not apply.
+    master_gain: f32,
+    master_automation: Option<AutomationLane>,
     /// The first sample to repeat, and the one after the last.
     loop_range: Option<(usize, usize)>,
     bpm: f64,
+    sample_rate: u32,
+    /// The position that continues the last block, if that was played.
+    continues_at: Option<usize>,
     selected: Option<StripId>,
     /// How much of a displayed level is lost per frame.
     level_fall: f32,
@@ -157,23 +185,30 @@ impl ArrangementSnapshot {
                 let sends = track.sends.iter().filter_map(|send| {
                     let mut buses = arrangement.buses.iter();
                     let bus = buses.position(|bus| bus.id == send.bus_id)?;
-                    Some(SendState::new(send, bus))
+                    let target = AutomationTarget::TrackSendLevel {
+                        track_id: track.id,
+                        bus_id: send.bus_id,
+                    };
+                    Some(SendState::new(send, bus, active_lane(arrangement, target)))
                 });
-                let audible = arrangement.is_audible(track);
-                TrackState::new(track, audible, clips, sends.collect())
+                TrackState::new(track, arrangement, clips, sends.collect())
             })
             .collect();
         let buses = arrangement.buses.iter();
-        let buses = buses.map(|bus| BusState::new(bus, arrangement.is_bus_audible(bus)));
+        let buses = buses.map(|bus| BusState::new(bus, arrangement));
         Ok(Self {
             tracks,
             buses: buses.collect(),
             master: MasterChain::new(arrangement.master, sample_rate),
+            master_gain: arrangement.master.gain,
+            master_automation: active_lane(arrangement, AutomationTarget::MasterGain),
             loop_range: arrangement
                 .effective_loop()
                 .map(|range| (to_samples(range.start), to_samples(range.end)))
                 .filter(|(start, end)| start < end),
             bpm: arrangement.bpm,
+            sample_rate,
+            continues_at: None,
             selected: None,
             level_fall: 1.0 / (LEVEL_FALL_SECONDS * sample_rate.max(1) as f32),
         })
@@ -185,8 +220,12 @@ impl ArrangementSnapshot {
             tracks: Vec::new(),
             buses: Vec::new(),
             master: MasterChain::new(Master::default(), 0),
+            master_gain: Master::default().gain,
+            master_automation: None,
             loop_range: None,
             bpm: DEFAULT_BPM,
+            sample_rate: 0,
+            continues_at: None,
             selected: None,
             level_fall: 1.0,
         }
@@ -253,6 +292,7 @@ impl ArrangementSnapshot {
             }
         }
         self.master.take_over(&previous.master);
+        self.continues_at = previous.continues_at;
         previous.stop_plugins();
     }
 
@@ -282,20 +322,52 @@ impl ArrangementSnapshot {
             remaining: if transport.playing { frames } else { 0 },
             loop_range: self.loop_range.filter(|_| transport.looping),
         };
+        let time = transport.playing.then(|| self.block_time(segments));
         let fall = self.level_fall * frames as f32;
         for bus in &mut self.buses {
             bus.input.fill(0.0);
         }
         for track in &mut self.tracks {
-            track.render(segments, fall, &mut self.buses, master);
+            track.render(segments, time, fall, &mut self.buses, master);
         }
         for bus in &mut self.buses {
-            bus.render(fall, master);
+            bus.render(time, fall, master);
         }
+        self.automate_master(time);
         self.master.process(master, fall);
         // Goes through the segments once more to see where they end.
         while segments.next().is_some() {}
+        self.continues_at = transport.playing.then_some(segments.position);
         segments.position
+    }
+
+    fn block_time(&self, mut segments: Segments) -> BlockTime {
+        let to_beats = |position| samples_to_beats(position, self.bpm, self.sample_rate);
+        let jumped = self.continues_at != Some(segments.position);
+        // The loop may start over right away.
+        let start = segments
+            .next()
+            .map_or(segments.position, |first| first.start);
+        while segments.next().is_some() {}
+        BlockTime {
+            start: to_beats(start),
+            end: to_beats(segments.position),
+            jumped,
+        }
+    }
+
+    fn automate_master(&mut self, time: Option<BlockTime>) {
+        let Some(lane) = &self.master_automation else {
+            return;
+        };
+        let gain = |beat: Option<f64>| match beat.and_then(|beat| lane.value_at(beat)) {
+            Some(db) => db_to_gain(db as f32),
+            None => self.master_gain,
+        };
+        self.master.set_target_gain(gain(time.map(|time| time.end)));
+        if let Some(time) = time.filter(|time| time.jumped) {
+            self.master.start_at_gain(gain(Some(time.start)));
+        }
     }
 
     pub fn bpm(&self) -> f64 {
@@ -332,6 +404,23 @@ impl ArrangementSnapshot {
     }
 }
 
+/// The lane for a parameter, if it does anything.
+fn active_lane(arrangement: &Arrangement, target: AutomationTarget) -> Option<AutomationLane> {
+    let lane = arrangement.lane(target);
+    lane.filter(|lane| lane.is_active()).cloned()
+}
+
+/// Which time a block covers while playing, for evaluating automation.
+#[derive(Debug, Clone, Copy)]
+struct BlockTime {
+    /// In beats.
+    start: f64,
+    end: f64,
+    /// Whether the block does not continue the previous one: playback has just started, or the
+    /// playhead has been moved.
+    jumped: bool,
+}
+
 struct PluginState {
     instance: u64,
     /// `None` until the snapshot has taken it over from the previous one.
@@ -357,6 +446,14 @@ impl<T> Exclusive<T> {
 struct StripState {
     id: StripId,
     plugin: Option<PluginState>,
+    /// The factor and the pan that the user has set.
+    gain: f32,
+    pan: f32,
+    audible: bool,
+    gain_automation: Option<AutomationLane>,
+    pan_automation: Option<AutomationLane>,
+    /// With the IDs of the plugin's parameters.
+    param_automation: Vec<(u32, AutomationLane)>,
     /// The factors for the left and right side at the end of the last block.
     gains: [f32; 2],
     /// The factors to reach with the next block.
@@ -368,14 +465,61 @@ struct StripState {
 }
 
 impl StripState {
-    fn new(id: StripId, gains: [f32; 2]) -> Self {
-        Self {
+    fn new(id: StripId, gain: f32, pan: f32, audible: bool, arrangement: &Arrangement) -> Self {
+        let lanes = arrangement.automation.iter();
+        let params = lanes.filter(|lane| lane.is_active()).filter_map(|lane| {
+            let (strip, param_id) = lane.target.plugin_param()?;
+            (strip == id).then(|| (param_id, lane.clone()))
+        });
+        let mut strip = Self {
             id,
             plugin: None,
-            gains,
-            target_gains: gains,
+            gain,
+            pan,
+            audible,
+            gain_automation: active_lane(arrangement, AutomationTarget::gain(id)),
+            pan_automation: active_lane(arrangement, AutomationTarget::pan(id)),
+            param_automation: params.collect(),
+            gains: [0.0; 2],
+            target_gains: [0.0; 2],
             levels: [0.0; 2],
             output: vec![0.0; MAX_BLOCK_FRAMES * 2],
+        };
+        strip.gains = strip.gains_at(None);
+        strip.target_gains = strip.gains;
+        strip
+    }
+
+    /// The factors for the left and right side at a beat, or those that the user has set.
+    fn gains_at(&self, beat: Option<f64>) -> [f32; 2] {
+        if !self.audible {
+            return [0.0; 2];
+        }
+        let value = |lane: &Option<AutomationLane>| lane.as_ref()?.value_at(beat?);
+        let gain = value(&self.gain_automation).map_or(self.gain, |db| db_to_gain(db as f32));
+        let pan = value(&self.pan_automation).map_or(self.pan, |pan| pan as f32);
+        match self.id {
+            StripId::Track(_) => side_gains(gain, pan),
+            StripId::Bus(_) => balance_gains(gain, pan),
+        }
+    }
+
+    /// Evaluates the automation for the next block. See the [module](self).
+    fn automate(&mut self, time: Option<BlockTime>) {
+        if self.gain_automation.is_some() || self.pan_automation.is_some() {
+            self.target_gains = self.gains_at(time.map(|time| time.end));
+            if let Some(time) = time.filter(|time| time.jumped) {
+                self.gains = self.gains_at(Some(time.start));
+            }
+        }
+        let plugin = self.plugin.as_mut();
+        let processor = plugin.and_then(|plugin| plugin.processor.get_mut().as_mut());
+        if let (Some(time), Some(processor)) = (time, processor) {
+            for (param_id, lane) in &self.param_automation {
+                if let Some(value) = lane.value_at(time.start) {
+                    processor.automate(*param_id, value);
+                }
+            }
         }
     }
 
@@ -433,10 +577,16 @@ struct TrackState {
 }
 
 impl TrackState {
-    fn new(track: &Track, audible: bool, clips: Vec<ClipState>, sends: Vec<SendState>) -> Self {
-        let gain = if audible { track.gain } else { 0.0 };
+    fn new(
+        track: &Track,
+        arrangement: &Arrangement,
+        clips: Vec<ClipState>,
+        sends: Vec<SendState>,
+    ) -> Self {
+        let id = StripId::Track(track.id);
+        let audible = arrangement.is_audible(track);
         Self {
-            strip: StripState::new(StripId::Track(track.id), side_gains(gain, track.pan)),
+            strip: StripState::new(id, track.gain, track.pan, audible, arrangement),
             clips,
             sends,
             input: vec![0.0; MAX_BLOCK_FRAMES],
@@ -448,10 +598,12 @@ impl TrackState {
     fn render(
         &mut self,
         segments: Segments,
+        time: Option<BlockTime>,
         level_fall: f32,
         buses: &mut [BusState],
         master: &mut [f32],
     ) {
+        self.strip.automate(time);
         let frames = master.len() / 2;
         let (Some(input), Some(output)) = (
             self.input.get_mut(..frames),
@@ -477,6 +629,7 @@ impl TrackState {
 
         let output = self.strip.output.get(..frames * 2).unwrap_or_default();
         for send in &mut self.sends {
+            send.automate(time);
             if let Some(bus) = buses.get_mut(send.bus) {
                 send.add_to(output, &mut bus.input);
             }
@@ -488,6 +641,10 @@ struct SendState {
     bus_id: u64,
     /// Where the bus is among those of the same snapshot.
     bus: usize,
+    /// The factor that the user has set.
+    manual_gain: f32,
+    /// `None` if the send is turned off as well.
+    automation: Option<AutomationLane>,
     /// The factor at the end of the last block.
     gain: f32,
     /// The factor to reach with the next block.
@@ -495,12 +652,29 @@ struct SendState {
 }
 
 impl SendState {
-    fn new(send: &Send, bus: usize) -> Self {
+    fn new(send: &Send, bus: usize, automation: Option<AutomationLane>) -> Self {
         Self {
             bus_id: send.bus_id,
             bus,
+            manual_gain: send.gain(),
+            automation: automation.filter(|_| send.enabled),
             gain: send.gain(),
             target_gain: send.gain(),
+        }
+    }
+
+    /// Evaluates the automation for the next block. See the [module](self).
+    fn automate(&mut self, time: Option<BlockTime>) {
+        let Some(lane) = &self.automation else {
+            return;
+        };
+        let gain = |beat: Option<f64>| match beat.and_then(|beat| lane.value_at(beat)) {
+            Some(db) => db_to_gain(db as f32),
+            None => self.manual_gain,
+        };
+        self.target_gain = gain(time.map(|time| time.end));
+        if let Some(time) = time.filter(|time| time.jumped) {
+            self.gain = gain(Some(time.start));
         }
     }
 
@@ -529,20 +703,18 @@ struct BusState {
 }
 
 impl BusState {
-    fn new(bus: &Bus, audible: bool) -> Self {
-        let gain = if audible {
-            db_to_gain(bus.gain_db)
-        } else {
-            0.0
-        };
+    fn new(bus: &Bus, arrangement: &Arrangement) -> Self {
+        let (id, gain) = (StripId::Bus(bus.id), db_to_gain(bus.gain_db));
+        let audible = arrangement.is_bus_audible(bus);
         Self {
-            strip: StripState::new(StripId::Bus(bus.id), balance_gains(gain, bus.pan)),
+            strip: StripState::new(id, gain, bus.pan, audible, arrangement),
             input: vec![0.0; MAX_BLOCK_FRAMES * 2],
         }
     }
 
     /// Adds the bus's next block to `master`, once all tracks have been rendered.
-    fn render(&mut self, level_fall: f32, master: &mut [f32]) {
+    fn render(&mut self, time: Option<BlockTime>, level_fall: f32, master: &mut [f32]) {
+        self.strip.automate(time);
         let (Some(input), Some(output)) = (
             self.input.get(..master.len()),
             self.strip.output.get_mut(..master.len()),

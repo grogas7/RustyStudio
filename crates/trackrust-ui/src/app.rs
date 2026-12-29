@@ -233,6 +233,8 @@ impl TrackRustApp {
             Action::AddTrack => commands.push(AudioCommand::AddTrack),
             Action::SelectTrack(track_id) => self.selected_track = Some(track_id),
             Action::ShowPlugins(strip) => self.show_plugins(strip),
+            Action::ToggleAutomation(owner) => self.timeline.automation.toggle(owner),
+            Action::ShowAutomation(target) => self.timeline.automation.open(target),
             Action::ImportFile(path) => commands.extend(self.import(path)),
             Action::ScanPlugins => commands.push(AudioCommand::ScanPlugins),
             Action::LoadPlugin(plugin) => commands.extend(
@@ -285,9 +287,14 @@ impl TrackRustApp {
                     .exact_size(mixer::height(ui.available_height()))
                     .frame(Frame::new().fill(colors().timeline))
                     .show(ui, |ui| {
-                        let (view, track) = (&self.view, self.selected_track);
-                        self.mixer
-                            .show(ui, view, track, &mut actions, &mut commands);
+                        self.mixer.show(
+                            ui,
+                            &self.view,
+                            self.selected_track,
+                            &self.timeline.automation,
+                            &mut actions,
+                            &mut commands,
+                        );
                     });
             }
         }
@@ -305,7 +312,7 @@ impl TrackRustApp {
                 });
             }
         }
-        self.show_windows(ui, &mut commands);
+        self.show_windows(ui, &mut actions, &mut commands);
 
         let mut choose_file = false;
         for action in actions {
@@ -418,11 +425,16 @@ impl TrackRustApp {
     }
 
     /// What floats above everything else.
-    fn show_windows(&mut self, ui: &mut Ui, commands: &mut Vec<AudioCommand>) {
+    fn show_windows(
+        &mut self,
+        ui: &mut Ui,
+        actions: &mut Vec<Action>,
+        commands: &mut Vec<AudioCommand>,
+    ) {
         if self.shell.tab == Tab::Edit && self.plugin_window.is_some() {
             let mixer = self.shell.mixer;
             let open = self.shown_strip().is_some_and(|strip| {
-                plugin_panel::show(ui, &mut self.view, strip, mixer, commands)
+                plugin_panel::show(ui, &mut self.view, strip, mixer, actions, commands)
             });
             self.plugin_window = self.plugin_window.filter(|_| open);
         }
@@ -439,7 +451,7 @@ impl TrackRustApp {
 
 impl ViewState {
     /// The position in beats.
-    fn playhead(&self) -> f64 {
+    pub fn playhead(&self) -> f64 {
         let Telemetry {
             position,
             sample_rate,

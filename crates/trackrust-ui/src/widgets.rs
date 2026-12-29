@@ -186,11 +186,12 @@ pub(crate) mod icon {
     pub const OPEN: &str = "⏷";
     pub const RELOAD: &str = "⟲";
     pub const CHECK: &str = "✔";
+    pub const DOT: &str = "•";
 
     #[cfg(test)]
-    pub const ALL: [&str; 22] = [
+    pub const ALL: [&str; 23] = [
         STAR, HOME, FOLDER, SETTINGS, EDIT, SEARCH, PLUGIN, AUDIO, TRACK, SPEAKER, KEYS, LOOK,
-        LIST, PRESET, RACK, CLIP, RECENT, CLOSE, CLOSED, OPEN, RELOAD, CHECK,
+        LIST, PRESET, RACK, CLIP, RECENT, CLOSE, CLOSED, OPEN, RELOAD, CHECK, DOT,
     ];
 }
 

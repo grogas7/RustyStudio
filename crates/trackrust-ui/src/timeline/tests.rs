@@ -327,7 +327,8 @@ impl Screen {
     }
 
     fn scale(&self) -> Scale {
-        self.timeline.scale(Areas::new(SCREEN).lanes)
+        self.timeline
+            .scale(Areas::new(SCREEN, global_rows::HEIGHT).lanes)
     }
 
     fn view(&self) -> (f64, f64) {
@@ -789,8 +790,11 @@ fn space_plays_and_pauses() {
 #[test]
 fn the_view_follows_the_playhead_while_playing() {
     let mut screen = Screen::with_clips();
-    let visible =
-        |screen: &Screen, beat: f64| Areas::new(SCREEN).lanes.contains(screen.scale().x(beat));
+    let visible = |screen: &Screen, beat: f64| {
+        Areas::new(SCREEN, global_rows::HEIGHT)
+            .lanes
+            .contains(screen.scale().x(beat))
+    };
     let play_at = |screen: &mut Screen, beat: usize, playing| {
         screen.view.telemetry.position = beat * 24_000;
         screen.view.telemetry.playing = playing;
@@ -822,7 +826,7 @@ fn the_view_follows_the_playhead_while_playing() {
 #[test]
 fn dragging_to_the_edge_scrolls() {
     let mut screen = Screen::with_clips();
-    let right = Areas::new(SCREEN).lanes.max - 4.0;
+    let right = Areas::new(SCREEN, global_rows::HEIGHT).lanes.max - 4.0;
     screen.press(at(2.0, 0), (right, at(0.0, 0).1));
     for _ in 0..30 {
         screen.frame(Vec::new());
@@ -837,4 +841,53 @@ fn dragging_to_the_edge_scrolls() {
     let after = screen.timeline.scroll;
     screen.frame(Vec::new());
     assert_eq!(screen.timeline.scroll, after);
+}
+
+#[test]
+fn rows_make_room_for_automation() {
+    let scale = timeline(50.0, 0.0).scale(Rangef::new(0.0, 1_000.0));
+    let rows = Rows::new(
+        100.0,
+        [false, true, false].into_iter(),
+        scale,
+        Rangef::EVERYTHING,
+    );
+    let row = |y: f32| rows.place(pos2(0.0, y)).row;
+    let below = LANE_HEIGHT + ROW_SPACING;
+    let tops = [100.0, 154.0, 208.0 + below, 262.0 + below];
+    for (index, top) in tops.into_iter().enumerate() {
+        assert_eq!(row(top), index as f32);
+        assert_eq!(rows.lane(index).top(), top);
+    }
+    // The automation belongs to the track above it.
+    assert_eq!(row(208.0 + 40.0).floor(), 1.0);
+    assert_eq!(row(207.0 + below).floor(), 1.0);
+    // Above the first and below the last track.
+    assert_eq!((row(46.0), row(316.0 + below)), (-1.0, 4.0));
+    for y in [30.0, 100.0, 120.0, 153.0, 180.0, 207.0, 240.0, 290.0, 500.0] {
+        let place = rows.place(pos2(77.0, y));
+        assert!((rows.pos(place) - pos2(77.0, y)).length() < 0.01, "{y}");
+    }
+}
+
+#[test]
+fn clips_can_be_moved_past_an_open_lane() {
+    let mut screen = Screen::with_clips();
+    let owner = Some(StripId::Track(1));
+    screen.timeline.automation.toggle(owner);
+    screen.frame(Vec::new());
+    let below = LANE_HEIGHT + ROW_SPACING;
+    let lower = |(x, y): (f32, f32)| (x, y + below);
+    // Onto the second track, which is further down now.
+    screen.drag(at(2.0, 0), lower(at(3.0, 1)));
+    assert_eq!(screen.clips()[0], (1, 2, 1.0, 8.0));
+    // Dropped on the lane, it belongs to the track above that.
+    let (x, y) = at(1.0, 0);
+    screen.drag(lower(at(2.0, 1)), (x, y + ROW_HEIGHT));
+    assert_eq!(screen.clips()[0], (1, 1, 0.0, 8.0));
+    // A rectangle around the second track only.
+    let (left, top) = lower(at(3.0, 1));
+    let (right, bottom) = lower(at(14.0, 1));
+    screen.drag((left, top - 20.0), (right, bottom + 20.0));
+    assert_eq!(screen.selection(), [3]);
 }

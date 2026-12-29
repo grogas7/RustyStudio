@@ -228,7 +228,9 @@ egui: piano roll (note editing), mixer panel (channel strips, VU meters)
 
 Acceptance criteria: A multi-track mix can be built with automation and MIDI.
 
-Note: M5 is done in two parts. M5a has the mixer panel, buses, sends and channel strips. M5b has automation, MIDI input, MIDI clips and the piano roll.
+Note: M5 is done in three parts. M5a has the mixer panel, buses, sends and channel strips. M5b has parameter automation. M5c has MIDI input, MIDI clips, MIDI recording, the piano roll and a minimal built-in test synth.
+
+Note: Automation is only read during playback in 0.1. Curves are drawn and edited by hand. Recording the movements of faders and knobs as automation (write, touch, latch) is out of scope.
 
 Note: M5 covers MIDI recording and the piano roll. Audio input recording (input device selection, monitoring, latency compensation) is not in 0.1; it is planned for post-0.1 (0.2) as a future milestone.
 
@@ -390,9 +392,9 @@ As of M4c, in the application shell, settings and master:
 
 - File New, Open, Save and Save As are disabled until M6.
 
-- MIDI, step clip and input items are disabled placeholders until M5b.
+- MIDI, step clip and input items are disabled placeholders until M5c.
 
-- The Record button in the transport bar is a disabled placeholder until M5b.
+- The Record button in the transport bar is a disabled placeholder until M5c.
 
 As of M5a, in the mixer:
 
@@ -405,6 +407,18 @@ As of M5a, in the mixer:
 - All tracks and buses go to the master. Sends are always taken after the fader, and buses cannot send to other buses.
 
 - There is no compensation for the latency of plugins, so a bus with such a plugin is heard later than the tracks that send to it.
+
+As of M5b, in automation:
+
+- Automation can only be drawn, not recorded from fader movements.
+
+- There can be at most 128 automated parameters, with 1024 points each. Points are connected by straight lines only.
+
+- A parameter of a plugin gets one new value per audio block. Plugins that do not smooth their parameters may be heard changing in small steps if a curve is steep, such as the dry/wet mix of Airwindows Consolidated.
+
+- Automation stays where it is when clips are moved, copied or deleted.
+
+- Removing a plugin, bus or send also removes its automation, and that cannot be undone.
 
 What to Carry Over from TrackNest
 

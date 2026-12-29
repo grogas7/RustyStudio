@@ -3,6 +3,7 @@
 use std::collections::VecDeque;
 
 use crate::arrangement::Arrangement;
+use crate::automation::AutomationTarget;
 use crate::edit::{EditCommand, EditError};
 
 /// Carries out [`EditCommand`]s and remembers how to undo them.
@@ -85,6 +86,19 @@ impl UndoStack {
             self.redo.pop();
         }
         Ok(())
+    }
+
+    /// Forgets the automation of targets that are gone and cannot be restored, such as those of
+    /// a plugin that has been replaced. The other steps do not depend on it.
+    pub fn forget_automation(&mut self, gone: impl Fn(AutomationTarget) -> bool) {
+        let undo = std::mem::take(&mut self.undo).into_iter();
+        self.undo = undo
+            .filter_map(|command| command.without_automation(&gone))
+            .collect();
+        let redo = std::mem::take(&mut self.redo).into_iter();
+        self.redo = redo
+            .filter_map(|command| command.without_automation(&gone))
+            .collect();
     }
 
     /// Forgets everything.
@@ -302,8 +316,9 @@ mod tests {
 
         let insert = EditCommand::InsertTrack {
             index: 2,
-            track: state.new_track(3),
+            track: Box::new(state.new_track(3)),
             clips: Vec::new(),
+            automation: Vec::new(),
         };
         history.push(&insert, &mut state).unwrap();
         assert!(!history.can_restore_track(3));

@@ -17,6 +17,7 @@ use std::fmt;
 use serde_derive::{Deserialize, Serialize};
 
 use crate::arrangement::{Arrangement, MAX_GAIN, PluginRef, Track};
+use crate::automation::AutomationTarget;
 
 /// The limits of the mixer. They keep the time that the audio thread needs within bounds, and
 /// give everything that it reports a fixed size.
@@ -215,8 +216,8 @@ impl Arrangement {
             .unwrap_or_default()
     }
 
-    /// Removes a bus together with all sends to it. Returns them with the IDs of their
-    /// tracks.
+    /// Removes a bus together with all sends to it, and the automation of both. Returns the
+    /// bus, and the sends with the IDs of their tracks.
     pub fn remove_bus(&mut self, id: u64) -> Option<(Bus, Vec<(u64, Send)>)> {
         let index = self.buses.iter().position(|bus| bus.id == id)?;
         let bus = self.buses.remove(index);
@@ -225,6 +226,7 @@ impl Arrangement {
             let removed = track.sends.extract_if(.., |send| send.bus_id == id);
             sends.extend(removed.map(|send| (track.id, send)));
         }
+        self.remove_automation(|target| target.needs_bus(id));
         Some((bus, sends))
     }
 
@@ -260,7 +262,11 @@ impl Arrangement {
     pub fn remove_send(&mut self, track_id: u64, bus_id: u64) -> Option<Send> {
         let track = self.track_mut(track_id)?;
         let index = track.sends.iter().position(|send| send.bus_id == bus_id)?;
-        Some(track.sends.remove(index))
+        let send = track.sends.remove(index);
+        self.remove_automation(|target| {
+            target == AutomationTarget::TrackSendLevel { track_id, bus_id }
+        });
+        Some(send)
     }
 
     /// The sends of all tracks.
@@ -369,8 +375,9 @@ mod tests {
         let mut history = UndoStack::default();
         let insert = |arrangement: &Arrangement, id| EditCommand::InsertTrack {
             index: 0,
-            track: arrangement.new_track(id),
+            track: Box::new(arrangement.new_track(id)),
             clips: Vec::new(),
+            automation: Vec::new(),
         };
         let command = insert(&arrangement, 100);
         history.push(&command, &mut arrangement).unwrap();

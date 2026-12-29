@@ -10,7 +10,8 @@ use std::fmt;
 use serde_derive::{Deserialize, Serialize};
 
 use crate::arrangement::{Arrangement, Clip, SnapGrid, TimeSelection, Track};
-use crate::mixer::MixerError;
+use crate::automation::{AutomationError, AutomationLane, AutomationTarget, MAX_AUTOMATION_LANES};
+use crate::mixer::{MixerError, StripId};
 
 /// A change to an [`Arrangement`].
 ///
@@ -57,15 +58,16 @@ pub enum EditCommand {
     PutClips {
         clips: Vec<Clip>,
     },
-    /// Adds a track with its clips. Leaves out its sends to buses that do not exist any more,
-    /// because buses are not part of the history.
+    /// Adds a track with its clips and its automation. Leaves out its sends to buses that do
+    /// not exist any more, because buses are not part of the history.
     InsertTrack {
         /// How many tracks are above it.
         index: usize,
-        track: Track,
+        track: Box<Track>,
         clips: Vec<Clip>,
+        automation: Vec<AutomationLane>,
     },
-    /// Removes a track with its clips.
+    /// Removes a track with its clips and its automation.
     RemoveTrack {
         track_id: u64,
     },
@@ -86,6 +88,37 @@ pub enum EditCommand {
     SetSnapGrid {
         grid: SnapGrid,
     },
+    /// Adds a point to the automation of a parameter, which begins with the first one.
+    AddAutomationPoint {
+        target: AutomationTarget,
+        beat: f64,
+        value: f64,
+    },
+    /// Moves a point, but not past the ones next to it.
+    MoveAutomationPoint {
+        target: AutomationTarget,
+        index: usize,
+        beat: f64,
+        value: f64,
+    },
+    /// Without its last point, a parameter is not automated any more.
+    DeleteAutomationPoint {
+        target: AutomationTarget,
+        index: usize,
+    },
+    SetAutomationEnabled {
+        target: AutomationTarget,
+        enabled: bool,
+    },
+    /// Removes all automation of a parameter.
+    ClearAutomationLane {
+        target: AutomationTarget,
+    },
+    /// Adds a lane exactly as it is given, or replaces the one of the same parameter. This is
+    /// how some edits of automation are undone.
+    PutAutomationLane {
+        lane: AutomationLane,
+    },
     /// Several commands that count as one step. Either all of them are carried out or none.
     Batch {
         commands: Vec<EditCommand>,
@@ -103,6 +136,13 @@ pub enum EditError {
     InvalidTime,
     /// A new track is beyond the limits of the mixer.
     Mixer(MixerError),
+    Automation(AutomationError),
+}
+
+impl From<AutomationError> for EditError {
+    fn from(error: AutomationError) -> Self {
+        Self::Automation(error)
+    }
 }
 
 impl fmt::Display for EditError {
@@ -113,6 +153,7 @@ impl fmt::Display for EditError {
             Self::CannotSplitThere => "the clip cannot be split there",
             Self::InvalidTime => "the time is not valid",
             Self::Mixer(error) => return error.fmt(f),
+            Self::Automation(error) => return error.fmt(f),
         })
     }
 }
@@ -139,6 +180,34 @@ impl EditCommand {
             Self::Batch { commands } => commands.iter().any(Self::creates_clips),
             _ => false,
         }
+    }
+
+    /// What is left of this command if the automation of some targets is gone for good, or
+    /// `None` if that is nothing.
+    pub(crate) fn without_automation(
+        mut self,
+        gone: &impl Fn(AutomationTarget) -> bool,
+    ) -> Option<Self> {
+        match &mut self {
+            Self::AddAutomationPoint { target, .. }
+            | Self::MoveAutomationPoint { target, .. }
+            | Self::DeleteAutomationPoint { target, .. }
+            | Self::SetAutomationEnabled { target, .. }
+            | Self::ClearAutomationLane { target }
+            | Self::PutAutomationLane {
+                lane: AutomationLane { target, .. },
+            } if gone(*target) => return None,
+            Self::InsertTrack { automation, .. } => automation.retain(|lane| !gone(lane.target)),
+            Self::Batch { commands } => {
+                let rest = std::mem::take(commands).into_iter();
+                commands.extend(rest.filter_map(|command| command.without_automation(gone)));
+                if commands.is_empty() {
+                    return None;
+                }
+            }
+            _ => {}
+        }
+        Some(self)
     }
 
     /// Carries out the change, or returns an error and changes nothing.
@@ -205,15 +274,23 @@ impl EditCommand {
                 index,
                 track,
                 clips,
+                automation,
             } => {
                 let index = (*index).min(arrangement.tracks.len());
-                let mut track = track.clone();
+                let mut track = Track::clone(track);
                 let exists = |id| arrangement.bus(id).is_some();
                 track.sends.retain(|send| exists(send.bus_id));
                 arrangement
                     .check_new_track(&track)
                     .map_err(EditError::Mixer)?;
+                if arrangement.automation.len() + automation.len() > MAX_AUTOMATION_LANES {
+                    return Err(AutomationError::TooManyLanes.into());
+                }
                 arrangement.tracks.insert(index, track);
+                for lane in automation {
+                    // Fails for a send that has been left out.
+                    let _ = arrangement.put_lane(lane.clone());
+                }
                 put_clips(arrangement, clips);
             }
             Self::RemoveTrack { track_id } => {
@@ -233,6 +310,40 @@ impl EditCommand {
             Self::ClearLoopRange => arrangement.loop_range = None,
             Self::SetSnap { enabled } => arrangement.snap.enabled = *enabled,
             Self::SetSnapGrid { grid } => arrangement.snap.grid = *grid,
+            Self::AddAutomationPoint {
+                target,
+                beat,
+                value,
+            } => {
+                let lane = arrangement.lane(*target).cloned();
+                let mut lane = lane.unwrap_or_else(|| AutomationLane::new(*target));
+                lane.add_point(*beat, *value)?;
+                arrangement.put_lane(lane)?;
+            }
+            Self::MoveAutomationPoint {
+                target,
+                index,
+                beat,
+                value,
+            } => {
+                let lane = arrangement.lane_mut(*target)?;
+                lane.move_point(*index, *beat, *value)?;
+            }
+            Self::DeleteAutomationPoint { target, index } => {
+                let lane = arrangement.lane_mut(*target)?;
+                if *index >= lane.points.len() {
+                    return Err(AutomationError::PointNotFound.into());
+                }
+                lane.points.remove(*index);
+                if lane.points.is_empty() {
+                    arrangement.remove_lane(*target)?;
+                }
+            }
+            Self::SetAutomationEnabled { target, enabled } => {
+                arrangement.lane_mut(*target)?.enabled = *enabled;
+            }
+            Self::ClearAutomationLane { target } => arrangement.remove_lane(*target)?,
+            Self::PutAutomationLane { lane } => arrangement.put_lane(lane.clone())?,
             Self::Batch { commands } => {
                 let mut changed = arrangement.clone();
                 for command in commands {
@@ -250,13 +361,21 @@ impl EditCommand {
     /// Exact, with one exception: undoing a change of tempo may leave tiny rounding errors in
     /// the lengths of clips, far below a sample.
     pub fn inverse(&self, before: &Arrangement) -> Result<Self, EditError> {
-        let put_back = |id: &u64| {
+        let put_back = |id: &u64| -> Result<Self, EditError> {
             let clips = before.clip(*id).cloned().map(|clip| vec![clip]);
             let clips = clips.ok_or(EditError::ClipNotFound)?;
             Ok(Self::PutClips { clips })
         };
         let delete_new = |count: usize| Self::DeleteClips {
             ids: (before.next_clip_id()..).take(count).collect(),
+        };
+        let lane = |target: AutomationTarget| {
+            let lane = before.lane(target);
+            lane.ok_or(EditError::Automation(AutomationError::LaneNotFound))
+        };
+        let put_lane_back = |target| -> Result<Self, EditError> {
+            let lane = lane(target)?.clone();
+            Ok(Self::PutAutomationLane { lane })
         };
         Ok(match self {
             Self::MoveClip { clip_id, .. } => {
@@ -311,9 +430,15 @@ impl EditCommand {
                 let clips = before.clips.iter();
                 Self::InsertTrack {
                     index,
-                    track: before.tracks[index].clone(),
+                    track: Box::new(before.tracks[index].clone()),
                     clips: clips
                         .filter(|clip| clip.track_id == *track_id)
+                        .cloned()
+                        .collect(),
+                    automation: before
+                        .automation
+                        .iter()
+                        .filter(|lane| lane.target.strip() == Some(StripId::Track(*track_id)))
                         .cloned()
                         .collect(),
                 }
@@ -328,6 +453,37 @@ impl EditCommand {
             },
             Self::SetSnapGrid { .. } => Self::SetSnapGrid {
                 grid: before.snap.grid,
+            },
+            Self::AddAutomationPoint { target, beat, .. } => match before.lane(*target) {
+                Some(lane) => Self::DeleteAutomationPoint {
+                    target: *target,
+                    index: lane.index_for(beat.max(0.0)),
+                },
+                None => Self::ClearAutomationLane { target: *target },
+            },
+            Self::MoveAutomationPoint { target, index, .. } => {
+                let point = lane(*target)?.points.get(*index);
+                let point = point.ok_or(AutomationError::PointNotFound)?;
+                Self::MoveAutomationPoint {
+                    target: *target,
+                    index: *index,
+                    beat: point.beat,
+                    value: point.value,
+                }
+            }
+            Self::SetAutomationEnabled { target, .. } => Self::SetAutomationEnabled {
+                target: *target,
+                enabled: lane(*target)?.enabled,
+            },
+            // The order of points at the same beat would be lost by adding one again.
+            Self::DeleteAutomationPoint { target, .. } | Self::ClearAutomationLane { target } => {
+                put_lane_back(*target)?
+            }
+            Self::PutAutomationLane { lane } => match before.lane(lane.target) {
+                Some(_) => put_lane_back(lane.target)?,
+                None => Self::ClearAutomationLane {
+                    target: lane.target,
+                },
             },
             Self::Batch { commands } => {
                 let mut state = before.clone();
@@ -689,8 +845,9 @@ mod tests {
         assert_eq!((after.tracks.len(), starts(&after)), (2, vec![(3, 2, 4.0)]));
         let insert = EditCommand::InsertTrack {
             index: 1,
-            track: Track::new(7, "New"),
+            track: Box::new(Track::new(7, "New")),
             clips: Vec::new(),
+            automation: Vec::new(),
         };
         let after = check(&state, insert);
         let ids: Vec<u64> = after.tracks.iter().map(|track| track.id).collect();

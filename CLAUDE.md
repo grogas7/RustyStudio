@@ -41,7 +41,8 @@ snapshot as after any other change. The audio thread knows nothing of edits or u
   audio stays as long as any clip refers to it, including those in the history and the clipboard.
 
 In the UI, `timeline.rs` finds out what the pointer is on, and `editor.rs` turns that into
-commands. One gesture is one command, so that it is one step to undo. Everything else that the
+commands. The lanes of `automation.rs` do the same for points. One gesture is one command, so
+that it is one step to undo. Everything else that the
 user can ask for, by menu, panel or key, is an `Action` (`action.rs`), which `app.rs` carries
 out. `app/window_tests.rs` tests the whole window without opening one. The strips in `mixer.rs`
 and the rows of the timeline use the same widgets (`track_controls.rs`) and commands.
@@ -63,6 +64,16 @@ bus: both have their own IDs, plugin and strip.
   (`player/leaving.rs`) for one more snapshot.
 - **Changing the mixer never creates a plugin again.** `ArrangementSnapshot::take_over` moves
   the processors from one snapshot to the next.
+
+Automation (`trackrust-core/src/automation.rs`) is only read, never recorded. A lane belongs to
+an `AutomationTarget`, and its values are in the unit of the target, such as decibels. Snapshots
+contain the active lanes, and `mixer.rs` explains how each block follows them.
+
+- **Automation wins while playing, and the manual value returns afterwards.** Neither ever
+  overwrites the other: the arrangement keeps what the user has set, and for plugins the
+  `ParamTable` (`plugin/params.rs`) on the audio thread does.
+- **Lanes go with their track, bus, send or plugin.** `Player::forget_automation` also removes
+  them from the history, because only tracks can be restored.
 
 The sum goes through the `MasterChain` (`trackrust-core/src/master.rs`): gain, safety limiter and
 levels. It is a plain value inside the snapshot, whose state is carried over like the gains of

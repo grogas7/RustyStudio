@@ -1,5 +1,6 @@
 use super::*;
 use crate::arrangement::{TimeSelection, samples_to_beats};
+use crate::automation::AutomationTarget;
 use crate::edit::EditCommand;
 use crate::master::LIMITER_CEILING;
 use crate::undo::UndoStack;
@@ -540,6 +541,191 @@ fn everything_at_its_limit_can_be_rendered() {
     );
 }
 
+/// Adds a lane with points given as their beats and values. A beat is 4 samples.
+fn automate(arrangement: &mut Arrangement, target: AutomationTarget, points: &[(f64, f64)]) {
+    for (beat, value) in points {
+        let command = EditCommand::AddAutomationPoint {
+            target,
+            beat: *beat,
+            value: *value,
+        };
+        command.apply(arrangement).unwrap();
+    }
+}
+
+/// Renders a block and returns the left side, and the position that follows.
+fn block<const N: usize>(
+    snapshot: &mut ArrangementSnapshot,
+    position: usize,
+    playing: bool,
+) -> [f32; N] {
+    let transport = Transport {
+        position,
+        playing,
+        looping: false,
+    };
+    let mut master = vec![9.0; N * 2];
+    snapshot.render(transport, &mut master);
+    std::array::from_fn(|frame| master[frame * 2])
+}
+
+#[track_caller]
+fn assert_all_near<const N: usize>(a: [f32; N], b: [f32; N]) {
+    let near = a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-5);
+    assert!(near, "{a:?} is not {b:?}");
+}
+
+#[test]
+fn automation_is_a_straight_line_across_each_block() {
+    let mut input = on_the_left(&[1.0]);
+    input.0.tracks[0].gain = 0.7;
+    // From a tenth to all of it within 8 samples. In the middle, that is -10 dB.
+    let target = AutomationTarget::TrackGain(1);
+    automate(&mut input.0, target, &[(0.0, -20.0), (2.0, 0.0)]);
+    let mut playing = snapshot(&input);
+    let middle = db_to_gain(-10.0);
+    let line = |from: f32, to: f32| -> [f32; 4] {
+        std::array::from_fn(|frame| from + (to - from) * (frame + 1) as f32 / 4.0)
+    };
+    // The very first sample already follows the curve. Nothing is left of the value that the
+    // user has set.
+    assert_all_near(block(&mut playing, 0, true), line(0.1, middle));
+    assert_all_near(block(&mut playing, 4, true), line(middle, 1.0));
+    // After the last point, it stays there.
+    assert_all_near(block(&mut playing, 8, true), [1.0; 4]);
+
+    // The playhead has been moved: at once to the new value.
+    assert_all_near(block(&mut playing, 4, true), line(middle, 1.0));
+
+    // A curve that has changed meanwhile: no jump, but there within a block.
+    let mut continued = snapshot(&input);
+    continued.take_over(&mut playing);
+    assert_all_near(block(&mut continued, 8, true), [1.0; 4]);
+    let point = EditCommand::MoveAutomationPoint {
+        target,
+        index: 1,
+        beat: 2.0,
+        value: -20.0,
+    };
+    point.apply(&mut input.0).unwrap();
+    let mut edited = snapshot(&input);
+    edited.take_over(&mut continued);
+    assert_all_near(block(&mut edited, 12, true), line(1.0, 0.1));
+    assert_all_near(block(&mut edited, 16, true), [0.1; 4]);
+}
+
+#[test]
+fn the_manual_value_returns_when_playback_stops() {
+    let mut input = on_the_left(&[1.0]);
+    input.0.tracks[0].gain = 0.5;
+    let target = AutomationTarget::TrackGain(1);
+    automate(&mut input.0, target, &[(0.0, -20.0)]);
+    let gain = |snapshot: &ArrangementSnapshot| snapshot.tracks[0].strip.gains[0];
+    let mut mixer = snapshot(&input);
+    // Before playback, it is the manual one.
+    block::<4>(&mut mixer, 0, false);
+    assert_eq!(gain(&mixer), 0.5);
+    assert_all_near(block(&mut mixer, 0, true), [0.1; 4]);
+    block::<4>(&mut mixer, 4, false);
+    assert_eq!(gain(&mixer), 0.5);
+    // And once more.
+    assert_all_near(block(&mut mixer, 4, true), [0.1; 4]);
+
+    // Moving the fader while playing changes nothing yet.
+    let next = |mixer: &mut ArrangementSnapshot, input: &(Arrangement, ClipSamples)| {
+        let mut next = snapshot(input);
+        next.take_over(mixer);
+        *mixer = next;
+    };
+    input.0.tracks[0].gain = 0.8;
+    next(&mut mixer, &input);
+    assert_all_near(block(&mut mixer, 8, true), [0.1; 4]);
+    // Turning the lane off does, and so would removing it. Again without a jump.
+    let enable = |enabled| EditCommand::SetAutomationEnabled { target, enabled };
+    enable(false).apply(&mut input.0).unwrap();
+    next(&mut mixer, &input);
+    let faded = [0.275, 0.45, 0.625, 0.8];
+    assert_all_near(block(&mut mixer, 12, true), faded);
+    enable(true).apply(&mut input.0).unwrap();
+    next(&mut mixer, &input);
+    let faded = [0.625, 0.45, 0.275, 0.1];
+    assert_all_near(block(&mut mixer, 16, true), faded);
+
+    // A silent track stays silent.
+    input.0.tracks[0].mute = true;
+    next(&mut mixer, &input);
+    block::<4>(&mut mixer, 20, true);
+    assert_all_near(block(&mut mixer, 24, true), [0.0; 4]);
+    assert_all_near(block(&mut snapshot(&input), 0, true), [0.0; 4]);
+}
+
+#[test]
+fn everything_in_the_mixer_can_be_automated() {
+    use AutomationTarget::{BusGain, BusPan, MasterGain, TrackPan, TrackSendLevel};
+    let send = TrackSendLevel {
+        track_id: 1,
+        bus_id: 1,
+    };
+    let mut input = on_the_left(&[0.4]);
+    input.0.add_bus(1, "").unwrap();
+    input.0.add_send(1, 1).unwrap();
+    // The track and the bus together, on both sides.
+    let mut check = |target, value: f64, expected: [f32; 2]| {
+        let end = input.0.clone();
+        automate(&mut input.0, target, &[(0.0, value), (1.0, value)]);
+        let mut playing = snapshot(&input);
+        assert_near(steady::<4>(&mut playing), expected);
+        input.0 = end;
+    };
+    check(MasterGain, -20.0, [0.08, 0.0]);
+    check(send, -20.0, [0.44, 0.0]);
+    check(BusGain(1), -20.0, [0.44, 0.0]);
+    // Centred, the bus gets both sides, 3 dB down each.
+    check(TrackPan(1), 0.0, [0.8 * CENTRE, 0.8 * CENTRE]);
+    check(BusPan(1), 1.0, [0.4, 0.0]);
+    check(AutomationTarget::TrackGain(1), -60.0, [0.0, 0.0]);
+
+    // A send that is off stays off.
+    input.0.set_send(1, 1, 0.0, false);
+    automate(&mut input.0, send, &[(0.0, 0.0)]);
+    assert_near(steady::<4>(&mut snapshot(&input)), [0.4, 0.0]);
+}
+
+#[test]
+fn automation_starts_over_with_the_loop() {
+    let mut input = on_the_left(&[1.0]);
+    input.0.set_loop_range(Some(TimeSelection {
+        start: 1.0,
+        end: 3.0,
+    }));
+    // Silent in the first half of the loop.
+    let points = [
+        (0.0, 0.0),
+        (1.0, 0.0),
+        (1.0, -60.0),
+        (2.0, -60.0),
+        (2.0, 0.0),
+    ];
+    automate(&mut input.0, AutomationTarget::TrackGain(1), &points);
+    let mut looping = snapshot(&input);
+    let mut position = 4;
+    let mut render = || -> [f32; 4] {
+        let transport = Transport {
+            position,
+            playing: true,
+            looping: true,
+        };
+        let mut master = [9.0; 8];
+        position = looping.render(transport, &mut master);
+        std::array::from_fn(|frame| master[frame * 2])
+    };
+    for _ in 0..3 {
+        let quiet = render();
+        assert!(quiet.is_sorted() && quiet[3] == 1.0, "{quiet:?}");
+        assert_all_near(render(), [1.0; 4]);
+    }
+}
+
 #[test]
 fn refuses_clips_at_another_sample_rate() {
     let (arrangement, samples) = arrangement(&[&[(0.0, &[0.1])]]);
@@ -673,5 +859,64 @@ mod plugins {
         assert_eq!(instance, 6);
         bus_slot.close(processor);
         track_slot.close(next.take_plugins().remove(0).1);
+    }
+
+    /// The parameters of the plugins on a track and a bus with the same ID.
+    #[test]
+    fn plugin_parameters_follow_automation() {
+        let mut input = on_the_left(&[0.4]);
+        input.0.add_bus(1, "").unwrap();
+        input.0.add_send(1, 1).unwrap();
+        // The arrangement has to know about them.
+        input.0.tracks[0].plugin = Some(test_plugin::descriptor::<2>());
+        input.0.buses[0].plugin = Some(test_plugin::descriptor::<2>());
+        let strips = [StripId::Track(1), StripId::Bus(1)];
+        for (strip, points) in strips
+            .into_iter()
+            .zip([[(0.0, 1.0), (2.0, 0.0)], [(0.0, 0.0), (2.0, 2.0)]])
+        {
+            let target = AutomationTarget::param(strip, GAIN_ID);
+            automate(&mut input.0, target, &points);
+        }
+        let (mut track_slot, track) = test_plugin::slot::<2>(RATE, MAX_BLOCK_FRAMES);
+        let (bus_slot, bus) = test_plugin::slot::<2>(RATE, MAX_BLOCK_FRAMES);
+        track_slot.set_param(GAIN_ID, 0.5).unwrap();
+        let mut mixer = snapshot(&input);
+        mixer.set_plugin(strips[0], 5, Some(track));
+        mixer.set_plugin(strips[1], 6, Some(bus));
+
+        // Not playing: a half, and as it is.
+        let params = |mixer: &mut ArrangementSnapshot| {
+            strips.map(|strip| {
+                let strip = mixer.strip_mut(strip).unwrap();
+                strip.processor_mut().unwrap().params().values()[0]
+            })
+        };
+        block::<4>(&mut mixer, 0, false);
+        assert_eq!(params(&mut mixer), [0.5, 1.0]);
+        // The value at the beginning of each block.
+        assert_all_near(block(&mut mixer, 0, true), [0.4; 4]);
+        assert_eq!(params(&mut mixer), [1.0, 0.0]);
+        assert_all_near(block(&mut mixer, 4, true), [0.2 + 0.2; 4]);
+        assert_eq!(params(&mut mixer), [0.5, 1.0]);
+        assert_all_near(block(&mut mixer, 6, true), [0.1 + 0.1 * 1.5; 4]);
+        block::<4>(&mut mixer, 10, false);
+        assert_eq!(params(&mut mixer), [0.5, 1.0]);
+
+        // The lanes disappear while playing, in a new snapshot.
+        block::<4>(&mut mixer, 6, true);
+        assert_eq!(params(&mut mixer), [0.25, 1.5]);
+        input.0.automation.clear();
+        let mut without = snapshot(&input);
+        for (strip, instance) in strips.into_iter().zip([5, 6]) {
+            without.set_plugin(strip, instance, None);
+        }
+        without.take_over(&mut mixer);
+        block::<4>(&mut without, 10, true);
+        assert_eq!(params(&mut without), [0.5, 1.0]);
+
+        let mut plugins = without.take_plugins();
+        bus_slot.close(plugins.remove(1).1);
+        track_slot.close(plugins.remove(0).1);
     }
 }

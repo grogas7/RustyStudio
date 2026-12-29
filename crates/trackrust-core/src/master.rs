@@ -85,6 +85,17 @@ impl MasterChain {
         self.lowest_reduction = previous.lowest_reduction;
     }
 
+    /// The gain to reach with the next block, in place of the one that the user has set.
+    pub fn set_target_gain(&mut self, gain: f32) {
+        self.target_gain = gain;
+    }
+
+    /// The gain to begin the next block with. Any other than before is heard as a click, unless
+    /// the sound begins anew as well.
+    pub fn start_at_gain(&mut self, gain: f32) {
+        self.gain = gain;
+    }
+
     /// Processes a block of interleaved stereo in place. `level_fall` is how much of a
     /// displayed level is lost during the block.
     ///

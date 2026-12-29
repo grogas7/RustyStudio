@@ -7,9 +7,11 @@ use egui::{
     StrokeKind, Ui, UiBuilder, WidgetInfo, accesskit, pos2, vec2,
 };
 use trackrust_core::arrangement::{MAX_GAIN, Track};
+use trackrust_core::automation::AutomationTarget;
 use trackrust_core::message::AudioCommand;
-use trackrust_core::mixer::{MAX_DB, SILENCE_DB, db_to_gain, gain_to_db};
+use trackrust_core::mixer::{MAX_DB, SILENCE_DB, StripId, db_to_gain, gain_to_db};
 
+use crate::app::ViewState;
 use crate::icons;
 use crate::theme::colors;
 
@@ -54,18 +56,40 @@ impl Columns {
 /// What a track's controls ask for, apart from the commands.
 pub(crate) enum Request {
     ShowPlugins,
+    ToggleAutomation,
 }
 
-/// `show_output` is whether to show if the track can be heard.
+/// The gain that applies right now: from automation while that is playing, or else the one
+/// that the user has set.
+pub(crate) fn gain_now(view: &ViewState, target: AutomationTarget, manual: f32) -> f32 {
+    let automated = view.automated_value(target);
+    automated.map_or(manual, |db| db_to_gain(db as f32))
+}
+
+/// The same for a pan.
+pub(crate) fn pan_now(view: &ViewState, target: AutomationTarget, manual: f32) -> f32 {
+    let automated = view.automated_value(target);
+    automated.map_or(manual, |pan| pan as f32)
+}
+
+/// Shows that a control follows automation while playing: a dot in its corner.
+pub(crate) fn mark_automated(ui: &Ui, control: Rect) {
+    let center = control.right_top() + vec2(-4.0, 4.0);
+    let outline = Stroke::new(1.0, colors().display);
+    ui.painter().circle(center, 3.0, colors().accent, outline);
+}
+
+/// `automation` is whether the automation of the track is open.
 pub(crate) fn show(
     ui: &mut Ui,
     rect: Rect,
+    view: &ViewState,
     track: &Track,
-    audible: bool,
     level: f32,
-    show_output: bool,
+    automation: bool,
     commands: &mut Vec<AudioCommand>,
 ) -> Option<Request> {
+    let strip = StripId::Track(track.id);
     ui.painter().rect_filled(rect, 0.0, colors().header);
     let Columns {
         plugin,
@@ -77,25 +101,38 @@ pub(crate) fn show(
     let id = Id::unique("track controls").with(track.id);
 
     let name = track.plugin.as_ref().map(|plugin| &*plugin.name);
-    let request = plugin_chip(ui, plugin, id.with("plugin"), &track.name, name)
+    let mut request = plugin_chip(ui, plugin, id.with("plugin"), &track.name, name)
         .on_hover_text("Choose a plugin for this track")
         .clicked()
         .then_some(Request::ShowPlugins);
+    if view.has_automated_params(strip) {
+        mark_automated(ui, plugin);
+    }
 
     let (pan_rect, gain_rect) = fader.split_top_bottom_at_y(fader.top() + PAN_HEIGHT);
-    if let Some(pan) = pan_slider(ui, pan_rect, id.with("pan"), &track.name, track.pan) {
+    let target = AutomationTarget::pan(strip);
+    let pan = pan_now(view, target, track.pan);
+    if let Some(pan) = pan_slider(ui, pan_rect, id.with("pan"), &track.name, pan) {
         commands.push(AudioCommand::SetTrackPan {
             track_id: track.id,
             pan,
         });
     }
+    if view.is_automated(target) {
+        mark_automated(ui, pan_rect);
+    }
     let gain_rect = gain_rect.with_min_y(gain_rect.top() + 2.0);
     let name = format!("Gain of {}", track.name);
-    if let Some(gain) = gain_fader(ui, gain_rect, id.with("gain"), &name, track.gain) {
+    let target = AutomationTarget::gain(strip);
+    let gain = gain_now(view, target, track.gain);
+    if let Some(gain) = gain_fader(ui, gain_rect, id.with("gain"), &name, gain) {
         commands.push(AudioCommand::SetTrackGain {
             track_id: track.id,
             gain,
         });
+    }
+    if view.is_automated(target) {
+        mark_automated(ui, gain_rect);
     }
 
     paint_level(ui, level_rect, level);
@@ -116,15 +153,16 @@ pub(crate) fn show(
         });
     }
 
-    if show_output {
-        speaker(
-            ui,
-            monitor,
-            id.with("monitor"),
-            "track",
-            audible,
-            track.mute,
-        );
+    let (button, monitor) = monitor.split_top_bottom_at_fraction(0.5);
+    let button = button.with_max_x(button.left() + 24.0);
+    let name = format!("Automation of {}", track.name);
+    if toggle(ui, button, id.with("automation"), "A", &name, automation) {
+        request = Some(Request::ToggleAutomation);
+    }
+    if view.settings.show_track_outputs {
+        let audible = view.arrangement.is_audible(track);
+        let id = id.with("monitor");
+        speaker(ui, monitor, id, "track", audible, track.mute);
     }
     request
 }

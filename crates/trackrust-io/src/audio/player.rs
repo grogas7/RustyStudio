@@ -9,6 +9,7 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use trackrust_core::arrangement::{Arrangement, Clip, Track, peaks, samples_to_beats};
+use trackrust_core::automation::AutomationTarget;
 use trackrust_core::edit::EditCommand;
 use trackrust_core::master::Master;
 use trackrust_core::message::{BackendKind, DeviceInfo, RtCommand, TelemetryWriter};
@@ -244,12 +245,26 @@ impl Player {
             self.close_plugin(plugin);
         }
         // A plugin that has been parked may have failed since then.
+        let mut lost = Vec::new();
         for track in &mut self.arrangement.tracks {
-            if !self.plugins.contains_key(&StripId::Track(track.id)) {
+            let strip = StripId::Track(track.id);
+            if track.plugin.is_some() && !self.plugins.contains_key(&strip) {
                 track.plugin = None;
+                lost.push(strip);
             }
         }
+        for strip in lost {
+            self.forget_automation(|target| is_param_of(target, strip));
+        }
         self.changed();
+    }
+
+    /// Removes automation together with what it belongs to, also from the history. Buses, sends
+    /// and plugins cannot be restored, and another plugin may use the same IDs for something
+    /// else.
+    fn forget_automation(&mut self, gone: impl Fn(AutomationTarget) -> bool) {
+        self.arrangement.remove_automation(&gone);
+        self.history.forget_automation(&gone);
     }
 
     pub fn add_track(&mut self) -> Result<(), AudioError> {
@@ -257,8 +272,9 @@ impl Player {
         self.next_track_id += 1;
         self.edit(&EditCommand::InsertTrack {
             index: self.arrangement.tracks.len(),
-            track,
+            track: Box::new(track),
             clips: Vec::new(),
+            automation: Vec::new(),
         })
     }
 
@@ -293,6 +309,7 @@ impl Player {
         let Some((bus, sends)) = self.arrangement.remove_bus(bus_id) else {
             return;
         };
+        self.forget_automation(|target| target.needs_bus(bus_id));
         let mut plugin = self.plugins.remove(&StripId::Bus(bus_id));
         if let Some(plugin) = &mut plugin {
             plugin.slot.close_editor();
@@ -324,6 +341,8 @@ impl Player {
 
     pub fn remove_send(&mut self, track_id: u64, bus_id: u64) {
         if let Some(send) = self.arrangement.remove_send(track_id, bus_id) {
+            let level = AutomationTarget::TrackSendLevel { track_id, bus_id };
+            self.forget_automation(|target| target == level);
             self.leaving.add_send(track_id, send);
             self.changed();
         }
@@ -413,7 +432,7 @@ impl Player {
     }
 
     /// Loads a plugin and puts it on a track or bus in place of the current one, which is kept
-    /// if this fails.
+    /// if this fails. The automation of its parameters stays if it is the same plugin.
     pub fn load_plugin(
         &mut self,
         strip: StripId,
@@ -440,7 +459,14 @@ impl Player {
         slot: PluginSlot,
         processor: Box<PluginProcessor>,
     ) {
-        self.unload_plugin(strip);
+        let new = slot.descriptor();
+        let old = self.plugins.get(&strip).map(|old| old.slot.descriptor());
+        let is_same = old.is_some_and(|old| (old.format, &old.id) == (new.format, &new.id));
+        if is_same {
+            self.take_plugin_out(strip);
+        } else {
+            self.unload_plugin(strip);
+        }
         if let Some(plugin) = self.arrangement.strip_plugin_mut(strip) {
             *plugin = Some(slot.descriptor().clone());
         }
@@ -455,8 +481,13 @@ impl Player {
     }
 
     /// Takes the plugin of a track or bus out of the signal path and shuts it down as soon as
-    /// the audio thread has given it back.
+    /// the audio thread has given it back. This also removes the automation of its parameters.
     pub fn unload_plugin(&mut self, strip: StripId) {
+        self.forget_automation(|target| is_param_of(target, strip));
+        self.take_plugin_out(strip);
+    }
+
+    fn take_plugin_out(&mut self, strip: StripId) {
         let Some(mut plugin) = self.plugins.remove(&strip) else {
             return;
         };
@@ -688,6 +719,7 @@ impl Player {
             self.close_plugin(plugin);
         }
         let mut result = Ok(());
+        let mut lost = Vec::new();
         self.plugins.retain(|strip, plugin| {
             let Err(error) = plugin.fit(sample_rate) else {
                 return true;
@@ -695,17 +727,27 @@ impl Player {
             if let Some(plugin) = self.arrangement.strip_plugin_mut(*strip) {
                 *plugin = None;
             }
+            lost.push(*strip);
             self.arrangement_changed = true;
             if result.is_ok() {
                 result = Err(error);
             }
             false
         });
+        for strip in lost {
+            self.forget_automation(|target| is_param_of(target, strip));
+        }
         // If one of these fails, its track comes back without a plugin.
         self.parked
             .retain(|_, plugin| plugin.fit(sample_rate).is_ok());
         result
     }
+}
+
+fn is_param_of(target: AutomationTarget, strip: StripId) -> bool {
+    target
+        .plugin_param()
+        .is_some_and(|(owner, _)| owner == strip)
 }
 
 impl LoadedPlugin {
@@ -1559,6 +1601,115 @@ mod tests {
         fixture.settle();
         let now = fixture.run();
         assert_eq!((now.track_count, now.bus_count), (MAX_TRACKS, MAX_BUSES));
+    }
+
+    fn point(target: AutomationTarget, beat: f64, value: f64) -> EditCommand {
+        EditCommand::AddAutomationPoint {
+            target,
+            beat,
+            value,
+        }
+    }
+
+    /// The whole way from an edit to the sound and back, with real snapshots and the history.
+    #[test]
+    fn automation_is_heard_while_playing_and_can_be_undone() {
+        let mut fixture = player(&[8_000]);
+        fixture.player.edit_master(|master| master.limiter = false);
+        fixture.add_clip(1, 0.4, 8_000);
+        fixture.install(OnTrack(1), 8_000);
+        fixture.player.clear_history();
+        fixture.player.select(OnTrack(1));
+        fixture.play();
+        let peak = |fixture: &mut Fixture| {
+            fixture.settle();
+            fixture.run().peak
+        };
+        assert_near(peak(&mut fixture), centred(0.4));
+        let gain = AutomationTarget::param(OnTrack(1), GAIN_ID);
+        for (target, value, expected) in [
+            (gain, 0.5, 0.2),
+            (AutomationTarget::TrackGain(1), -20.0, 0.02),
+            (AutomationTarget::MasterGain, -20.0, 0.002),
+        ] {
+            fixture.edit(point(target, 0.0, value));
+            assert_near(peak(&mut fixture), centred(expected));
+        }
+        fixture
+            .player
+            .set_plugin_param(OnTrack(1), GAIN_ID, 0.75)
+            .unwrap();
+        fixture.settle();
+        assert_eq!(fixture.run().params.values(), [0.5]);
+        // Stopping brings back what the user has set, and playing the automation.
+        fixture.player.engine_mut().send(RtCommand::Pause).unwrap();
+        fixture.settle();
+        assert_eq!(fixture.run().params.values(), [0.75]);
+        fixture.play();
+        assert_near(peak(&mut fixture), centred(0.002));
+
+        for expected in [0.02, 0.2, 0.3] {
+            fixture.player.undo().unwrap();
+            assert_near(peak(&mut fixture), centred(expected));
+        }
+        for _ in 0..3 {
+            fixture.player.redo().unwrap();
+        }
+        assert_near(peak(&mut fixture), centred(0.002));
+
+        // The track takes its automation and its plugin along, and brings both back.
+        fixture.edit(EditCommand::RemoveTrack { track_id: 1 });
+        fixture.settle();
+        assert_eq!(fixture.player.arrangement().automation.len(), 1);
+        fixture.player.undo().unwrap();
+        assert_eq!(fixture.player.arrangement().automation.len(), 3);
+        assert_near(peak(&mut fixture), centred(0.002));
+    }
+
+    #[test]
+    fn automation_goes_with_its_plugin_bus_or_send() {
+        let mut fixture = player(&[8_000, 16_000]);
+        let bus_id = fixture.add_bus();
+        for strip in [OnTrack(1), OnBus(bus_id)] {
+            fixture.install(strip, 8_000);
+        }
+        let on_track = AutomationTarget::param(OnTrack(1), GAIN_ID);
+        let on_bus = AutomationTarget::param(OnBus(bus_id), GAIN_ID);
+        let send = AutomationTarget::TrackSendLevel {
+            track_id: 1,
+            bus_id,
+        };
+        let targets = |fixture: &Fixture| -> Vec<AutomationTarget> {
+            let lanes = fixture.player.arrangement().automation.iter();
+            lanes.map(|lane| lane.target).collect()
+        };
+        fixture.player.clear_history();
+        for target in [on_track, on_bus, send] {
+            fixture.edit(point(target, 0.0, 0.5));
+        }
+        assert_eq!(targets(&fixture), [send, on_track, on_bus]);
+        // It stays with the same plugin, also at another sample rate.
+        fixture.install(OnTrack(1), 8_000);
+        fixture.switch().unwrap();
+        assert_eq!(targets(&fixture).len(), 3);
+
+        // Another plugin, which happens to use the same ID.
+        let (slot, processor) = test_plugin::slot::<1>(16_000, MAX_BLOCK_FRAMES);
+        fixture.player.install_plugin(OnTrack(1), slot, processor);
+        assert_eq!(targets(&fixture), [send, on_bus]);
+        fixture.player.remove_send(1, bus_id);
+        assert_eq!(targets(&fixture), [on_bus]);
+        fixture.player.remove_bus(bus_id);
+        assert!(targets(&fixture).is_empty());
+        // Nothing of that comes back.
+        assert_eq!(fixture.player.history(), (false, false));
+        let refused = fixture.player.edit(&point(on_bus, 0.0, 0.5));
+        assert_eq!(
+            refused.unwrap_err().to_string(),
+            "the parameter does not exist"
+        );
+        fixture.settle();
+        assert!(fixture.player.closing.is_empty());
     }
 
     /// Replaces a plugin again and again without the audio thread taking part in between.

@@ -21,8 +21,10 @@ use trackrust_core::arrangement::{
 };
 use trackrust_core::edit::EditCommand;
 use trackrust_core::message::AudioCommand;
+use trackrust_core::mixer::StripId;
 
 use crate::app::ViewState;
+use crate::automation::{self, AutomationLanes, LANE_HEIGHT};
 use crate::editor::{Editor, Place, split_at};
 use crate::theme::colors;
 use crate::{clip, track_controls};
@@ -31,7 +33,7 @@ const RULER_HEIGHT: f32 = 26.0;
 const ROW_HEIGHT: f32 = 52.0;
 const ROW_SPACING: f32 = 2.0;
 const HEADER_WIDTH: f32 = 96.0;
-const COLOR_STRIP: f32 = 4.0;
+pub(crate) const COLOR_STRIP: f32 = 4.0;
 const SCROLL_BAR_HEIGHT: f32 = 12.0;
 /// For the vertical scroll bar.
 const RIGHT_MARGIN: f32 = 12.0;
@@ -81,6 +83,7 @@ pub(crate) struct Timeline {
     /// Whether to keep the playhead in view while it moves.
     pub follow: bool,
     pub editor: Editor,
+    pub automation: AutomationLanes,
 }
 
 impl Default for Timeline {
@@ -91,6 +94,7 @@ impl Default for Timeline {
             width: 800.0,
             follow: true,
             editor: Editor::default(),
+            automation: AutomationLanes::default(),
         }
     }
 }
@@ -131,13 +135,14 @@ struct Areas {
 }
 
 impl Areas {
-    fn new(rect: Rect) -> Self {
+    /// `globals` is the height of the rows that are not tracks.
+    fn new(rect: Rect, globals: f32) -> Self {
         let lanes = Rangef::new(
             rect.left() + HEADER_WIDTH,
             (rect.right() - RIGHT_MARGIN - track_controls::WIDTH).max(rect.left() + HEADER_WIDTH),
         );
         let (ruler, rest) = rect.split_top_bottom_at_y(rect.top() + RULER_HEIGHT);
-        let (globals, rest) = rest.split_top_bottom_at_y(rest.top() + global_rows::HEIGHT);
+        let (globals, rest) = rest.split_top_bottom_at_y(rest.top() + globals);
         let (rows, scroll_bar) = rest.split_top_bottom_at_y(rest.bottom() - SCROLL_BAR_HEIGHT);
         Self {
             ruler: Rect::from_x_y_ranges(lanes, ruler.y_range()),
@@ -163,7 +168,7 @@ impl Timeline {
         let playhead = samples_to_beats(telemetry.position, arrangement.bpm, telemetry.sample_rate);
 
         let rect = ui.available_rect_before_wrap();
-        let areas = Areas::new(rect);
+        let areas = Areas::new(rect, global_rows::height(&self.automation));
         ui.painter().rect_filled(rect, 0.0, colors().timeline);
         self.width = areas.lanes.span();
         take_keyboard(ui, rect);
@@ -178,9 +183,16 @@ impl Timeline {
 
         let lanes = Rect::from_x_y_ranges(areas.lanes, areas.rows.y_range());
         paint_grid(&ui.painter_at(lanes), lanes, &scale, arrangement);
+        if ui.input(|input| input.key_pressed(Key::Escape)) {
+            self.automation.cancel_drag();
+        }
         let editor = &mut self.editor;
-        let request = show_rows(ui, &areas, &scale, view, selected, editor, commands);
-        global_rows::show(ui, areas.globals, areas.lanes, &scale, view, commands);
+        let automation = &mut self.automation;
+        let request = show_rows(
+            ui, &areas, &scale, view, selected, editor, automation, commands,
+        );
+        let (globals, lanes) = (areas.globals, areas.lanes);
+        global_rows::show(ui, globals, lanes, &scale, view, automation, commands);
         if view.settings.loop_over_tracks {
             paint_loop_over_tracks(ui, &areas, &scale, view);
         }
@@ -248,14 +260,18 @@ impl Timeline {
     fn follow_playhead(&mut self, playhead: f64) {
         let visible = self.visible_beats();
         let page = self.scroll..self.scroll + visible * 0.95;
-        if !page.contains(&playhead) && !self.editor.is_dragging() {
+        if !page.contains(&playhead) && !self.is_dragging() {
             self.scroll = (playhead - visible * 0.05).max(0.0);
         }
     }
 
+    fn is_dragging(&self) -> bool {
+        self.editor.is_dragging() || self.automation.is_dragging()
+    }
+
     /// Scrolls in time while something is dragged to the left or right edge.
     fn scroll_with_drag(&mut self, ui: &Ui, lanes: Rangef) {
-        if self.editor.is_dragging()
+        if self.is_dragging()
             && let Some(pointer) = ui.input(|input| input.pointer.latest_pos())
             && let Some(speed) = drag_scroll_speed(pointer.x, lanes)
         {
@@ -401,7 +417,7 @@ fn is_multiple(beat: f64, step: f64) -> bool {
     (ratio - ratio.round()).abs() < 1e-6
 }
 
-fn paint_grid(painter: &Painter, rect: Rect, scale: &Scale, arrangement: &Arrangement) {
+pub(crate) fn paint_grid(painter: &Painter, rect: Rect, scale: &Scale, arrangement: &Arrangement) {
     let bar = arrangement.beats_per_bar();
     let step = grid_step(scale.pixels_per_beat, bar, 24.0);
     for beat in multiples(scale.beats(rect.x_range()), step) {
@@ -521,7 +537,7 @@ fn modifiers(ui: &Ui) -> Modifiers {
 }
 
 /// Where the primary button was pressed, if a drag begins now.
-fn drag_origin(ui: &Ui, response: &Response) -> Option<Pos2> {
+pub(crate) fn drag_origin(ui: &Ui, response: &Response) -> Option<Pos2> {
     let started = response.drag_started_by(PointerButton::Primary);
     started
         .then(|| ui.input(|input| input.pointer.press_origin()))
@@ -561,6 +577,10 @@ fn paint_playhead(ui: &Ui, areas: &Areas, x: f32) {
     painter.add(Shape::convex_polygon(marker, colors().green, Stroke::NONE));
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the rows show a bit of everything"
+)]
 fn show_rows(
     ui: &mut Ui,
     areas: &Areas,
@@ -568,6 +588,7 @@ fn show_rows(
     view: &ViewState,
     selected: Option<u64>,
     editor: &mut Editor,
+    automation: &mut AutomationLanes,
     commands: &mut Vec<AudioCommand>,
 ) -> Option<Request> {
     let mut request = None;
@@ -576,14 +597,13 @@ fn show_rows(
         ui.set_clip_rect(areas.rows.intersect(ui.clip_rect()));
         ui.spacing_mut().item_spacing.y = ROW_SPACING;
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            let rows = Rows {
-                top: ui.cursor().top(),
-                scale: *scale,
-                lanes: areas.lanes,
-            };
-            for (index, track) in view.arrangement.tracks.iter().enumerate() {
-                let size = vec2(areas.rows.width() - RIGHT_MARGIN, ROW_HEIGHT);
-                let (_, row) = ui.allocate_space(size);
+            let arrangement = &view.arrangement;
+            let tracks = arrangement.tracks.iter();
+            let open = tracks.map(|track| automation.is_open(Some(StripId::Track(track.id))));
+            let rows = Rows::new(ui.cursor().top(), open, *scale, areas.lanes);
+            let width = areas.rows.width() - RIGHT_MARGIN;
+            for (index, track) in arrangement.tracks.iter().enumerate() {
+                let (_, row) = ui.allocate_space(vec2(width, ROW_HEIGHT));
                 if ui.is_rect_visible(row) {
                     let is_selected = selected == Some(track.id);
                     let new = show_row(
@@ -595,9 +615,32 @@ fn show_rows(
                         track,
                         is_selected,
                         editor,
+                        automation,
                         commands,
                     );
                     request = new.or(request.take());
+                }
+                let owner = Some(StripId::Track(track.id));
+                if automation.is_open(owner) {
+                    let (_, lane) = ui.allocate_space(vec2(width, LANE_HEIGHT));
+                    let color = view.track_colors.get(track.id);
+                    let (scale, lanes) = (&rows.scale, rows.lanes);
+                    if ui.is_rect_visible(lane)
+                        && automation.show(ui, lane, lanes, scale, view, owner, color, commands)
+                    {
+                        request = Some(Request::SelectTrack(track.id));
+                    }
+                }
+            }
+            // Buses have no rows of their own, only their automation.
+            for bus in &arrangement.buses {
+                let owner = Some(StripId::Bus(bus.id));
+                if automation.is_open(owner) {
+                    let (_, lane) = ui.allocate_space(vec2(width, LANE_HEIGHT));
+                    let (color, scale, lanes) = (colors().accent, &rows.scale, rows.lanes);
+                    if ui.is_rect_visible(lane) {
+                        automation.show(ui, lane, lanes, scale, view, owner, color, commands);
+                    }
                 }
             }
             show_drag(ui, areas.rows, &rows, view, editor, commands);
@@ -606,31 +649,87 @@ fn show_rows(
     request
 }
 
-/// Where the rows are on the screen.
+/// Where the rows of the tracks are on the screen.
 struct Rows {
-    /// The upper end of the first one, which may be out of view.
-    top: f32,
+    /// The upper end of each one, which may be out of view, and the end of the last one. A row
+    /// is higher if the automation of its track is below it.
+    tops: Vec<f32>,
     scale: Scale,
     lanes: Rangef,
 }
 
 impl Rows {
     const DISTANCE: f32 = ROW_HEIGHT + ROW_SPACING;
+    /// The part of a row that is the track itself, and not what follows below it.
+    const TRACK: f32 = ROW_HEIGHT / Self::DISTANCE;
+
+    /// `open` tells for each track whether its automation is visible.
+    fn new(top: f32, open: impl Iterator<Item = bool>, scale: Scale, lanes: Rangef) -> Self {
+        let mut tops = vec![top];
+        let mut end = top;
+        tops.extend(open.map(|open| {
+            end += Self::DISTANCE;
+            if open {
+                end += LANE_HEIGHT + ROW_SPACING;
+            }
+            end
+        }));
+        Self { tops, scale, lanes }
+    }
+
+    /// Where a row begins and how high it is. Before the first and after the last track, it
+    /// goes on with rows of the usual height.
+    fn row(&self, index: i64) -> (f32, f32) {
+        let last = self.tops.len() as i64 - 1;
+        let known = index.clamp(0, last);
+        let top = self.tops[known as usize] + (index - known) as f32 * Self::DISTANCE;
+        let next = usize::try_from(index + 1)
+            .ok()
+            .and_then(|next| self.tops.get(next));
+        let height = next
+            .filter(|_| index >= 0)
+            .map_or(Self::DISTANCE, |next| next - top);
+        (top, height)
+    }
 
     fn place(&self, pos: Pos2) -> Place {
+        let last = self.tops.len() as i64 - 1;
+        let index = match self.tops.partition_point(|top| *top <= pos.y) as i64 - 1 {
+            // Above or below all tracks.
+            index if index < 0 || index == last => {
+                let known = index.max(0);
+                let beyond = (pos.y - self.tops[known as usize]) / Self::DISTANCE;
+                known + beyond.floor() as i64
+            }
+            index => index,
+        };
+        let (top, height) = self.row(index);
+        let y = pos.y - top;
+        let part = if y < ROW_HEIGHT {
+            y / Self::DISTANCE
+        } else {
+            egui::remap(y, ROW_HEIGHT..=height, Self::TRACK..=1.0)
+        };
         Place {
             beat: self.scale.beat(pos.x),
-            row: (pos.y - self.top) / Self::DISTANCE,
+            row: index as f32 + part,
         }
     }
 
+    /// The opposite of [`place`](Self::place).
     fn pos(&self, place: Place) -> Pos2 {
-        let y = self.top + place.row * Self::DISTANCE;
-        pos2(self.scale.x(place.beat), y)
+        let (top, height) = self.row(place.row.floor() as i64);
+        let part = place.row - place.row.floor();
+        let y = if part < Self::TRACK {
+            part * Self::DISTANCE
+        } else {
+            egui::remap(part, Self::TRACK..=1.0, ROW_HEIGHT..=height)
+        };
+        pos2(self.scale.x(place.beat), top + y)
     }
 
     fn lane(&self, index: usize) -> Rect {
-        let top = self.top + index as f32 * Self::DISTANCE;
+        let (top, _) = self.row(index as i64);
         Rect::from_x_y_ranges(self.lanes, top..=top + ROW_HEIGHT)
     }
 }
@@ -712,9 +811,11 @@ fn show_row(
     track: &Track,
     selected: bool,
     editor: &mut Editor,
+    automation: &mut AutomationLanes,
     commands: &mut Vec<AudioCommand>,
 ) -> Option<Request> {
     let arrangement = &view.arrangement;
+    let owner = Some(StripId::Track(track.id));
     let lanes = rows.lanes;
     let color = view.track_colors.get(track.id);
     let header = row.with_max_x(lanes.min);
@@ -725,6 +826,18 @@ fn show_row(
     let header_response = ui.interact(header, id, Sense::click());
     header_response.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, &track.name));
     header_response.context_menu(|ui| {
+        let is_open = automation.is_open(owner);
+        let verb = if is_open { "Hide" } else { "Show" };
+        if ui.button(format!("{verb} Automation")).clicked() {
+            automation.toggle(owner);
+        }
+        ui.menu_button("Automate", |ui| {
+            let shown = is_open.then(|| automation.target(owner, arrangement));
+            if let Some(target) = automation::show_parameters(ui, view, owner, shown) {
+                automation.open(target);
+            }
+        });
+        ui.separator();
         if ui.button("Remove Track").clicked() {
             let track_id = track.id;
             let command = EditCommand::RemoveTrack { track_id };
@@ -767,10 +880,9 @@ fn show_row(
 
     let (controls, right_strip) = controls.split_left_right_at_x(controls.right() - COLOR_STRIP);
     let [left, right] = view.telemetry.levels.get(index);
-    let audible = arrangement.is_audible(track);
-    let output = view.settings.show_track_outputs;
     let level = left.max(right);
-    let request = track_controls::show(ui, controls, track, audible, level, output, commands);
+    let is_open = automation.is_open(owner);
+    let request = track_controls::show(ui, controls, view, track, level, is_open, commands);
     let (left_strip, _) = header.split_left_right_at_x(header.left() + COLOR_STRIP);
     for strip in [left_strip, right_strip] {
         painter.rect_filled(strip, 1.0, color);
@@ -778,9 +890,13 @@ fn show_row(
 
     touched |= header_response.clicked() || header_response.secondary_clicked();
     match request {
-        Some(track_controls::Request::ShowPlugins) => Some(Request::ShowPlugins(track.id)),
-        None => touched.then_some(Request::SelectTrack(track.id)),
+        Some(track_controls::Request::ShowPlugins) => {
+            return Some(Request::ShowPlugins(track.id));
+        }
+        Some(track_controls::Request::ToggleAutomation) => automation.toggle(owner),
+        None => {}
     }
+    touched.then_some(Request::SelectTrack(track.id))
 }
 
 /// The part of a lane without clips. Returns whether the user has clicked it.

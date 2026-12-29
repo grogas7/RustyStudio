@@ -9,15 +9,17 @@ use egui::{
     StrokeKind, TextEdit, Ui, UiBuilder, WidgetInfo, pos2, vec2,
 };
 use trackrust_core::arrangement::{Arrangement, Track};
+use trackrust_core::automation::AutomationTarget;
 use trackrust_core::message::AudioCommand;
 use trackrust_core::mixer::{Bus, MAX_BUSES, Send, StripId, db_to_gain, gain_to_db};
 
 use crate::action::Action;
 use crate::app::ViewState;
+use crate::automation::AutomationLanes;
 use crate::theme::{self, colors};
 use crate::track_controls::{
-    gain_fader, gain_field, limiter, paint_levels, pan_slider, plugin_chip, send_slider, speaker,
-    toggle,
+    gain_fader, gain_field, gain_now, limiter, mark_automated, paint_levels, pan_now, pan_slider,
+    plugin_chip, send_slider, speaker, toggle,
 };
 use crate::widgets::icon;
 
@@ -70,36 +72,47 @@ struct Strip<'a> {
     solo: bool,
     audible: bool,
     levels: [f32; 2],
+    /// Whether its automation is open in the timeline.
+    automation: bool,
 }
 
 impl<'a> Strip<'a> {
-    fn of_track(view: &ViewState, index: usize, track: &'a Track) -> Self {
+    fn of_track(
+        view: &ViewState,
+        index: usize,
+        track: &'a Track,
+        automation: &AutomationLanes,
+    ) -> Self {
+        let id = StripId::Track(track.id);
         Self {
-            id: StripId::Track(track.id),
+            id,
             name: &track.name,
             color: view.track_colors.get(track.id),
             plugin: track.plugin.as_ref().map(|plugin| &*plugin.name),
-            gain: track.gain,
-            pan: track.pan,
+            gain: gain_now(view, AutomationTarget::gain(id), track.gain),
+            pan: pan_now(view, AutomationTarget::pan(id), track.pan),
             mute: track.mute,
             solo: track.solo,
             audible: view.arrangement.is_audible(track),
             levels: view.telemetry.levels.get(index),
+            automation: automation.is_open(Some(id)),
         }
     }
 
-    fn of_bus(view: &ViewState, index: usize, bus: &'a Bus) -> Self {
+    fn of_bus(view: &ViewState, index: usize, bus: &'a Bus, automation: &AutomationLanes) -> Self {
+        let id = StripId::Bus(bus.id);
         Self {
-            id: StripId::Bus(bus.id),
+            id,
             name: &bus.name,
             color: colors().accent,
             plugin: bus.plugin.as_ref().map(|plugin| &*plugin.name),
-            gain: db_to_gain(bus.gain_db),
-            pan: bus.pan,
+            gain: gain_now(view, AutomationTarget::gain(id), db_to_gain(bus.gain_db)),
+            pan: pan_now(view, AutomationTarget::pan(id), bus.pan),
             mute: bus.mute,
             solo: bus.solo,
             audible: view.arrangement.is_bus_audible(bus),
             levels: view.telemetry.bus_levels.get(index),
+            automation: automation.is_open(Some(id)),
         }
     }
 
@@ -200,6 +213,7 @@ impl Mixer {
         ui: &mut Ui,
         view: &ViewState,
         selected: Option<u64>,
+        automation: &AutomationLanes,
         actions: &mut Vec<Action>,
         commands: &mut Vec<AudioCommand>,
     ) {
@@ -210,7 +224,7 @@ impl Mixer {
         let (strips, buses) = rest.split_left_right_at_x(rest.right() - BUSES_WIDTH);
         ui.scope_builder(UiBuilder::new().max_rect(strips), |ui| {
             ui.set_clip_rect(strips.intersect(ui.clip_rect()));
-            self.show_strips(ui, view, selected, actions, commands);
+            self.show_strips(ui, view, selected, automation, actions, commands);
         });
         show_buses_area(ui, buses, &view.arrangement, commands);
         show_master(ui, master, view, commands);
@@ -221,6 +235,7 @@ impl Mixer {
         ui: &mut Ui,
         view: &ViewState,
         selected: Option<u64>,
+        automation: &AutomationLanes,
         actions: &mut Vec<Action>,
         commands: &mut Vec<AudioCommand>,
     ) {
@@ -237,17 +252,17 @@ impl Mixer {
                 };
                 for (index, track) in arrangement.tracks.iter().enumerate() {
                     if let Some(rect) = next(ui) {
-                        let strip = Strip::of_track(view, index, track);
+                        let strip = Strip::of_track(view, index, track, automation);
                         let selected = selected == Some(track.id);
-                        let rows = show_strip(ui, rect, &strip, selected, actions, commands);
+                        let rows = show_strip(ui, rect, view, &strip, selected, actions, commands);
                         show_track_name(ui, rows.header, track, selected, actions);
-                        show_sends(ui, rows.sends, arrangement, track, commands);
+                        show_sends(ui, rows.sends, view, track, commands);
                     }
                 }
                 for (index, bus) in arrangement.buses.iter().enumerate() {
                     if let Some(rect) = next(ui) {
-                        let strip = Strip::of_bus(view, index, bus);
-                        let rows = show_strip(ui, rect, &strip, false, actions, commands);
+                        let strip = Strip::of_bus(view, index, bus, automation);
+                        let rows = show_strip(ui, rect, view, &strip, false, actions, commands);
                         self.show_bus_name(ui, rows.header, bus, commands);
                         show_senders(ui, rows.sends, arrangement, bus);
                     }
@@ -317,6 +332,7 @@ impl Mixer {
 fn show_strip(
     ui: &mut Ui,
     rect: Rect,
+    view: &ViewState,
     strip: &Strip,
     selected: bool,
     actions: &mut Vec<Action>,
@@ -340,6 +356,9 @@ fn show_strip(
     if chip.on_hover_text(hint).clicked() {
         actions.push(Action::ShowPlugins(strip.id));
     }
+    if view.has_automated_params(strip.id) {
+        mark_automated(ui, rows.plugin);
+    }
     let pan = pan_slider(ui, rows.pan, id.with("pan"), strip.name, strip.pan);
     commands.extend(pan.map(|pan| strip.set_pan(pan)));
 
@@ -347,6 +366,14 @@ fn show_strip(
     let gain = gain_fader(ui, rows.fader, id.with("gain"), &name, strip.gain);
     let typed = gain_field(ui, rows.field, &name, strip.gain);
     commands.extend(gain.or(typed).map(|gain| strip.set_gain(gain)));
+    for (target, control) in [
+        (AutomationTarget::pan(strip.id), rows.pan),
+        (AutomationTarget::gain(strip.id), rows.fader),
+    ] {
+        if view.is_automated(target) {
+            mark_automated(ui, control);
+        }
+    }
     paint_levels(ui, rows.levels, strip.levels);
 
     let button = |index: f32| {
@@ -361,12 +388,23 @@ fn show_strip(
     if toggle(ui, button(1.0), id.with("solo"), "S", &name, strip.solo) {
         commands.push(strip.toggle_solo());
     }
-    if rows.side.height() > 62.0 {
+    let name = format!("Automation of {}", strip.name);
+    if toggle(
+        ui,
+        button(2.0),
+        id.with("automation"),
+        "A",
+        &name,
+        strip.automation,
+    ) {
+        actions.push(Action::ToggleAutomation(Some(strip.id)));
+    }
+    if rows.side.height() > 83.0 {
         let kind = match strip.id {
             StripId::Track(_) => "track",
             StripId::Bus(_) => "bus",
         };
-        let place = button(2.0);
+        let place = button(3.0);
         speaker(
             ui,
             place,
@@ -435,16 +473,17 @@ fn show_track_name(ui: &Ui, rect: Rect, track: &Track, selected: bool, actions: 
 fn show_sends(
     ui: &mut Ui,
     rect: Rect,
-    arrangement: &Arrangement,
+    view: &ViewState,
     track: &Track,
     commands: &mut Vec<AudioCommand>,
 ) {
+    let arrangement = &view.arrangement;
     let mut top = rect.top();
     for send in &track.sends {
         let row = Rect::from_x_y_ranges(rect.x_range(), top..=top + SEND_HEIGHT);
         top += SEND_HEIGHT + 1.0;
         if let Some(bus) = arrangement.bus(send.bus_id) {
-            show_send(ui, row, track, bus, send, commands);
+            show_send(ui, row, view, track, bus, send, commands);
         }
     }
 
@@ -470,6 +509,7 @@ fn show_sends(
 fn show_send(
     ui: &mut Ui,
     row: Rect,
+    view: &ViewState,
     track: &Track,
     bus: &Bus,
     send: &Send,
@@ -502,7 +542,8 @@ fn show_send(
         commands.push(set(send.level_db, !send.enabled));
     }
 
-    let gain = db_to_gain(send.level_db);
+    let target = AutomationTarget::TrackSendLevel { track_id, bus_id };
+    let gain = gain_now(view, target, db_to_gain(send.level_db));
     let level = format!("Level of the send of {} to {}", track.name, bus.name);
     let slider = slider.shrink2(vec2(1.0, 0.0));
     let new = send_slider(
@@ -515,6 +556,9 @@ fn show_send(
         send.enabled,
     );
     commands.extend(new.map(|gain| set(gain_to_db(gain), send.enabled)));
+    if view.is_automated(target) {
+        mark_automated(ui, slider);
+    }
 
     let remove = ui.interact(cross, id.with("remove"), Sense::click());
     remove.widget_info(|| {
@@ -619,8 +663,13 @@ fn show_master(ui: &mut Ui, rect: Rect, view: &ViewState, commands: &mut Vec<Aud
     commands.extend(on.map(AudioCommand::SetLimiter));
 
     let name = "Gain of Master";
-    let gain = gain_fader(ui, rows.fader, id.with("gain"), name, master.gain);
-    let typed = gain_field(ui, rows.field, name, master.gain);
+    let target = AutomationTarget::MasterGain;
+    let now = gain_now(view, target, master.gain);
+    let gain = gain_fader(ui, rows.fader, id.with("gain"), name, now);
+    let typed = gain_field(ui, rows.field, name, now);
+    if view.is_automated(target) {
+        mark_automated(ui, rows.fader);
+    }
     commands.extend(gain.or(typed).map(AudioCommand::SetMasterGain));
     paint_levels(ui, rows.levels, telemetry.master_levels);
     if master.limiter {

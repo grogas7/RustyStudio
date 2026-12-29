@@ -20,13 +20,16 @@ use clack_host::prelude::*;
 
 use super::discovery::descriptors;
 use super::editor_window::EditorWindow;
+use super::params::ParamTable;
 use super::{EditorState, ParamInfo, PluginDescriptor, PluginError, PluginInput};
+use crate::automation::MAX_AUTOMATION_LANES;
 use crate::message::{ParamSnapshot, PluginName};
 
 /// Parameter changes that can wait for the audio thread.
 const PARAM_QUEUE_CAPACITY: usize = 1024;
 
-/// Parameter changes handed to the plugin per block. Any more wait for the next block.
+/// Parameter changes from the queue that are handed to the plugin per block. Any more wait
+/// for the next block. Those from automation come in addition.
 const MAX_EVENTS_PER_BLOCK: usize = 128;
 
 /// The callbacks we offer to plugins. They may arrive on any thread, so they only set
@@ -105,7 +108,7 @@ impl HostParamsImplMainThread for HostMainThread<'_> {
         self.shared.params_changed.store(true, Ordering::Release);
     }
 
-    // Would remove automation, which does not exist yet.
+    // Would remove automation. The user can do that.
     fn clear(&self, _: ClapId, _: ParamClearFlags) {}
 }
 
@@ -350,7 +353,12 @@ impl ClapSlot {
         mut processor: ClapProcessor,
         sample_rate: u32,
     ) -> Result<ClapProcessor, PluginError> {
-        let mut pending = Vec::new();
+        // While a parameter follows automation, only the processor knows the value that the user
+        // has set.
+        let manual = processor.feedback.params.manual_values();
+        let mut pending: Vec<ParamChange> = manual
+            .map(|(id, _, value)| ParamChange { id, value })
+            .collect();
         while let Ok(change) = processor.changes.pop() {
             pending.push(change);
         }
@@ -358,7 +366,7 @@ impl ClapSlot {
         self.sample_rate = sample_rate;
         let processor = self.activate()?;
         for change in pending {
-            // Has the same capacity as the queue it came from.
+            // There is room for all of them.
             let _ = self.changes.push(change);
         }
         Ok(processor)
@@ -384,7 +392,8 @@ impl ClapSlot {
             .activate(|_, _| (), configuration)
             .map_err(|e| PluginError::ActivationFailed(e.to_string()))?;
 
-        let (changes, change_receiver) = rtrb::RingBuffer::new(PARAM_QUEUE_CAPACITY);
+        let capacity = PARAM_QUEUE_CAPACITY + MAX_AUTOMATION_LANES;
+        let (changes, change_receiver) = rtrb::RingBuffer::new(capacity);
         self.changes = changes;
         Ok(ClapProcessor {
             processor: processor.into(),
@@ -395,14 +404,12 @@ impl ClapSlot {
             input: vec![0.0; self.max_block_size * self.ports.inputs],
             output: vec![0.0; self.max_block_size * self.ports.outputs],
             changes: change_receiver,
-            events: EventBuffer::with_capacity(MAX_EVENTS_PER_BLOCK),
+            events: EventBuffer::with_capacity(MAX_EVENTS_PER_BLOCK + MAX_AUTOMATION_LANES),
             feedback: ParamFeedback {
-                values: ParamSnapshot::new(params.iter().map(|param| param.current)),
-                ids: params
-                    .iter()
-                    .take(ParamSnapshot::CAPACITY)
-                    .map(|param| param.id)
-                    .collect(),
+                params: ParamTable::new(params.into_iter().filter_map(|param| {
+                    let id = ClapId::from_raw(param.id)?;
+                    Some((param, id))
+                })),
             },
             steady_time: 0,
         })
@@ -439,7 +446,12 @@ impl ClapProcessor {
 
     /// The values of the first parameters, as of the last block.
     pub fn params(&self) -> ParamSnapshot {
-        self.feedback.values
+        self.feedback.params.snapshot()
+    }
+
+    /// See [`PluginProcessor::automate`](super::PluginProcessor::automate).
+    pub(super) fn automate(&mut self, param_id: u32, value: f64) {
+        self.feedback.params.automate(param_id, value);
     }
 
     /// See [`PluginProcessor::process`](super::PluginProcessor::process).
@@ -477,10 +489,15 @@ impl ClapProcessor {
             let Ok(ParamChange { id, value }) = self.changes.pop() else {
                 break;
             };
+            if self.feedback.params.set_manual(id.get(), value) {
+                let event = ParamValueEvent::new(0, id, Pckn::match_all(), value);
+                self.events.push(&event);
+            }
+        }
+        self.feedback.params.finish_automation(|_, id, value| {
             let event = ParamValueEvent::new(0, id, Pckn::match_all(), value);
             self.events.push(&event);
-            self.feedback.set(id, value);
-        }
+        });
 
         let inputs = self.input_ports.with_input_buffers([AudioPortBuffer {
             latency: 0,
@@ -524,17 +541,7 @@ impl ClapProcessor {
 
 /// Tracks parameter values, including changes that the plugin makes itself.
 struct ParamFeedback {
-    values: ParamSnapshot,
-    /// The ID for each of `values`.
-    ids: Vec<u32>,
-}
-
-impl ParamFeedback {
-    fn set(&mut self, id: ClapId, value: f64) {
-        if let Some(index) = self.ids.iter().position(|other| *other == id.get()) {
-            self.values.set(index, value);
-        }
-    }
+    params: ParamTable<ClapId>,
 }
 
 impl OutputEventBuffer for ParamFeedback {
@@ -542,7 +549,7 @@ impl OutputEventBuffer for ParamFeedback {
         if let Some(event) = event.as_event::<ParamValueEvent>()
             && let Some(id) = event.param_id()
         {
-            self.set(id, event.value());
+            self.params.set_by_plugin(id.get(), event.value());
         }
         Ok(())
     }
@@ -629,6 +636,7 @@ fn describe_ports(channels: &[usize]) -> String {
 #[cfg(all(test, feature = "test-plugin"))]
 mod tests {
     use super::*;
+    use crate::plugin::PluginProcessor;
     use crate::plugin::test_plugin::{self, GAIN_ID, PLUGIN_ONLY_ID};
 
     const BLOCK: usize = 4;
@@ -733,6 +741,36 @@ mod tests {
         processor.process(&[1.0], &mut out);
         assert_eq!(out, [0.25, 0.125]);
         assert_eq!(slot.sample_rate(), 44_100);
+        slot.close(processor);
+    }
+
+    #[test]
+    fn automation_replaces_the_manual_value_for_a_while() {
+        let (mut slot, mut processor) = test_plugin::slot::<2>(48_000, BLOCK);
+        slot.set_param(GAIN_ID, 0.5).unwrap();
+        let run = |processor: &mut PluginProcessor, automated: Option<f64>| {
+            if let Some(value) = automated {
+                processor.automate(GAIN_ID, value);
+            }
+            let mut out = [0.0; 2];
+            processor.process(&[1.0], &mut out);
+            out[0]
+        };
+        assert_eq!(run(&mut processor, None), 0.5);
+        assert_eq!(run(&mut processor, Some(1.5)), 1.5);
+        assert_eq!(processor.params().values(), [1.5]);
+        // Beyond the range of the parameter.
+        assert_eq!(run(&mut processor, Some(9.0)), 2.0);
+        // What the user does now only counts later.
+        slot.set_param(GAIN_ID, 0.25).unwrap();
+        assert_eq!(run(&mut processor, Some(1.0)), 1.0);
+        assert_eq!(run(&mut processor, None), 0.25);
+
+        // It is not forgotten when the plugin restarts in the meantime.
+        run(&mut processor, Some(1.0));
+        let mut processor = slot.set_sample_rate(processor, 44_100).unwrap();
+        assert_eq!(run(&mut processor, Some(1.5)), 1.5);
+        assert_eq!(run(&mut processor, None), 0.25);
         slot.close(processor);
     }
 

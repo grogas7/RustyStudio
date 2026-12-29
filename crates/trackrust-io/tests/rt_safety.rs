@@ -11,6 +11,7 @@ use assert_no_alloc::{AllocDisabler, assert_no_alloc};
 use trackrust_core::arrangement::{
     Arrangement, Clip, DEFAULT_BPM, TimeSelection, samples_to_beats,
 };
+use trackrust_core::automation::AutomationTarget;
 use trackrust_core::edit::{Clipboard, EditCommand};
 use trackrust_core::master::LIMITER_CEILING;
 use trackrust_core::message::{RtCommand, TelemetryReader, telemetry_channel};
@@ -355,6 +356,146 @@ fn the_whole_mixer_does_not_allocate() {
     let mut returned = Arc::get_mut(&mut retired).unwrap().take_plugins();
     assert_eq!(returned.len(), 1);
     slot.close(returned.remove(0).1);
+}
+
+/// Automation of everything at once, with a CLAP and a VST3 plugin: a send to a bus, the
+/// limiter, lanes that are edited, turned off and removed while they play, and all the ways to
+/// get from automated to manual values and back.
+#[test]
+fn automation_does_not_allocate() {
+    use AutomationTarget::{BusGain, BusPan, MasterGain, TrackGain, TrackPan, TrackSendLevel};
+    let mut input = arrangement();
+    let mixer = &mut input.0;
+    for track_id in 3..=TRACKS {
+        mixer.remove_track(track_id);
+    }
+    mixer.master.limiter = true;
+    mixer.add_bus(1, "Reverb").unwrap();
+    mixer.add_send(1, 1).unwrap();
+    let (mut clap, clap_processor) = test_plugin::slot::<2>(RATE, 1024);
+    let (mut vst3, vst3_processor) = vst3_test_plugin::slot(RATE, 1024);
+    mixer.tracks[0].plugin = Some(clap.descriptor().clone());
+    mixer.buses[0].plugin = Some(vst3.descriptor().clone());
+    let clap_gain = AutomationTarget::param(StripId::Track(1), GAIN_ID);
+    let targets = [
+        (TrackGain(1), -20.0, 0.0),
+        (TrackPan(1), -1.0, 0.0),
+        (
+            TrackSendLevel {
+                track_id: 1,
+                bus_id: 1,
+            },
+            -30.0,
+            6.0,
+        ),
+        (BusGain(1), 0.0, -20.0),
+        (BusPan(1), -1.0, 1.0),
+        (MasterGain, 0.0, 6.0),
+        (clap_gain, 0.5, 2.0),
+        (
+            AutomationTarget::param(StripId::Bus(1), vst3_test_plugin::GAIN_ID),
+            0.0,
+            1.0,
+        ),
+        (
+            AutomationTarget::param(StripId::Bus(1), vst3_test_plugin::MODE_ID),
+            0.0,
+            3.0,
+        ),
+    ];
+    for (target, first, last) in targets {
+        // Up and down again, many times within a second.
+        for step in 0..50 {
+            let command = EditCommand::AddAutomationPoint {
+                target,
+                beat: f64::from(step) / 25.0,
+                value: if step % 2 == 0 { first } else { last },
+            };
+            command.apply(mixer).unwrap();
+        }
+    }
+    let snapshot = |input: &(Arrangement, ClipSamples), plugins: [Option<_>; 2]| {
+        let mut snapshot = ArrangementSnapshot::new(&input.0, &input.1, RATE).unwrap();
+        let strips = [StripId::Track(1), StripId::Bus(1)];
+        for ((strip, instance), plugin) in strips.into_iter().zip(7..).zip(plugins) {
+            snapshot.set_plugin(strip, instance, plugin);
+        }
+        snapshot.set_selected(Some(strips[0]));
+        snapshot
+    };
+    let plugins = [Some(clap_processor), Some(vst3_processor)];
+    let (mut engine, mut callback, mut telemetry) = playing(snapshot(&input, plugins));
+    let mut out = [0.0_f32; FRAMES * 2];
+    let mut values = Vec::with_capacity(CALLS);
+    assert_no_alloc(|| {
+        for _ in 0..CALLS {
+            callback(&mut out);
+            values.push(telemetry.read().params.values()[0]);
+        }
+    });
+    let [lowest, highest] = [f64::min, f64::max].map(|f| values.iter().copied().reduce(f).unwrap());
+    assert!(lowest < 0.6 && highest > 1.9, "{lowest} to {highest}");
+
+    let enable = |target, enabled| EditCommand::SetAutomationEnabled { target, enabled };
+    for call in 0..CALLS {
+        let (target, ..) = targets[call % targets.len()];
+        let command = match call % 4 {
+            0 => enable(target, false),
+            1 => enable(target, true),
+            2 => EditCommand::MoveAutomationPoint {
+                target,
+                index: call % 7,
+                beat: 0.1,
+                value: 0.3,
+            },
+            _ => EditCommand::DeleteAutomationPoint { target, index: 0 },
+        };
+        command.apply(&mut input.0).unwrap();
+        let manual = (call % 5) as f64 / 5.0;
+        clap.set_param(GAIN_ID, manual).unwrap();
+        vst3.set_param(vst3_test_plugin::GAIN_ID, manual).unwrap();
+        for command in [
+            RtCommand::Seek(call as u64 * 100),
+            if call % 3 == 0 {
+                RtCommand::Pause
+            } else {
+                RtCommand::Play
+            },
+        ] {
+            engine.send(command).unwrap();
+        }
+        engine.set_snapshot(snapshot(&input, [None, None]));
+        assert_no_alloc(|| {
+            callback(&mut out);
+            callback(&mut out);
+        });
+        for mut retired in engine.take_retired() {
+            let snapshot = Arc::get_mut(&mut retired).unwrap();
+            assert!(snapshot.take_plugins().is_empty());
+        }
+        vst3.update();
+        let now = *telemetry.read();
+        if call % 3 == 0 {
+            assert_eq!(now.params.values(), [manual]);
+        }
+        assert!(out.iter().all(|sample| sample.abs() <= LIMITER_CEILING));
+    }
+
+    // Everything that is left returns to the values set by hand.
+    clap.set_param(GAIN_ID, 0.75).unwrap();
+    input.0.automation.clear();
+    engine.set_snapshot(snapshot(&input, [None, None]));
+    engine.send(RtCommand::Play).unwrap();
+    assert_no_alloc(|| callback(&mut out));
+    assert_eq!(telemetry.read().params.values(), [0.75]);
+    drop(engine.take_retired());
+    engine.set_snapshot(ArrangementSnapshot::empty());
+    assert_no_alloc(|| callback(&mut out));
+    let mut retired = engine.take_retired().remove(0);
+    let mut returned = Arc::get_mut(&mut retired).unwrap().take_plugins();
+    assert_eq!(returned.len(), 2);
+    vst3.close(returned.remove(1).1);
+    clap.close(returned.remove(0).1);
 }
 
 /// Edits happen on the control thread. All that the audio thread gets is another snapshot,

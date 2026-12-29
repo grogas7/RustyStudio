@@ -5,10 +5,12 @@
 use std::path::PathBuf;
 
 use egui::{Event, Key, Ui};
+use trackrust_core::automation::AutomationTarget;
 use trackrust_core::mixer::StripId;
 use trackrust_core::plugin::PluginDescriptor;
 
 use crate::app::ViewState;
+use crate::automation::Owner;
 use crate::shell::{Pane, Shell, Tab};
 use crate::timeline::Zoom;
 
@@ -42,6 +44,10 @@ pub(crate) enum Action {
     LoadPlugin(PluginDescriptor),
     /// Opens the window for the plugin of a track or bus.
     ShowPlugins(StripId),
+    /// Shows or hides the automation lane of a track, a bus or the master.
+    ToggleAutomation(Owner),
+    /// Shows the automation of a parameter.
+    ShowAutomation(AutomationTarget),
 }
 
 impl Action {

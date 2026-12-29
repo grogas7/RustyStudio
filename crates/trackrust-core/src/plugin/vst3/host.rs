@@ -489,8 +489,8 @@ impl ParamChanges {
         self.used.set(0);
     }
 
-    pub fn is_full(&self) -> bool {
-        self.used.get() >= self.queues.len()
+    pub fn len(&self) -> usize {
+        self.used.get()
     }
 
     /// Adds a change, replacing an earlier one of the same parameter.
@@ -622,7 +622,7 @@ mod tests {
         set(5, 0.1);
         set(6, 0.2);
         set(5, 0.3);
-        assert!(changes.is_full());
+        assert_eq!(changes.len(), 2);
         // There is no room for this one.
         set(7, 0.4);
         let expected = [

@@ -5,6 +5,7 @@
 //! playback engine.
 
 pub mod arrangement;
+pub mod automation;
 pub mod edit;
 pub mod master;
 pub mod message;

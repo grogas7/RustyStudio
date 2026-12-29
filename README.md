@@ -6,8 +6,9 @@ TrackRust is a digital audio workstation (DAW) written from scratch in Rust,
 with a real-time-safe audio engine and an [egui](https://github.com/emilk/egui)
 interface. It is in early development: so far it arranges and edits WAV files on tracks in a
 zoomable timeline, with undo, and mixes them: tracks and buses with sends in between, each with
-a gain, pan, mute, solo and one CLAP or VST3 effect plugin, and a master with a limiter. Neither
-projects nor settings can be saved yet.
+a gain, pan, mute, solo and one CLAP or VST3 effect plugin, and a master with a limiter. All of
+that, and the parameters of plugins, can be automated. Neither projects nor settings can be saved
+yet.
 
 See the [roadmap](docs/ROADMAP.md) for the planned milestones.
 
@@ -54,6 +55,21 @@ thing in two places.
 - Drag or click the number below a fader for exact values.
 - There can be up to 64 tracks and 16 buses, with 4 sends per track and 64 in total.
 
+### Automation
+
+**A** next to a track's mute and solo opens a lane below it, with a curve that changes a
+parameter while playing. The master has one as well, and so do buses, whose button is in the
+mixer. Their lanes are below all tracks.
+
+- Double-click to add a point, drag it to move it, and right-click it to delete it. Points snap
+  to the grid if **Snap** is on. Escape cancels a drag. All of this can be undone.
+- The button at the left end chooses the parameter: gain, pan, the level of a send, or anything
+  that the plugin offers. The **A** in front of a parameter in the plugin window leads there too.
+- A purple dot marks every control that is automated. While playing, it shows and follows the
+  curve, whatever you have set. Your own setting returns when playback stops. Moving the fader
+  in the meantime changes that setting.
+- **On** turns the automation of a parameter off without losing it, and **Clear** removes it.
+
 ### Timeline
 
 - **Import WAV** adds a file to the selected track, at the playhead. The file has to have
@@ -89,8 +105,8 @@ thing in two places.
 | Ctrl+Q | Quit |
 
 The same commands are in the menu of a clip. Right-click an empty lane to paste there. Undo
-covers clips, tracks, tempo, loop range and snapping, but nothing in the mixer: neither the
-settings of tracks, buses and the master, nor sends and plugins.
+covers clips, tracks, automation, tempo, loop range and snapping, but nothing in the mixer:
+neither the settings of tracks, buses and the master, nor sends and plugins.
 
 ### Plugins
 

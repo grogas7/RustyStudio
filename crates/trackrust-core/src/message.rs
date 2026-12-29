@@ -343,15 +343,6 @@ impl ParamSnapshot {
     pub fn values(&self) -> &[f64] {
         self.values.get(..self.len).unwrap_or_default()
     }
-
-    /// Updates one value. Ignores an index that is out of range.
-    pub fn set(&mut self, index: usize, value: f64) {
-        if index < self.len
-            && let Some(slot) = self.values.get_mut(index)
-        {
-            *slot = value;
-        }
-    }
 }
 
 impl Default for ParamSnapshot {
@@ -579,10 +570,7 @@ mod tests {
 
     #[test]
     fn param_snapshots_hold_a_limited_number_of_values() {
-        let mut snapshot = ParamSnapshot::new([1.0, 2.0]);
-        snapshot.set(1, 3.0);
-        snapshot.set(2, 9.0);
-        assert_eq!(snapshot.values(), [1.0, 3.0]);
+        assert_eq!(ParamSnapshot::new([1.0, 2.0]).values(), [1.0, 2.0]);
         let full = ParamSnapshot::new((0..100).map(f64::from));
         assert_eq!(full.values().len(), ParamSnapshot::CAPACITY);
     }
