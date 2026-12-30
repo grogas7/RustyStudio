@@ -338,13 +338,35 @@ Note: 0.1.0 was released with the Windows installer only. macOS packaging pendin
 
 
 
+0.1.1 — Plugin Workflow and Output Devices
+
+Status: complete, not released yet
+
+Depends on: M8
+
+Goal: Fixes and changes to the window after the first release.
+
+- The results of the plugin scan are kept in plugins.ron. The first start scans by itself.
+
+- The output device can be chosen, for WASAPI and ASIO. The choice is saved.
+
+- The record button says what is missing for recording MIDI.
+
+- The window "Plugin on Track" is replaced by the plugin's own window and the panel "Plugins", which also shows the delay of plugins.
+
+- The gain of tracks in the timeline is a horizontal arrow.
+
+This settles some of the limitations below: the empty plugin tree and the disabled panel for plugins (M4c). The latency of plugins (M3a) is displayed now, but still not compensated (M5a).
+
+
+
 Post-0.1
 
 What is planned, in no particular order. Each item becomes a milestone of its own, with its own scope and acceptance criteria.
 
 - M7b: a sampler (load WAV, pitch-shift by MIDI note), and hosting of CLAP and VST3 instrument plugins.
 
-- Audio input recording: selection of the input device, monitoring, and compensation of the latency.
+- Audio input recording (0.2): selection of the input device, monitoring, and compensation of the latency, including that of plugins.
 
 - Automation write, touch and latch: recording the movements of faders and knobs.
 
@@ -356,7 +378,7 @@ What is planned, in no particular order. Each item becomes a milestone of its ow
 
 - Full plugin isolation (optional): running loaded plugins out-of-process, so that a crash does not take TrackRust down.
 
-- The placeholders in the window: step clips, folder tracks, a marker system, macros, and the panels for inputs and plugins.
+- The placeholders in the window: step clips, folder tracks, a marker system, macros, and the panel for inputs.
 
 
 

@@ -1,4 +1,4 @@
-# Known issues and limitations of 0.1.0
+# Known issues and limitations of 0.1.1
 
 What does not work, or not in the way you may expect. Most of this is planned for later, see
 "Post-0.1" in the [roadmap](ROADMAP.md). Please report anything else as an
@@ -8,15 +8,20 @@ What does not work, or not in the way you may expect. Most of this is planned fo
 
 - **The installer is not signed.** Windows SmartScreen warns about it. The
   [README](../README.md#install) tells how to go on.
-- **There is no package for macOS yet:** macOS packaging pending runner availability. GitHub had no
+- **There is no package for macOS yet:** macOS packaging still pending runner availability. GitHub had no
   machines with macOS for it. The program compiles there and its automatic tests have passed, but nobody
   has used it on a real Mac.
 - There are no packages for Linux.
 
 ## Audio devices
 
-- Only output. There is **no recording of audio** and no choice between several devices: TrackRust
-  uses the first ASIO driver, or the default output of the system.
+- Only output. There is **no recording of audio**, and so no choice of an input. Both are planned for 0.2.
+- Another output can only be chosen if it has the sample rate of the clips.
+- If the output is unplugged while playing, choose another one, or the same one again when it is back
+  (only tested with a simulated device).
+- ASIO drivers can be changed while TrackRust runs, but this was only tested with one driver, because there
+  was no second one. If a driver refuses, TrackRust keeps the old one and says so. Which device a general
+  driver such as ASIO4ALL uses is set in its own control panel.
 - **ASIO** needs the driver of your audio interface, or a general one such as ASIO4ALL. Without one,
   TrackRust uses WASAPI, where Windows fixes the buffer at about 10 ms.
 - Changes in the control panel of an ASIO driver may need a restart of TrackRust. Requests of the
@@ -24,7 +29,8 @@ What does not work, or not in the way you may expect. Most of this is planned fo
 - **There is no resampling.** Files must have the sample rate of the device to be imported. The rate
   cannot be changed while there are clips, and a project does not change it either. If a project is
   opened with a device that does not fit, its clips are silent, with a warning.
-- The latency that is shown does not include the latency of plugins.
+- The latency at the top right does not include the latency of plugins. The panel with the plugins shows
+  both.
 - The libraries for ASIO and for audio devices take two brief locks of their own around every audio
   callback. TrackRust itself takes none.
 
@@ -35,15 +41,20 @@ What does not work, or not in the way you may expect. Most of this is planned fo
   sliders for their parameters.
 - Only effects with one mono or stereo input and output. **There are no instrument plugins.**
 - There is one plugin for each track and bus, not several in a row.
-- The latency of plugins is not compensated. A bus with a plugin that delays the sound is heard later
-  than the tracks that send to it.
+- **The latency of plugins is shown, but not compensated.** A track or bus with a plugin that delays the
+  sound is heard later than others. What is shown is what the plugin says. Some do not say anything, and
+  some only change it after a restart, which TrackRust does not do.
 - Loading some plugins blocks the window for a few seconds, such as AmpliTube 5. The first block of
   audio of AmpliTube 5 takes about 3 ms, so loading it during playback can be heard as a click with
   small buffers.
 - AmpliTube 5 needs several hundred MB for each track, and gives them back late. See
   [PERFORMANCE.md](PERFORMANCE.md).
 - Dragging the window of a plugin may block TrackRust until it is let go (not tested).
-- Plugins have to be scanned once per session.
+- New plugins only appear after **Rescan**. So do plugins that were updated, if they contain others now.
+- Whether a VST3 plugin has a window of its own only turns out when it is to be opened. Without one, its
+  parameters are shown instead.
+- Only the values of the plugin on the selected track or bus follow automation in the panel. Its card is
+  the only one that is open.
 - Plugins are found by their full path. If one is missing, the project opens without it and says so.
   Saving it like that loses the settings of the plugin and the automation of its parameters.
 - Plugins are silent for a moment, with a short fade, while their settings are saved. That includes
@@ -62,8 +73,8 @@ What does not work, or not in the way you may expect. Most of this is planned fo
 - Where clips overlap, all of them are heard, but only the newest one is seen.
 - Copying clips also writes their names to the clipboard of the system.
 - The time signature is always 4/4.
-- Step clips, folder tracks, markers, macros, and the panels for inputs and plugins are greyed out.
-  They do not exist yet.
+- Step clips, folder tracks, markers, macros, and the panel for inputs are greyed out. They do not exist
+  yet.
 
 ## Mixer
 

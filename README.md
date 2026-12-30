@@ -6,7 +6,7 @@ TrackRust is a free digital audio workstation (DAW) for Windows, written from sc
 package for macOS follows later. It arranges audio and MIDI clips on a timeline, mixes them with
 effect plugins, buses and automation, and has a synthesizer of its own.
 
-![The edit with audio and MIDI clips, automation and the mixer](docs/images/edit.png)
+![The edit with audio and MIDI clips, automation, the mixer and the plugins panel](docs/images/edit.png)
 
 - **Timeline**: move, trim, split, copy and duplicate clips on a grid, with undo
 - **Audio and MIDI clips**: WAV files, and notes that are drawn in a piano roll or recorded from a
@@ -16,10 +16,10 @@ effect plugins, buses and automation, and has a synthesizer of its own.
 - **Automation** of gain, pan and sends, and of the parameters of plugins and instruments
 - **Effect plugins** in the CLAP and VST3 formats, with their own windows
 - **TrackRust Synth**: four waveforms, an envelope, and a low-pass filter
-- **Low latency**: ASIO and WASAPI
+- **Low latency**: ASIO and WASAPI, with a choice of outputs
 - **Projects** with all settings, a copy that is saved in the background, and recovery after a crash
 
-This is version 0.1.0, the first one. Please read [what it cannot do yet](#known-limitations).
+This is version 0.1.1, an early one. Please read [what it cannot do yet](#known-limitations).
 
 ## Install
 
@@ -31,7 +31,7 @@ those cost money every year, so Windows warns you about it once. `SHA256SUMS.txt
 
 Windows 10 or 11, 64 bit.
 
-1. Open `TrackRust-0.1.0-windows-x64.msi`. If "Windows protected your PC" appears, click **More info**
+1. Open `TrackRust-0.1.1-windows-x64.msi`. If "Windows protected your PC" appears, click **More info**
    and then **Run anyway**.
 2. Follow the installer. It asks for the permission of an administrator, because TrackRust is
    installed for all users.
@@ -39,7 +39,8 @@ Windows 10 or 11, 64 bit.
 
 TrackRust plays through ASIO if your computer has an ASIO driver, and through WASAPI otherwise. For
 low latency, install the driver of your audio interface, or a general one such as ASIO4ALL. The button
-at the top right of the window switches between them and changes the size of the buffer.
+at the top right of the window switches between them, chooses the output, and changes the size of the
+buffer.
 
 To remove TrackRust, use **Settings**, **Apps** in Windows. Your settings stay in
 `%APPDATA%\TrackRust`.
@@ -59,8 +60,9 @@ There is no package for macOS yet. It follows later. Until then, see
 3. **Add some notes.** Select another track and press G. This adds a MIDI clip with the TrackRust
    Synth, and opens the piano roll. Double-click in the grid to add notes. The field with the ♪ in
    the row of the track opens the synthesizer.
-4. **Load a plugin.** Click **Scan for plugins** in the browser on the right. When it is done, select
-   a track and double-click a plugin.
+4. **Load a plugin.** Select a track and double-click a plugin in the browser on the right. At the first
+   start, TrackRust looks for your plugins, which can take a minute. Click the name of the plugin in the row
+   of the track to open its window, and press V for its parameters.
 5. **Mix.** Press M for the mixer. **+ Bus** adds a bus, for example for a reverb, and **+ Send** in
    the strip of a track sends its sound there.
 6. **Save the project** with Ctrl+S, as a `.trackrust` file. Keep the WAV files in the same folder, and
@@ -75,7 +77,11 @@ the browser on the right. Both can be hidden in the View menu. Everything else i
 and in the other tabs. Entries that are greyed out do not exist yet.
 
 - The browser lists plugins, WAV files and tracks. Select a track, then double-click a plugin
-  to load it there, or a file to put it at the playhead.
+  to load it there, or a file to put it at the playhead. In a small window, the panel with the
+  plugins takes its place.
+- The button at the top right opens the settings of the audio device. The **output device** can be
+  changed while playing. It needs the same sample rate as the clips. If it is missing at the next
+  start, TrackRust says so and plays through the default one.
 - **Settings** has three colour schemes, options for clips and tracks, and more. They are saved at
   once, for all projects. Playback goes on while another tab is open.
 - The **Master** row above the tracks has the gain, the levels and the limiter of the sum of
@@ -95,8 +101,9 @@ and in the other tabs. Entries that are greyed out do not exist yet.
 - With **Snap** on, all of this happens on the grid: bars, quarter notes or eighth notes.
 - Drag in the ruler to select time. The loop button repeats it, or everything if nothing is
   selected.
-- At the right end of each track are its plugin and instrument, pan, gain, level, mute, solo,
-  automation, and whether it is armed for MIDI.
+- At the right end of each track are its plugin and instrument, pan, gain, levels, mute, solo,
+  automation, and whether it is armed for MIDI. The gain is the green arrow: drag it to the
+  right for more. The line in it is at 0 dB, and the levels of both sides are below it.
   Double-click pan or gain to reset it. Right-click the name of a track to remove it.
 
 | Key | Action |
@@ -116,6 +123,7 @@ and in the other tabs. Entries that are greyed out do not exist yet.
 | F5 | Zoom to fit |
 | B | Show or hide the browser |
 | M | Show or hide the mixer |
+| V | Show or hide the plugins |
 | Ctrl+N, Ctrl+O | New project, open a project |
 | Ctrl+S, Ctrl+Shift+S | Save the project, or save it somewhere else |
 | Ctrl+Q | Quit |
@@ -132,7 +140,8 @@ the master at the right end. The strips of tracks and the controls in the timeli
 thing in two places.
 
 - **+ Bus** adds a bus, for example for a reverb that several tracks share. Click the plugin
-  field of its strip to load one. Double-click its name to rename it.
+  field of its strip to load one. Click its name to select it, which is where plugins from the
+  browser go then, and double-click it to rename it.
 - **+ Send** in the strip of a track sends its sound to a bus as well, after its fader. Drag the
   bar to change the level, click the box to turn the send off for a while, and the cross to
   remove it. The track itself always goes to the master.
@@ -149,8 +158,8 @@ mixer. Their lanes are below all tracks.
 - Double-click to add a point, drag it to move it, and right-click it to delete it. Points snap
   to the grid if **Snap** is on. Escape cancels a drag. All of this can be undone.
 - The button at the left end chooses the parameter: gain, pan, the level of a send, or anything
-  that the instrument or the plugin offers. The **A** in front of a parameter in their windows leads
-  there too.
+  that the instrument or the plugin offers. The **A** next to a parameter leads there too, in the
+  window of the instrument and in the panel with the plugins.
 - A coloured dot marks every control that is automated. While playing, it shows and follows the
   curve, whatever you have set. Your own setting returns when playback stops. Moving the fader
   in the meantime changes that setting.
@@ -183,19 +192,32 @@ mixer. Their lanes are below all tracks.
 To play and record with a keyboard, choose it in **Settings**, **MIDI Devices**. Then arm a track
 with **R**: it plays what comes from the keyboard. The record button in the transport bar plays
 from the playhead and records to all armed tracks. Press it again, or stop, to end the recording,
-which becomes a clip on each of them. The loop is ignored while recording, and moving the playhead or
+which becomes a clip on each of them. If something is missing, a message above the button says what.
+The loop is ignored while recording, and moving the playhead or
 changing the tempo ends it.
 
 ### Plugins
 
-Scan for plugins in the browser, or click the plugin field of a track or bus and press **Scan**.
 TrackRust looks for CLAP and VST3 plugins in the usual folders of the system, and for CLAP plugins in
 the folders of the `CLAP_PATH` environment variable. It can use effects with one mono or stereo input
 and output.
 
+It does so when it starts for the first time, and remembers the result in
+`%APPDATA%\TrackRust\plugins.ron`. After installing or updating plugins, press **Rescan** in the browser.
+Plugins that have been removed from the computer disappear from the list by themselves.
+
+- Double-click a plugin in the browser to load it on the selected track or bus, or click the plugin
+  field of any track or bus and choose one.
+- Click the name of a loaded plugin to open its own window. Right-click it for its parameters, or to
+  unload it.
+- V shows the panel **Plugins** with a card for every plugin in use. Click a card to select its track
+  or bus and see its parameters, with a slider and an **A** for automation each.
+- Each card has the delay of the plugin, and the total together with the audio device. TrackRust shows
+  this delay, but does not make up for it: a track with such a plugin is heard later than others.
+
 Each file is scanned in a process of its own, so a plugin that crashes or hangs only ends up in
-the list of skipped plugins. That protects the scan only: a plugin that is loaded runs inside
-TrackRust, and takes it down if it crashes.
+the list of skipped plugins, in **Settings**, **Plugins**. That protects the scan only: a plugin that
+is loaded runs inside TrackRust, and takes it down if it crashes.
 
 ### Projects
 
@@ -220,10 +242,12 @@ project itself. After a crash, it offers this copy when it starts. The time can 
 
 The most important ones:
 
-- There is no recording of audio, only of MIDI.
+- There is no recording of audio, only of MIDI, and so no choice of an audio input. This is planned for
+  0.2.
 - There is no resampling. Files need the sample rate of the audio device.
 - There are no instrument plugins and no sampler, and only one effect plugin per track.
 - A plugin that crashes takes TrackRust down with it.
+- The delay of plugins is shown, but not compensated.
 - VST3 plugins and the windows of plugins need Windows.
 - Changes in the mixer cannot be undone.
 - Automation is drawn by hand. The movements of faders are not recorded.

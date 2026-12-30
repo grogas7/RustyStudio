@@ -46,6 +46,10 @@ snapshot as after any other change. The audio thread knows nothing of edits or u
 - **The plugin of a removed track stays loaded** while undoing can restore the track. Imported
   audio stays as long as any clip refers to it, including those in the history and the clipboard.
 
+Outputs are found and opened by `Backends` (`trackrust-io/src/audio/backend.rs`), by their names.
+`Player::switch` changes the backend or the output: it closes the old stream first, because only one ASIO
+driver can be loaded, and restores it if the new one does not work.
+
 In the UI, `timeline.rs` finds out what the pointer is on, and `editor.rs` turns that into
 commands. The lanes of `automation.rs` do the same for points. One gesture is one command, so
 that it is one step to undo. `piano_roll.rs` edits the notes of a clip below the timeline, with
@@ -55,6 +59,8 @@ else that the user can ask for, by menu, panel or key, is an `Action` (`action.r
 strips in `mixer.rs` and the rows of the timeline use the same widgets (`track_controls.rs`) and
 commands.
 
+- **The selection** is a track, and for plugins possibly a bus instead (`TrackRustApp::selected_strip`).
+  The audio thread reports the parameters of that plugin only, so `plugin_rack.rs` opens only its card.
 - **Settings** (`settings.rs`) are for all projects, and are saved by the UI as soon as they change.
   The control thread gets what it needs of them from `main.rs` when it starts, and later as
   `Preferences`. New fields need a default value, because older files do not have them.
@@ -142,6 +148,10 @@ and `plugin_folders`.
   has to be called before it exits. Guitar Rig 7 crashes otherwise.
 - **Scanning** happens in separate processes: this same program with `--scan-plugin <path>`.
   It protects the scan only. A loaded plugin runs in-process.
+- **The results of a scan are kept** in `plugins.ron` (`plugin/cache.rs`). The control thread reads it
+  when it starts, and only scans by itself without it. Increase `CACHE_VERSION` when descriptors change.
+- **The latency of plugins is only displayed**, see `PluginSlot::latency`. It is not a part of
+  `Telemetry::latency_ms`, and nothing compensates it.
 
 **Read `docs/ROADMAP.md` before starting each milestone.** It defines the scope
 and acceptance criteria.
