@@ -369,6 +369,7 @@ fn every_parameter_can_be_chosen() {
                 param(9, "Amp model", 3.0, true),
             ],
             editor: EditorState::Closed,
+            latency: Some(7),
         })
         .unwrap();
     window.frame(Vec::new());
@@ -414,7 +415,7 @@ fn every_parameter_can_be_chosen() {
 
     // The window of the plugin leads to the lane as well.
     window.press_a(1);
-    window.app.show_plugins(StripId::Track(1));
+    window.app.show_plugin_params(StripId::Track(1));
     window.frame(Vec::new());
     window.frame(Vec::new());
     let drive_row = window.find("Drive").y;

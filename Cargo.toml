@@ -51,7 +51,7 @@ rfd = "=0.18.0"
 # Plugin hosting (clack-plugin only for the test plugin). vst3 contains bindings only: the
 # host itself is in trackrust-core, and libloading loads its plugins.
 clack-host = "=0.2.0"
-clack-extensions = { version = "=0.2.0", features = ["audio-ports", "clack-host", "gui", "params", "state"] }
+clack-extensions = { version = "=0.2.0", features = ["audio-ports", "clack-host", "gui", "latency", "params", "state"] }
 clack-plugin = "=0.2.0"
 vst3 = "=0.3.0"
 libloading = "=0.8.9"

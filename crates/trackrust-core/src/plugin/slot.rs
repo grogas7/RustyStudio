@@ -108,6 +108,15 @@ impl PluginSlot {
         }
     }
 
+    /// By how many samples the plugin delays the sound, or `None` if it does not say. Only for
+    /// display: nothing makes up for it.
+    pub fn latency(&mut self) -> Option<u32> {
+        match &mut self.format {
+            FormatSlot::Clap(slot) => slot.latency(),
+            FormatSlot::Vst3(slot) => Some(slot.latency()),
+        }
+    }
+
     /// Queues a parameter change for the audio thread. Limits `value` to the parameter's
     /// range.
     pub fn set_param(&mut self, param_id: u32, value: f64) -> Result<(), PluginError> {
@@ -118,7 +127,7 @@ impl PluginSlot {
     }
 
     /// Does what the plugin and its editor window have asked for since the last call. To be
-    /// called regularly. Returns whether [`params`](Self::params) or
+    /// called regularly. Returns whether [`params`](Self::params), [`latency`](Self::latency) or
     /// [`editor_state`](Self::editor_state) may have changed.
     pub fn update(&mut self) -> bool {
         match &mut self.format {

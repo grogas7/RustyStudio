@@ -35,6 +35,8 @@ use super::Vst3Slot;
 use super::module::descriptors;
 use crate::plugin::{PluginDescriptor, PluginProcessor, PluginSlot};
 
+/// What the plugin says about its latency. It is not true.
+pub const LATENCY: u32 = 64;
 pub const GAIN_ID: u32 = 7;
 /// Has the positions 0 to 3 and does nothing.
 pub const MODE_ID: u32 = 8;
@@ -302,7 +304,7 @@ impl IAudioProcessorTrait for Component {
     }
 
     unsafe fn getLatencySamples(&self) -> uint32 {
-        0
+        LATENCY
     }
 
     unsafe fn setupProcessing(&self, _: *mut ProcessSetup) -> tresult {

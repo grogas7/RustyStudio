@@ -42,7 +42,8 @@ pub(crate) enum Action {
     /// The same for where the selected clips or all clips end.
     JumpToEnd,
     AddTrack,
-    SelectTrack(u64),
+    /// Selects a track or bus. What is imported or inserted still goes to the last track.
+    Select(StripId),
     /// Adds an empty clip for notes to the selected track, at the playhead, and opens it.
     InsertMidiClip,
     /// Arms all tracks, or disarms them if all are armed already.
@@ -52,10 +53,16 @@ pub(crate) enum Action {
     /// Puts a WAV file on the selected track, at the playhead.
     ImportFile(PathBuf),
     ScanPlugins,
-    /// Puts a plugin on the selected track.
+    /// Puts a plugin on the selected track or bus.
     LoadPlugin(PluginDescriptor),
-    /// Opens the window for the plugin of a track or bus.
-    ShowPlugins(StripId),
+    /// Puts a plugin on this one, in place of the one that is there.
+    LoadPluginOn(StripId, PluginDescriptor),
+    UnloadPlugin(StripId),
+    /// Opens the own window of the plugin of a track or bus, or brings it to the front. If it has
+    /// none, its parameters are shown.
+    OpenPlugin(StripId),
+    /// Shows the parameters of a plugin in the panel with all plugins.
+    ShowPluginParams(StripId),
     /// Opens the window for the instrument of a track, or brings it to the front.
     ShowInstrument(u64),
     /// Shows or hides the automation lane of a track, a bus or the master.
@@ -76,12 +83,11 @@ impl Action {
             Self::SelectAllClips => editing && arrangement.all_clips().next().is_some(),
             Self::ClearSelection => editing && has_selection,
             Self::Zoom(_) | Self::JumpToStart | Self::JumpToEnd => editing,
-            Self::Toggle(Pane::Left | Pane::Browser | Pane::Mixer) => editing,
-            Self::ImportWav
-            | Self::ImportFile(_)
-            | Self::LoadPlugin(_)
-            | Self::InsertMidiClip
-            | Self::ArmAll => !arrangement.tracks.is_empty(),
+            Self::Toggle(Pane::Left | Pane::Browser | Pane::Mixer | Pane::Plugins) => editing,
+            Self::LoadPlugin(_) => !(arrangement.tracks.is_empty() && arrangement.buses.is_empty()),
+            Self::ImportWav | Self::ImportFile(_) | Self::InsertMidiClip | Self::ArmAll => {
+                !arrangement.tracks.is_empty()
+            }
             Self::ScanPlugins => view.scan.is_none(),
             _ => true,
         }
@@ -105,6 +111,7 @@ impl Action {
             Self::Zoom(Zoom::Fit) => "F5",
             Self::Toggle(Pane::Browser) => "B",
             Self::Toggle(Pane::Mixer) => "M",
+            Self::Toggle(Pane::Plugins) => "V",
             Self::JumpToStart => "W",
             Self::JumpToEnd => "End",
             Self::AddTrack => "T",
@@ -116,7 +123,7 @@ impl Action {
 }
 
 /// Every shortcut that works, for the settings page.
-pub(crate) const SHORTCUTS: [(&str, &str); 30] = [
+pub(crate) const SHORTCUTS: [(&str, &str); 31] = [
     ("Ctrl+N", "New project"),
     ("Ctrl+O", "Open a project"),
     ("Ctrl+S", "Save the project"),
@@ -158,6 +165,7 @@ pub(crate) const SHORTCUTS: [(&str, &str); 30] = [
     ("Wheel", "Scroll through the tracks"),
     ("B", "Show or hide the browser"),
     ("M", "Show or hide the mixer"),
+    ("V", "Show or hide the plugins"),
     ("Ctrl+Q", "Quit"),
 ];
 
@@ -230,6 +238,7 @@ fn plain_key(keys: (Key, bool, bool), editing: bool, free: Free) -> Option<Actio
         (Key::A, true, false) if editing => Some(Action::SelectAllClips),
         (Key::B, false, false) if editing => Some(Action::Toggle(Pane::Browser)),
         (Key::M, false, false) if editing => Some(Action::Toggle(Pane::Mixer)),
+        (Key::V, false, false) if editing => Some(Action::Toggle(Pane::Plugins)),
         (Key::F5, false, false) if editing => Some(Action::Zoom(Zoom::Fit)),
         (Key::W, false, false) if editing => Some(Action::JumpToStart),
         (Key::End, false, false) if editing => Some(Action::JumpToEnd),

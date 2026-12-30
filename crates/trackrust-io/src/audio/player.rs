@@ -127,6 +127,8 @@ pub struct PluginStatus {
     pub descriptor: PluginDescriptor,
     pub params: Vec<ParamInfo>,
     pub editor: EditorState,
+    /// See [`PluginSlot::latency`].
+    pub latency: Option<u32>,
 }
 
 impl Player {
@@ -653,7 +655,7 @@ impl Player {
         Ok(())
     }
 
-    fn install_plugin(
+    pub(super) fn install_plugin(
         &mut self,
         strip: StripId,
         slot: PluginSlot,
@@ -753,6 +755,7 @@ impl Player {
         Some(PluginStatus {
             params: slot.params(),
             editor: slot.editor_state(),
+            latency: slot.latency(),
             descriptor: slot.descriptor().clone(),
         })
     }
@@ -2774,6 +2777,24 @@ mod tests {
 
         fixture.player.close_plugin_editor(OnTrack(2));
         assert_eq!(editor(&mut fixture), EditorState::Closed);
+    }
+
+    #[test]
+    fn the_latency_of_plugins_is_reported_but_not_added() {
+        let mut fixture = player(&[8_000, 16_000]);
+        fixture.install(OnTrack(1), 8_000);
+        let engine = fixture.player.engine().reported_latency();
+        let latency =
+            |fixture: &mut Fixture| fixture.player.plugin_status(OnTrack(1)).unwrap().latency;
+        assert_eq!(latency(&mut fixture), Some(test_plugin::latency(8_000)));
+        fixture.settle();
+        // Nothing has changed since then.
+        assert_eq!(fixture.player.update(), []);
+        fixture.switch().unwrap();
+        assert_eq!(fixture.player.update(), [OnTrack(1)]);
+        assert_eq!(latency(&mut fixture), Some(test_plugin::latency(16_000)));
+        assert_eq!(fixture.player.engine().reported_latency(), engine);
+        assert_eq!(fixture.run().latency_ms, engine.as_secs_f32() * 1_000.0);
     }
 
     /// Outputs with names and sample rates, see [`FakeDevice`]. The first one is the default.

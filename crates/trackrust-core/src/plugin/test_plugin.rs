@@ -6,7 +6,8 @@
 //!
 //! With two channels, it can save its state, which consists of the gain. It refuses if it has to
 //! process audio at the same time, as a stand-in for the plugins that crash. With any other
-//! number of channels, it cannot save its state, like some real plugins.
+//! number of channels, it cannot save its state, like some real plugins. It is the same with its
+//! latency, which it only makes up.
 
 use std::io::{Read, Write};
 use std::path::Path;
@@ -16,6 +17,7 @@ use std::time::Duration;
 use clack_extensions::audio_ports::{
     AudioPortFlags, AudioPortInfo, AudioPortInfoWriter, PluginAudioPorts, PluginAudioPortsImpl,
 };
+use clack_extensions::latency::{HostLatency, PluginLatency, PluginLatencyImpl};
 use clack_extensions::params::{
     ParamDisplayWriter, ParamInfo, ParamInfoFlags, ParamInfoWriter, PluginAudioProcessorParams,
     PluginMainThreadParams, PluginParams,
@@ -62,6 +64,11 @@ pub fn slot<const CHANNELS: u32>(
 /// How long the plugin takes to save its state. Enough for many blocks in tests.
 pub const SAVING_TIME: Duration = Duration::from_millis(5);
 
+/// What the plugin says about its latency at a sample rate.
+pub fn latency(sample_rate: u32) -> u32 {
+    sample_rate / 1_000
+}
+
 struct TestGain<const CHANNELS: u32>;
 
 struct Shared {
@@ -69,6 +76,7 @@ struct Shared {
     gain: AtomicU32,
     /// How many blocks it has processed.
     blocks: AtomicU32,
+    latency: AtomicU32,
 }
 
 impl Shared {
@@ -91,6 +99,7 @@ impl Shared {
 impl PluginShared<'_> for Shared {}
 
 struct MainThread<'a, const CHANNELS: u32> {
+    host: HostMainThreadHandle<'a>,
     shared: &'a Shared,
 }
 
@@ -106,7 +115,9 @@ impl<const CHANNELS: u32> Plugin for TestGain<CHANNELS> {
             .register::<PluginAudioPorts>()
             .register::<PluginParams>();
         if CHANNELS == 2 {
-            builder.register::<PluginState>();
+            builder
+                .register::<PluginState>()
+                .register::<PluginLatency>();
         }
     }
 }
@@ -122,14 +133,15 @@ impl<const CHANNELS: u32> DefaultPluginFactory for TestGain<CHANNELS> {
         Ok(Shared {
             gain: AtomicU32::new(1.0_f32.to_bits()),
             blocks: AtomicU32::new(0),
+            latency: AtomicU32::new(0),
         })
     }
 
     fn new_main_thread<'a>(
-        _: HostMainThreadHandle<'a>,
+        host: HostMainThreadHandle<'a>,
         shared: &'a Shared,
     ) -> Result<MainThread<'a, CHANNELS>, PluginError> {
-        Ok(MainThread { shared })
+        Ok(MainThread { host, shared })
     }
 }
 
@@ -142,10 +154,17 @@ impl<'a, const CHANNELS: u32> PluginAudioProcessor<'a, Shared, MainThread<'a, CH
 {
     fn activate(
         _: HostAudioProcessorHandle<'a>,
-        _: &MainThread<'a, CHANNELS>,
+        main: &MainThread<'a, CHANNELS>,
         shared: &'a Shared,
-        _: PluginAudioConfiguration,
+        configuration: PluginAudioConfiguration,
     ) -> Result<Self, PluginError> {
+        let latency = latency(configuration.sample_rate as u32);
+        shared.latency.store(latency, Ordering::Relaxed);
+        if CHANNELS == 2
+            && let Some(extension) = main.host.get_extension::<HostLatency>()
+        {
+            extension.changed(&main.host);
+        }
         Ok(Self { shared })
     }
 
@@ -199,6 +218,12 @@ impl<const CHANNELS: u32> PluginStateImpl for MainThread<'_, CHANNELS> {
         let gain = f32::from_le_bytes(gain);
         self.shared.gain.store(gain.to_bits(), Ordering::Relaxed);
         Ok(())
+    }
+}
+
+impl<const CHANNELS: u32> PluginLatencyImpl for MainThread<'_, CHANNELS> {
+    fn get(&self) -> u32 {
+        self.shared.latency.load(Ordering::Relaxed)
     }
 }
 

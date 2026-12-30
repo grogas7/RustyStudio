@@ -30,7 +30,7 @@ mod instrument_panel;
 mod left_panel;
 mod mixer;
 mod piano_roll;
-mod plugin_panel;
+mod plugin_rack;
 mod projects;
 mod settings;
 mod settings_page;

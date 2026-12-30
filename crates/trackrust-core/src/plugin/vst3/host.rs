@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use vst3::Steinberg::Vst::RestartFlags_::{
-    kParamIDMappingChanged, kParamTitlesChanged, kParamValuesChanged,
+    kLatencyChanged, kParamIDMappingChanged, kParamTitlesChanged, kParamValuesChanged,
 };
 use vst3::Steinberg::Vst::{
     IAttributeList, IAttributeList_::AttrID, IAttributeListTrait, IComponentHandler,
@@ -51,6 +51,8 @@ pub(super) struct Host {
 /// The `restartComponent` flags that are acted upon.
 pub(super) const TITLES_CHANGED: i32 = kParamTitlesChanged as i32 | kParamIDMappingChanged as i32;
 pub(super) const VALUES_CHANGED: i32 = kParamValuesChanged as i32;
+/// Only shown, and the plugin does not get the restart that belongs to it.
+pub(super) const LATENCY_CHANGED: i32 = kLatencyChanged as i32;
 
 impl Host {
     /// Until [`set_queue`](Self::set_queue), changes are refused.

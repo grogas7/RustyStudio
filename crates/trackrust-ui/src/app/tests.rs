@@ -174,6 +174,7 @@ fn parameters_follow_the_audio_thread() {
             descriptor: descriptor.clone(),
             params: vec![param(1, 0.1), param(2, 0.2)],
             editor: EditorState::Closed,
+            latency: Some(7),
         });
     }
     view.telemetry.params = ParamSnapshot::new([0.7]);

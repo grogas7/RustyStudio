@@ -10,6 +10,7 @@ use clack_extensions::audio_ports::{AudioPortInfoBuffer, PluginAudioPorts};
 use clack_extensions::gui::{
     GuiApiType, GuiConfiguration, GuiError, GuiSize, HostGui, HostGuiImpl, PluginGui, Window,
 };
+use clack_extensions::latency::{HostLatency, HostLatencyImpl, PluginLatency};
 use clack_extensions::params::{
     HostParams, HostParamsImplMainThread, HostParamsImplShared, ParamClearFlags, ParamInfoBuffer,
     ParamInfoFlags, ParamRescanFlags, PluginParams,
@@ -47,6 +48,7 @@ impl HostHandlers for Host {
         builder
             .register::<HostParams>()
             .register::<HostGui>()
+            .register::<HostLatency>()
             .register::<HostState>();
     }
 }
@@ -55,6 +57,7 @@ impl HostHandlers for Host {
 struct HostShared {
     callback_requested: AtomicBool,
     params_changed: AtomicBool,
+    latency_changed: AtomicBool,
     /// Whether the plugin says that its state is different from what it has saved.
     state_changed: AtomicBool,
     /// A packed [`GuiSize`] that the plugin wants its editor window to have, or zero.
@@ -63,8 +66,8 @@ struct HostShared {
 }
 
 impl SharedHandler<'_> for HostShared {
-    // Plugins ask for this after changes such as a new latency or port layout, which are
-    // not supported yet.
+    // Plugins ask for this before changes such as a new latency or port layout, which are not
+    // supported yet. Until then, they go on with the old one.
     fn request_restart(&self) {}
 
     // The plugin is processed all the time anyway.
@@ -117,6 +120,12 @@ impl HostParamsImplMainThread for HostMainThread<'_> {
 
     // Would remove automation. The user can do that.
     fn clear(&self, _: ClapId, _: ParamClearFlags) {}
+}
+
+impl HostLatencyImpl for HostMainThread<'_> {
+    fn changed(&self) {
+        self.shared.latency_changed.store(true, Ordering::Release);
+    }
 }
 
 impl HostStateImpl for HostMainThread<'_> {
@@ -246,6 +255,13 @@ impl ClapSlot {
             .collect()
     }
 
+    /// See [`PluginSlot::latency`](super::PluginSlot::latency).
+    pub fn latency(&mut self) -> Option<u32> {
+        let plugin = self.instance.plugin_handle();
+        let extension = plugin.get_extension::<PluginLatency>()?;
+        Some(extension.get(&plugin))
+    }
+
     /// Queues a parameter change for the audio thread. Limits `value` to the parameter's
     /// range.
     pub fn set_param(&mut self, param_id: u32, value: f64) -> Result<(), PluginError> {
@@ -263,7 +279,7 @@ impl ClapSlot {
     }
 
     /// Does what the plugin has asked for since the last call. To be called regularly.
-    /// Returns whether [`params`](Self::params) may have changed.
+    /// Returns whether [`params`](Self::params) or [`latency`](Self::latency) may have changed.
     pub fn update(&mut self) -> bool {
         let take = |flag: fn(&HostShared) -> &AtomicBool, instance: &PluginInstance<Host>| {
             instance.access_shared_handler(|shared| flag(shared).swap(false, Ordering::AcqRel))
@@ -272,7 +288,8 @@ impl ClapSlot {
             self.instance.call_on_main_thread_callback();
         }
         let editor_changed = self.update_editor();
-        take(|shared| &shared.params_changed, &self.instance) || editor_changed
+        let latency_changed = take(|shared| &shared.latency_changed, &self.instance);
+        take(|shared| &shared.params_changed, &self.instance) || latency_changed || editor_changed
     }
 
     pub fn editor_state(&mut self) -> EditorState {
@@ -804,6 +821,23 @@ mod tests {
             slot.set_param(PLUGIN_ONLY_ID, 1.0),
             Err(PluginError::UnknownParameter(PLUGIN_ONLY_ID))
         );
+        slot.close(processor);
+    }
+
+    #[test]
+    fn reports_the_latency_if_the_plugin_does() {
+        let (mut slot, processor) = test_plugin::slot::<2>(48_000, BLOCK);
+        assert_eq!(slot.latency(), Some(test_plugin::latency(48_000)));
+        // Told while it starts, which is when it may change.
+        assert!(slot.update());
+        assert!(!slot.update());
+        let processor = slot.set_sample_rate(processor, 96_000).unwrap();
+        assert!(slot.update());
+        assert_eq!(slot.latency(), Some(test_plugin::latency(96_000)));
+        slot.close(processor);
+
+        let (mut slot, processor) = test_plugin::slot::<1>(48_000, BLOCK);
+        assert_eq!(slot.latency(), None);
         slot.close(processor);
     }
 

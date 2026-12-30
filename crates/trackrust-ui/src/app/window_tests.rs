@@ -395,6 +395,41 @@ impl Window {
         self.commands.try_iter().collect()
     }
 
+    fn open_device(&mut self) {
+        self.events
+            .send(AudioEvent::DeviceOpened {
+                backend: BackendKind::Wasapi,
+                info: DeviceInfo {
+                    name: "test".into(),
+                    sample_rate: 48_000,
+                    channels: 2,
+                    buffer_size: 480,
+                    backend_name: "test".into(),
+                },
+                output: None,
+            })
+            .unwrap();
+        self.frame(Vec::new());
+    }
+
+    /// Puts the first plugin of [`scan`](Self::scan) on a track or bus.
+    fn load_plugin(&mut self, strip: StripId, params: Vec<ParamInfo>, editor: EditorState) {
+        let descriptor = self.scan().remove(0);
+        *self.arrangement.strip_plugin_mut(strip).unwrap() = Some(descriptor.clone());
+        self.report();
+        self.events
+            .send(AudioEvent::PluginLoaded {
+                strip,
+                descriptor,
+                params,
+                editor,
+                latency: Some(7),
+            })
+            .unwrap();
+        self.frame(Vec::new());
+        self.frame(Vec::new());
+    }
+
     fn scan(&mut self) -> Vec<PluginDescriptor> {
         let plugin = |format, vendor: &str, name: &str| PluginDescriptor {
             format,
@@ -487,6 +522,18 @@ fn the_menus_work_and_know_what_is_possible() {
 #[test]
 fn panels_open_and_close_by_menu_and_key() {
     let mut window = Window::new();
+    window.key(Modifiers::NONE, Key::V);
+    assert!(window.shows("0 loaded"));
+    window.menu("View", "Hide Plugins");
+    assert!(!window.shows("0 loaded"));
+    window.click("Show or hide plugins");
+    assert!(window.shows("0 loaded"));
+    // Not while pasting.
+    window.key(CTRL, Key::V);
+    assert!(window.shows("0 loaded"));
+    window.key(Modifiers::NONE, Key::V);
+    assert!(!window.shows("0 loaded"));
+
     window.key(Modifiers::NONE, Key::B);
     assert!(!window.shows("Categories:"));
     window.menu("View", "Show Browser");
@@ -869,4 +916,5 @@ mod automation_tests;
 mod instrument_tests;
 mod midi_tests;
 mod mixer_tests;
+mod plugin_tests;
 mod project_tests;

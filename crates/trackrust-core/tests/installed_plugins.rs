@@ -58,6 +58,7 @@ fn installed_plugins_process_audio_and_change_parameters() {
         idle(&mut slot, Duration::from_secs(1));
         let params = slot.params();
         println!("  {} parameters", params.len());
+        println!("  latency: {:?} samples", slot.latency());
 
         let input: Vec<f32> = (0..BLOCK).map(|i| (i as f32 * 0.06).sin() * 0.25).collect();
         let mut output = vec![0.0; BLOCK * 2];

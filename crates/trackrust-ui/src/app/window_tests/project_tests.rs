@@ -291,6 +291,7 @@ fn another_project_starts_afresh() {
         descriptor,
         params: Vec::new(),
         editor: EditorState::Closed,
+        latency: Some(7),
     });
     window.menu("File", "Open…");
     assert_eq!(window.dialog.take(), Some(Dialog::OpenProject));

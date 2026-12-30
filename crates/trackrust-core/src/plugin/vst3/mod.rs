@@ -176,6 +176,12 @@ impl Vst3Slot {
             .collect()
     }
 
+    /// See [`PluginSlot::latency`](super::PluginSlot::latency). Every plugin says something, and
+    /// zero can also mean that it does not know.
+    pub fn latency(&self) -> u32 {
+        unsafe { self.instance.processor.getLatencySamples() }
+    }
+
     /// See [`PluginSlot::set_param`](super::PluginSlot::set_param).
     pub fn set_param(&mut self, param_id: u32, value: f64) -> Result<(), PluginError> {
         let param = self
@@ -216,7 +222,8 @@ impl Vst3Slot {
         // The latter is how plugins report that a preset was loaded.
         self.edited |= (param_edited || values_changed) && self.editor.is_some();
         let editor_closed = self.update_editor();
-        param_edited || values_changed || flags & host::TITLES_CHANGED != 0 || editor_closed
+        let others_changed = flags & (host::TITLES_CHANGED | host::LATENCY_CHANGED) != 0;
+        param_edited || values_changed || others_changed || editor_closed
     }
 
     /// See [`PluginSlot::take_edited`](super::PluginSlot::take_edited).
@@ -1154,6 +1161,20 @@ mod tests {
         assert_eq!(slot.params()[0].current, 0.5);
         assert_eq!(run(&mut processor), [0.5, 0.25]);
         assert_eq!(processor.params().values(), [0.5, 0.0]);
+        slot.close(processor);
+    }
+
+    #[test]
+    fn notices_a_new_latency() {
+        use vst3::Steinberg::Vst::IComponentHandlerTrait;
+        let (mut slot, processor) = loaded();
+        assert_eq!(slot.latency(), test_plugin::LATENCY);
+        slot.update();
+        assert!(!slot.update());
+        // Says that there was no restart, but asks for the new one.
+        let answer = unsafe { slot.host.restartComponent(host::LATENCY_CHANGED) };
+        assert_ne!(answer, kResultOk);
+        assert!(slot.update());
         slot.close(processor);
     }
 

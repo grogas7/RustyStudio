@@ -4,15 +4,17 @@
 
 use egui::text::LayoutJob;
 use egui::{
-    Align2, Color32, CursorIcon, DragValue, FontId, Id, Popup, Rect, Response, Role, Sense, Stroke,
-    StrokeKind, Ui, UiBuilder, WidgetInfo, accesskit, pos2, vec2,
+    Align2, Button, Color32, CursorIcon, DragValue, FontId, Id, Popup, Rect, Response, Role,
+    ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, WidgetInfo, accesskit, pos2, vec2,
 };
 use trackrust_core::arrangement::{MAX_GAIN, Track};
 use trackrust_core::automation::AutomationTarget;
 use trackrust_core::instrument::InstrumentRef;
 use trackrust_core::message::AudioCommand;
 use trackrust_core::mixer::{MAX_DB, SILENCE_DB, StripId, db_to_gain, gain_to_db};
+use trackrust_core::plugin::{EditorState, PluginDescriptor};
 
+use crate::action::Action;
 use crate::app::ViewState;
 use crate::icons;
 use crate::instrument_panel::choose_instrument;
@@ -61,7 +63,7 @@ impl Columns {
 
 /// What a track's controls ask for, apart from the commands.
 pub(crate) enum Request {
-    ShowPlugins,
+    Do(Action),
     ShowInstrument,
     ToggleAutomation,
 }
@@ -112,13 +114,9 @@ pub(crate) fn show(
     let instrument = instrument.with_min_y(instrument.top() + 1.0);
 
     let name = track.plugin.as_ref().map(|plugin| &*plugin.name);
-    let mut request = plugin_chip(ui, plugin, id.with("plugin"), &track.name, name)
-        .on_hover_text("Choose a plugin for this track")
-        .clicked()
-        .then_some(Request::ShowPlugins);
-    if view.has_automated_params(strip) {
-        mark_automated(ui, plugin);
-    }
+    let chip = id.with("plugin");
+    let mut request =
+        plugin_chip(ui, plugin, chip, view, strip, &track.name, name).map(Request::Do);
     let id_of_chip = id.with("instrument");
     if instrument_chip(ui, instrument, id_of_chip, view, track, commands) {
         request = Some(Request::ShowInstrument);
@@ -198,14 +196,101 @@ pub(crate) fn speaker(ui: &Ui, rect: Rect, id: Id, kind: &str, audible: bool, mu
         });
 }
 
-/// Shows the name of the plugin of the track or bus with the name `owner`, if there is one.
+/// Shows the name of the plugin of the track or bus with the name `owner`, if there is one. A click
+/// opens its window, and a right click a menu with the rest. Without a plugin, a click opens a menu
+/// to choose one.
 pub(crate) fn plugin_chip(
     ui: &Ui,
     rect: Rect,
     id: Id,
+    view: &ViewState,
+    strip: StripId,
     owner: &str,
     plugin: Option<&str>,
-) -> Response {
+) -> Option<Action> {
+    let response = paint_plugin_chip(ui, rect, id, owner, plugin);
+    if view.has_automated_params(strip) {
+        mark_automated(ui, rect);
+    }
+    if plugin.is_none() {
+        let mut action = response.clicked().then_some(Action::Select(strip));
+        Popup::menu(&response)
+            .id(id.with("menu"))
+            .style(theme::menu_style)
+            .show(|ui| {
+                if let Some(plugin) = choose_plugin(ui, view) {
+                    action = Some(Action::LoadPluginOn(strip, plugin));
+                }
+            });
+        response.on_hover_text("Choose a plugin");
+        return action;
+    }
+
+    let mut action = response.clicked().then_some(Action::OpenPlugin(strip));
+    let loaded = view.loaded_plugins.get(&strip);
+    let has_editor = loaded.is_some_and(|plugin| plugin.editor != EditorState::Unavailable);
+    response.context_menu(|ui| {
+        let open = Button::new("Open Editor");
+        if ui.add_enabled(has_editor, open).clicked() {
+            action = Some(Action::OpenPlugin(strip));
+        }
+        if ui.button("Show Parameters").clicked() {
+            action = Some(Action::ShowPluginParams(strip));
+        }
+        ui.separator();
+        if ui.button("Unload Plugin").clicked() {
+            action = Some(Action::UnloadPlugin(strip));
+        }
+    });
+    response.on_hover_text(if has_editor {
+        "Open the window of this plugin. Right-click for more."
+    } else {
+        "Show the parameters of this plugin. Right-click for more."
+    });
+    action
+}
+
+/// Lists the installed plugins. Returns one if the user chooses it.
+fn choose_plugin(ui: &mut Ui, view: &ViewState) -> Option<PluginDescriptor> {
+    ui.set_min_width(190.0);
+    let found = view
+        .plugins
+        .as_ref()
+        .map_or(&[][..], |found| &found.plugins);
+    if found.is_empty() {
+        ui.weak(match view.scan {
+            Some(_) => "Still scanning for plugins",
+            None => "No plugins found",
+        });
+        return None;
+    }
+    if view.device.is_none() {
+        ui.weak("Plugins need an audio device");
+        return None;
+    }
+    let mut plugins: Vec<&PluginDescriptor> = found.iter().collect();
+    plugins.sort_by_key(|plugin| plugin.name.to_lowercase());
+    let mut chosen = None;
+    ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+        for plugin in plugins {
+            // Some plugins are there in both formats.
+            let button = Button::new(&plugin.name).shortcut_text(plugin.format.label());
+            if ui
+                .add(button)
+                .on_hover_text(format!("{} {}", plugin.vendor, plugin.version))
+                .clicked()
+            {
+                chosen = Some(plugin.clone());
+            }
+        }
+    });
+    if chosen.is_some() {
+        ui.close();
+    }
+    chosen
+}
+
+fn paint_plugin_chip(ui: &Ui, rect: Rect, id: Id, owner: &str, plugin: Option<&str>) -> Response {
     let response = ui.interact(rect, id, Sense::click());
     response.widget_info(|| {
         let label = format!("Plugin of {owner}: {}", plugin.unwrap_or("None"));

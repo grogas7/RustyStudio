@@ -11,8 +11,8 @@ use trackrust_core::message::{
 };
 use trackrust_core::mixer::StripId;
 use trackrust_core::plugin::{
-    self, CachedPlugins, PluginDescriptor, PluginError, PluginScan, ScanReport, load_plugin_cache,
-    save_plugin_cache,
+    self, CachedPlugins, EditorState, PluginDescriptor, PluginError, PluginScan, ScanReport,
+    load_plugin_cache, save_plugin_cache,
 };
 use trackrust_core::project::PROJECT_EXTENSION;
 use trackrust_core::recovery::Recovery;
@@ -484,7 +484,12 @@ impl Control {
             AudioCommand::OpenPluginEditor { strip } => {
                 let result = self.player.open_plugin_editor(strip);
                 self.announce_plugin(strip);
-                result
+                let status = self.player.plugin_status(strip);
+                match status.map(|status| status.editor) {
+                    // Nothing went wrong. The UI shows the parameters instead.
+                    Some(EditorState::Unavailable) => Ok(()),
+                    _ => result,
+                }
             }
             AudioCommand::ClosePluginEditor { strip } => {
                 self.player.close_plugin_editor(strip);
@@ -607,11 +612,13 @@ impl Control {
                 descriptor,
                 params,
                 editor,
+                latency,
             }) => AudioEvent::PluginLoaded {
                 strip,
                 descriptor,
                 params,
                 editor,
+                latency,
             },
             None => AudioEvent::PluginUnloaded { strip },
         };
@@ -1151,6 +1158,28 @@ mod tests {
         assert!(warned.is_some() && warned < scanned, "{events:?}");
         assert!(load_plugin_cache(&file).unwrap().is_some());
         fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// The UI shows the parameters in this case, which is no error.
+    #[test]
+    fn a_plugin_without_a_window_is_only_reported_as_such() {
+        let (mut control, events) = control();
+        let (slot, processor) = trackrust_core::plugin::test_plugin::slot::<2>(48_000, 512);
+        let strip = StripId::Track(1);
+        control.player.install_plugin(strip, slot, processor);
+        events.try_iter().for_each(drop);
+        control.handle(AudioCommand::OpenPluginEditor { strip });
+        let events: Vec<AudioEvent> = events.try_iter().collect();
+        assert!(events.iter().any(|event| matches!(
+            event,
+            AudioEvent::PluginLoaded {
+                editor: EditorState::Unavailable,
+                latency: Some(48),
+                ..
+            }
+        )));
+        let is_error = |event: &AudioEvent| matches!(event, AudioEvent::Error(_));
+        assert!(!events.iter().any(is_error), "{events:?}");
     }
 
     /// Lets nobody create files in a folder while it exists.

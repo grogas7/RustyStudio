@@ -25,13 +25,14 @@ use crate::instrument_panel::InstrumentPanels;
 use crate::left_panel::{self, LeftPanel};
 use crate::mixer::{self, Mixer};
 use crate::piano_roll::{self, PianoRoll};
+use crate::plugin_rack::{self, PluginRack};
 use crate::projects::{self, Dialog, Next, Projects, Step};
 use crate::settings::{Settings, TrackColors};
 use crate::settings_page::{self, Category};
 use crate::shell::{self, Shell, Tab};
 use crate::theme::{self, colors};
 use crate::timeline::{self, Timeline};
-use crate::{device_panel, plugin_panel, toolbar, transport};
+use crate::{device_panel, toolbar, transport};
 
 /// How often to look for telemetry and events while nothing is moving.
 const IDLE_REFRESH: Duration = Duration::from_millis(100);
@@ -40,6 +41,10 @@ const IDLE_REFRESH: Duration = Duration::from_millis(100);
 const RESPONSE_TIME: Duration = Duration::from_millis(250);
 
 const TOOLBAR_HEIGHT: f32 = 32.0;
+
+/// What the panels on the right leave for the timeline, which includes the names and controls of
+/// the tracks.
+const MIN_TIMELINE_WIDTH: f32 = 400.0;
 
 /// How long a new clip for notes is.
 const NEW_CLIP_BARS: f64 = 4.0;
@@ -80,19 +85,16 @@ pub struct TrackRustApp {
     record_hint: transport::RecordHint,
     /// Imported files go to this track.
     selected_track: Option<u64>,
-    plugin_window: Option<PluginWindow>,
+    /// The bus that is selected instead, as far as plugins are concerned.
+    selected_bus: Option<u64>,
+    plugin_rack: PluginRack,
+    /// The track or bus whose plugin was asked to open its window. Some only find out then that
+    /// they have none.
+    opening_editor: Option<StripId>,
     instrument_panels: InstrumentPanels,
     /// The track or bus whose plugin parameters the audio thread reports.
     reported_strip: Option<StripId>,
     last_command: Option<Instant>,
-}
-
-/// Whose plugin the plugin window shows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PluginWindow {
-    /// Follows the selection.
-    SelectedTrack,
-    Bus(u64),
 }
 
 /// Everything the panels display.
@@ -137,6 +139,8 @@ pub(crate) struct LoadedPlugin {
     pub descriptor: PluginDescriptor,
     pub params: Vec<ParamInfo>,
     pub editor: EditorState,
+    /// By how many samples it delays the sound, if it says so.
+    pub latency: Option<u32>,
 }
 
 impl TrackRustApp {
@@ -179,7 +183,9 @@ impl TrackRustApp {
             piano_roll: PianoRoll::default(),
             record_hint: transport::RecordHint::default(),
             selected_track: None,
-            plugin_window: None,
+            selected_bus: None,
+            plugin_rack: PluginRack::default(),
+            opening_editor: None,
             instrument_panels: InstrumentPanels::default(),
             reported_strip: None,
             last_command: None,
@@ -213,6 +219,14 @@ impl TrackRustApp {
                     dirty: false,
                 }) => self.view.settings.remember_project(path),
                 AudioEvent::ProjectFailed(_) => self.view.settings.prune_recent(),
+                AudioEvent::PluginLoaded { strip, editor, .. }
+                    if self.opening_editor == Some(*strip) && *editor != EditorState::Closed =>
+                {
+                    self.opening_editor = None;
+                    if *editor == EditorState::Unavailable {
+                        self.show_plugin_params(*strip);
+                    }
+                }
                 AudioEvent::DeviceOpened {
                     backend,
                     info,
@@ -264,6 +278,10 @@ impl TrackRustApp {
         {
             self.selected_track = tracks.first().map(|track| track.id);
         }
+        let arrangement = &self.view.arrangement;
+        self.selected_bus = self
+            .selected_bus
+            .filter(|id| arrangement.bus(*id).is_some());
         self.select_reported_strip();
     }
 
@@ -274,7 +292,8 @@ impl TrackRustApp {
         self.mixer = Mixer::default();
         self.piano_roll.forget_project();
         self.selected_track = None;
-        self.plugin_window = None;
+        self.selected_bus = None;
+        self.opening_editor = None;
         self.instrument_panels = InstrumentPanels::default();
         self.reported_strip = None;
         self.view.loaded_plugins.clear();
@@ -282,18 +301,25 @@ impl TrackRustApp {
         self.project_opened = true;
     }
 
-    /// The track or bus whose plugin the plugin window shows, if it is open.
-    fn shown_strip(&self) -> Option<StripId> {
-        match self.plugin_window? {
-            PluginWindow::SelectedTrack => self.selected_track.map(StripId::Track),
-            PluginWindow::Bus(bus_id) => Some(StripId::Bus(bus_id)),
+    /// The track or bus that gets plugins, and whose parameters are shown.
+    fn selected_strip(&self) -> Option<StripId> {
+        let track = self.selected_track.map(StripId::Track);
+        self.selected_bus.map(StripId::Bus).or(track)
+    }
+
+    fn select(&mut self, strip: StripId) {
+        match strip {
+            StripId::Track(track_id) => {
+                self.selected_track = Some(track_id);
+                self.selected_bus = None;
+            }
+            StripId::Bus(bus_id) => self.selected_bus = Some(bus_id),
         }
     }
 
     /// Lets the audio thread report the parameters that are shown.
     fn select_reported_strip(&mut self) {
-        let selected = self.selected_track.map(StripId::Track);
-        if let Some(strip) = self.shown_strip().or(selected)
+        if let Some(strip) = self.selected_strip()
             && self.reported_strip != Some(strip)
         {
             self.reported_strip = Some(strip);
@@ -302,14 +328,22 @@ impl TrackRustApp {
         }
     }
 
-    fn show_plugins(&mut self, strip: StripId) {
-        self.plugin_window = Some(match strip {
-            StripId::Track(track_id) => {
-                self.selected_track = Some(track_id);
-                PluginWindow::SelectedTrack
-            }
-            StripId::Bus(bus_id) => PluginWindow::Bus(bus_id),
-        });
+    /// Opens the window of a plugin, or shows its parameters if it has none.
+    fn open_plugin(&mut self, strip: StripId) -> Option<AudioCommand> {
+        self.select(strip);
+        let plugin = self.view.loaded_plugins.get(&strip);
+        if plugin.is_none_or(|plugin| plugin.editor == EditorState::Unavailable) {
+            self.show_plugin_params(strip);
+            return None;
+        }
+        self.opening_editor = Some(strip);
+        Some(AudioCommand::OpenPluginEditor { strip })
+    }
+
+    fn show_plugin_params(&mut self, strip: StripId) {
+        self.select(strip);
+        self.shell.plugins = true;
+        self.plugin_rack.reveal();
     }
 
     fn send(&mut self, commands: Vec<AudioCommand>) {
@@ -451,20 +485,29 @@ impl TrackRustApp {
                     armed,
                 }));
             }
-            Action::SelectTrack(track_id) => self.selected_track = Some(track_id),
-            Action::ShowPlugins(strip) => self.show_plugins(strip),
+            Action::Select(strip) => self.select(strip),
+            Action::OpenPlugin(strip) => commands.extend(self.open_plugin(strip)),
+            Action::ShowPluginParams(strip) => self.show_plugin_params(strip),
             Action::ShowInstrument(track_id) => {
-                self.selected_track = Some(track_id);
+                self.select(StripId::Track(track_id));
                 self.instrument_panels.open(ctx, track_id);
             }
             Action::ToggleAutomation(owner) => self.timeline.automation.toggle(owner),
             Action::ShowAutomation(target) => self.timeline.automation.open(target),
             Action::ImportFile(path) => commands.extend(self.import(path)),
             Action::ScanPlugins => commands.push(AudioCommand::ScanPlugins),
-            Action::LoadPlugin(plugin) => commands.extend(
-                self.selected_track
-                    .map(|track_id| AudioCommand::SetTrackPlugin { track_id, plugin }),
-            ),
+            Action::LoadPlugin(plugin) => {
+                let strip = self.selected_strip();
+                commands.extend(strip.map(|strip| load_plugin(strip, plugin)));
+            }
+            Action::LoadPluginOn(strip, plugin) => {
+                self.select(strip);
+                commands.push(load_plugin(strip, plugin));
+            }
+            Action::UnloadPlugin(strip) => commands.push(match strip {
+                StripId::Track(track_id) => AudioCommand::ClearTrackPlugin { track_id },
+                StripId::Bus(bus_id) => AudioCommand::ClearBusPlugin { bus_id },
+            }),
             Action::ImportWav => return Some(Dialog::ImportWav),
             Action::OpenTab(Tab::Projects) => self.view.settings.prune_recent(),
             // Only change the window.
@@ -523,10 +566,11 @@ impl TrackRustApp {
                     .exact_size(mixer::height(ui.available_height()))
                     .frame(Frame::new().fill(colors().timeline))
                     .show(ui, |ui| {
+                        let selected = self.selected_bus.map(StripId::Bus);
                         self.mixer.show(
                             ui,
                             &self.view,
-                            self.selected_track,
+                            selected.or(self.selected_track.map(StripId::Track)),
                             &self.timeline.automation,
                             &mut actions,
                             &mut commands,
@@ -688,7 +732,9 @@ impl TrackRustApp {
                     );
                 });
         }
-        if self.shell.browser {
+        // In a small window, there is only room for one of the panels on the right.
+        let room = ui.available_width() - browser::WIDTH - plugin_rack::WIDTH;
+        if self.shell.browser && (!self.shell.plugins || room >= MIN_TIMELINE_WIDTH) {
             Panel::right("browser")
                 .exact_size(browser::WIDTH)
                 .resizable(false)
@@ -697,6 +743,17 @@ impl TrackRustApp {
                     let track = self.selected_track;
                     self.browser
                         .show(ui, &self.shell, &self.view, track, actions);
+                });
+        }
+        if self.shell.plugins {
+            let selected = self.selected_strip();
+            Panel::right("plugins")
+                .exact_size(plugin_rack::WIDTH)
+                .resizable(false)
+                .frame(side.fill(colors().panel))
+                .show(ui, |ui| {
+                    let view = &mut self.view;
+                    self.plugin_rack.show(ui, view, selected, actions, commands);
                 });
         }
         if self.piano_roll.is_open() {
@@ -726,15 +783,15 @@ impl TrackRustApp {
             })
             .inner;
         match request {
-            Some(timeline::Request::SelectTrack(track_id)) => self.selected_track = Some(track_id),
-            Some(timeline::Request::ShowPlugins(track_id)) => {
-                self.show_plugins(StripId::Track(track_id));
+            Some(timeline::Request::SelectTrack(track_id)) => {
+                self.select(StripId::Track(track_id));
             }
+            Some(timeline::Request::Do(action)) => actions.push(action),
             Some(timeline::Request::ShowInstrument(track_id)) => {
                 actions.push(Action::ShowInstrument(track_id));
             }
             Some(timeline::Request::EditNotes { track_id, clip_id }) => {
-                self.selected_track = Some(track_id);
+                self.select(StripId::Track(track_id));
                 self.edit_notes(clip_id);
             }
             None => {}
@@ -748,13 +805,6 @@ impl TrackRustApp {
         actions: &mut Vec<Action>,
         commands: &mut Vec<AudioCommand>,
     ) {
-        if self.shell.tab == Tab::Edit && self.plugin_window.is_some() {
-            let mixer = self.shell.mixer;
-            let open = self.shown_strip().is_some_and(|strip| {
-                plugin_panel::show(ui, &mut self.view, strip, mixer, actions, commands)
-            });
-            self.plugin_window = self.plugin_window.filter(|_| open);
-        }
         if self.shell.tab == Tab::Edit {
             let panels = &mut self.instrument_panels;
             panels.show(ui, &self.view, actions, commands);
@@ -767,6 +817,13 @@ impl TrackRustApp {
         if self.shell.about {
             self.shell.about = shell::show_about(ui);
         }
+    }
+}
+
+fn load_plugin(strip: StripId, plugin: PluginDescriptor) -> AudioCommand {
+    match strip {
+        StripId::Track(track_id) => AudioCommand::SetTrackPlugin { track_id, plugin },
+        StripId::Bus(bus_id) => AudioCommand::SetBusPlugin { bus_id, plugin },
     }
 }
 
@@ -953,11 +1010,13 @@ impl ViewState {
                 descriptor,
                 params,
                 editor,
+                latency,
             } => {
                 let plugin = LoadedPlugin {
                     descriptor,
                     params,
                     editor,
+                    latency,
                 };
                 self.loaded_plugins.insert(strip, plugin);
             }

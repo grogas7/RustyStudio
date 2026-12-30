@@ -54,7 +54,7 @@ const ENTRIES: [Entry; 28] = {
         Do("Zoom to fit", Action::Zoom(Zoom::Fit)),
         Later("Show or hide big input meters", "F12", NOT_YET),
         Do("Show or hide Mixer", Action::Toggle(Pane::Mixer)),
-        Later("Show or hide plugins", "V", NOT_YET),
+        Do("Show or hide plugins", Action::Toggle(Pane::Plugins)),
         Later("Show or hide inputs", "SHIFT + F12", NOT_YET),
         Do("Show or hide Browser", Action::Toggle(Pane::Browser)),
         Do("Show or hide Device Settings", Action::Toggle(Pane::Device)),

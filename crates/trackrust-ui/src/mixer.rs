@@ -231,12 +231,12 @@ impl Rows {
 }
 
 impl Mixer {
-    /// `selected` is the track that gets imported files.
+    /// `selected` is the track or bus that gets plugins from the browser.
     pub fn show(
         &mut self,
         ui: &mut Ui,
         view: &ViewState,
-        selected: Option<u64>,
+        selected: Option<StripId>,
         automation: &AutomationLanes,
         actions: &mut Vec<Action>,
         commands: &mut Vec<AudioCommand>,
@@ -258,7 +258,7 @@ impl Mixer {
         &mut self,
         ui: &mut Ui,
         view: &ViewState,
-        selected: Option<u64>,
+        selected: Option<StripId>,
         automation: &AutomationLanes,
         actions: &mut Vec<Action>,
         commands: &mut Vec<AudioCommand>,
@@ -277,7 +277,7 @@ impl Mixer {
                 for (index, track) in arrangement.tracks.iter().enumerate() {
                     if let Some(rect) = next(ui) {
                         let strip = Strip::of_track(view, index, track, automation);
-                        let selected = selected == Some(track.id);
+                        let selected = selected == Some(strip.id);
                         let rows = show_strip(ui, rect, view, &strip, selected, actions, commands);
                         show_track_name(ui, rows.header, track, selected, actions);
                         let id = strip.egui_id();
@@ -294,8 +294,9 @@ impl Mixer {
                 for (index, bus) in arrangement.buses.iter().enumerate() {
                     if let Some(rect) = next(ui) {
                         let strip = Strip::of_bus(view, index, bus, automation);
-                        let rows = show_strip(ui, rect, view, &strip, false, actions, commands);
-                        self.show_bus_name(ui, rows.header, bus, commands);
+                        let selected = selected == Some(strip.id);
+                        let rows = show_strip(ui, rect, view, &strip, selected, actions, commands);
+                        self.show_bus_name(ui, rows.header, bus, selected, actions, commands);
                         show_senders(ui, rows.sends, arrangement, bus);
                     }
                 }
@@ -303,12 +304,15 @@ impl Mixer {
         });
     }
 
-    /// The name of a bus, which can be changed by a double click, and a button to remove it.
+    /// The name of a bus, which can be selected by a click and changed by a double click, and a
+    /// button to remove it.
     fn show_bus_name(
         &mut self,
         ui: &mut Ui,
         rect: Rect,
         bus: &Bus,
+        selected: bool,
+        actions: &mut Vec<Action>,
         commands: &mut Vec<AudioCommand>,
     ) {
         if let Some((_, text)) = self.renaming.as_mut().filter(|(id, _)| *id == bus.id) {
@@ -334,8 +338,14 @@ impl Mixer {
         let id = Id::unique("bus").with(bus_id);
         let (name, cross) = rect.split_left_right_at_x(rect.right() - 14.0);
         let response = ui.interact(name, id, Sense::click());
-        response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &bus.name));
+        response.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, &bus.name));
+        if selected || response.hovered() {
+            ui.painter().rect_filled(name, 2.0, colors().raised);
+        }
         paint_name(ui, name, &bus.name);
+        if response.clicked() {
+            actions.push(Action::Select(StripId::Bus(bus_id)));
+        }
         let remove = ui.interact(cross, id.with("remove"), Sense::click());
         remove.widget_info(|| {
             WidgetInfo::labeled(Role::Button, true, format!("Remove {}", bus.name))
@@ -380,17 +390,16 @@ fn show_strip(
         painter.rect_stroke(rect, 2.0, stroke, StrokeKind::Inside);
     }
 
-    let chip = plugin_chip(ui, rows.plugin, id.with("plugin"), strip.name, strip.plugin);
-    let hint = match strip.id {
-        StripId::Track(_) => "Choose a plugin for this track",
-        StripId::Bus(_) => "Choose a plugin for this bus",
-    };
-    if chip.on_hover_text(hint).clicked() {
-        actions.push(Action::ShowPlugins(strip.id));
-    }
-    if view.has_automated_params(strip.id) {
-        mark_automated(ui, rows.plugin);
-    }
+    let chip = id.with("plugin");
+    actions.extend(plugin_chip(
+        ui,
+        rows.plugin,
+        chip,
+        view,
+        strip.id,
+        strip.name,
+        strip.plugin,
+    ));
     let pan = pan_slider(ui, rows.pan, id.with("pan"), strip.name, strip.pan);
     commands.extend(pan.map(|pan| strip.set_pan(pan)));
 
@@ -481,7 +490,7 @@ fn show_track_name(ui: &Ui, rect: Rect, track: &Track, selected: bool, actions: 
     }
     paint_name(ui, rect, &track.name);
     if response.clicked() {
-        actions.push(Action::SelectTrack(track.id));
+        actions.push(Action::Select(StripId::Track(track.id)));
     }
 }
 

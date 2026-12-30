@@ -608,12 +608,15 @@ pub enum AudioEvent {
         /// How many of the plugins that the last scan has found are gone.
         missing: usize,
     },
-    /// A track or bus has a plugin. Sent again if its parameters or its editor change.
+    /// A track or bus has a plugin. Sent again if its parameters, editor or latency change.
     PluginLoaded {
         strip: StripId,
         descriptor: PluginDescriptor,
         params: Vec<ParamInfo>,
         editor: EditorState,
+        /// By how many samples it delays the sound. `None` if it does not say. This is not a part
+        /// of [`Telemetry::latency_ms`], and nothing makes up for it.
+        latency: Option<u32>,
     },
     /// A track or bus has no plugin any more.
     PluginUnloaded { strip: StripId },

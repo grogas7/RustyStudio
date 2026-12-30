@@ -6,7 +6,7 @@ use trackrust_core::message::{AudioCommand, BackendKind};
 use crate::app::ViewState;
 
 /// Enough for most names, which Windows makes rather long.
-const OUTPUT_WIDTH: f32 = 280.0;
+const OUTPUT_WIDTH: f32 = 340.0;
 
 const BUFFER_SIZES: [u32; 5] = [64, 128, 256, 512, 1024];
 

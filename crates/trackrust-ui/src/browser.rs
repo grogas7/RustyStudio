@@ -1,11 +1,12 @@
 //! The browser on the right: plugins, audio files and tracks. A double click uses an entry for
-//! the selected track. All of that happens through the same commands as elsewhere.
+//! the selected track, or for plugins also the selected bus. All of that happens through the same commands as elsewhere.
 
 use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use egui::{Align2, Button, FontId, Frame, Margin, Panel, ScrollArea, Sense, TextEdit, Ui, vec2};
+use trackrust_core::mixer::StripId;
 use trackrust_core::plugin::{PluginDescriptor, PluginFormat};
 
 use crate::action::Action;
@@ -48,7 +49,7 @@ impl Item {
         match self {
             Self::Plugin(plugin) => Action::LoadPlugin(plugin.clone()),
             Self::File(path) => Action::ImportFile(path.clone()),
-            Self::Track(id) => Action::SelectTrack(*id),
+            Self::Track(id) => Action::Select(StripId::Track(*id)),
         }
     }
 
@@ -364,7 +365,7 @@ impl Browser {
     ) {
         let name = plugin.name.clone();
         let hint = format!(
-            "{} {}\n{}, {}\nDouble-click to load it on the selected track",
+            "{} {}\n{}, {}\nDouble-click to load it on the selected track or bus",
             plugin.name,
             plugin.version,
             plugin.format.label(),
@@ -500,7 +501,9 @@ impl Browser {
                 let available = action.filter(|action| action.is_available(shell, view, false));
                 let button = ui.add_enabled(available.is_some(), Button::new(verb));
                 if button
-                    .on_hover_text("Uses it for the selected track")
+                    .on_hover_text(
+                        "Uses it for the selected track, or a plugin for the selected bus",
+                    )
                     .clicked()
                 {
                     actions.extend(available);

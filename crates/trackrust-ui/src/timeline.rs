@@ -23,6 +23,7 @@ use trackrust_core::edit::EditCommand;
 use trackrust_core::message::AudioCommand;
 use trackrust_core::mixer::StripId;
 
+use crate::action::Action;
 use crate::action::keys_are_free;
 use crate::app::ViewState;
 use crate::automation::{self, AutomationLanes, LANE_HEIGHT};
@@ -62,8 +63,8 @@ const EMPTY_BARS_SCROLL: f64 = 64.0;
 /// What the timeline asks for, apart from the commands.
 pub(crate) enum Request {
     SelectTrack(u64),
-    /// Select the track and choose a plugin for it.
-    ShowPlugins(u64),
+    /// Something about the plugin of a track.
+    Do(Action),
     /// Select the track and show the parameters of its instrument.
     ShowInstrument(u64),
     /// Select the track and edit the notes of one of its clips.
@@ -923,9 +924,7 @@ fn show_row(
 
     touched |= header_response.clicked() || header_response.secondary_clicked();
     match request {
-        Some(track_controls::Request::ShowPlugins) => {
-            return Some(Request::ShowPlugins(track.id));
-        }
+        Some(track_controls::Request::Do(action)) => return Some(Request::Do(action)),
         Some(track_controls::Request::ShowInstrument) => {
             return Some(Request::ShowInstrument(track.id));
         }

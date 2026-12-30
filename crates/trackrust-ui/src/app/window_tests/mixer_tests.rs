@@ -400,7 +400,8 @@ fn buses_can_be_renamed_and_removed() {
         bus_id: 1,
         name: "Reverb".into(),
     };
-    assert_eq!(window.carry_out(), [expected]);
+    // The first click has also selected the bus.
+    assert_eq!(window.carry_out().last(), Some(&expected));
     assert!(window.has_strip("Reverb") && !window.has_strip("Bus 1"));
     // The send has the name of the bus, too.
     window.in_strip("Track 1", "Reverb");
@@ -410,7 +411,8 @@ fn buses_can_be_renamed_and_removed() {
     // The cross next to the name.
     let cross = pos2(window.strip("Reverb") + 84.0, name.y);
     window.click_at(cross);
-    assert_eq!(window.carry_out(), [AudioCommand::RemoveBus { bus_id: 1 }]);
+    let remove = AudioCommand::RemoveBus { bus_id: 1 };
+    assert_eq!(window.carry_out().first(), Some(&remove));
     assert!(!window.has_strip("Reverb") && window.has_strip("Bus 2"));
     assert_eq!(window.arrangement.send_count(), 0);
     // IDs go on, and names fill up.
@@ -448,74 +450,46 @@ fn plugins_can_be_put_on_buses() {
     let mut window = Window::with_mixer();
     window.add_bus();
     let plugins = window.scan();
-    let device = DeviceInfo {
-        name: "test".into(),
-        sample_rate: 48_000,
-        channels: 2,
-        buffer_size: 480,
-        backend_name: "test".into(),
-    };
-    window
-        .events
-        .send(AudioEvent::DeviceOpened {
-            backend: BackendKind::Wasapi,
-            info: device,
-            output: None,
-        })
-        .unwrap();
+    window.open_device();
     let selected = window.app.selected_track;
+    // A menu with everything that was found, right at the chip.
+    let before = window.places("AmpliTube 5").len();
     window.click_in_strip("Bus 1", "None");
-    assert!(window.shows("Plugin on Bus 1"));
+    assert_eq!(window.places("AmpliTube 5").len(), before + 1);
     // From now on, the parameters of its plugin are reported.
     let select = |strip| AudioCommand::SelectStrip { strip };
     assert_eq!(window.carry_out(), [select(StripId::Bus(1))]);
     assert_eq!(window.app.selected_track, selected);
-    window.click("Load");
+    window.click_in_strip("Bus 1", "AmpliTube 5");
     let load = AudioCommand::SetBusPlugin {
         bus_id: 1,
         plugin: plugins[0].clone(),
     };
+    assert_eq!(window.carry_out(), std::slice::from_ref(&load));
+    // The browser uses the bus as well while it is selected.
+    window.double_click("AmpliTube 5");
     assert_eq!(window.carry_out(), [load]);
 
-    window.arrangement.buses[0].plugin = Some(plugins[0].clone());
-    window.report();
-    window
-        .events
-        .send(AudioEvent::PluginLoaded {
-            strip: StripId::Bus(1),
-            descriptor: plugins[0].clone(),
-            params: Vec::new(),
-            editor: EditorState::Closed,
-        })
-        .unwrap();
-    window.frame(Vec::new());
-    window.frame(Vec::new());
-    window.in_strip("Bus 1", "AmpliTube 5");
-    window.click("Open Editor");
+    window.load_plugin(StripId::Bus(1), Vec::new(), EditorState::Closed);
+    window.click_in_strip("Bus 1", "AmpliTube 5");
     let open = AudioCommand::OpenPluginEditor {
         strip: StripId::Bus(1),
     };
     assert_eq!(window.carry_out(), [open]);
-    // Selecting a track leaves the window at the bus.
     window.click_in_strip("Track 3", "Track 3");
+    assert_eq!(window.app.selected_strip(), Some(StripId::Track(3)));
+    assert_eq!(window.carry_out(), [select(StripId::Track(3))]);
+    window.click_in_strip("Bus 1", "Bus 1");
+    assert_eq!(window.app.selected_strip(), Some(StripId::Bus(1)));
     assert_eq!(window.app.selected_track, Some(3));
-    assert!(window.carry_out().is_empty() && window.shows("Plugin on Bus 1"));
-    window.click("Unload");
-    assert_eq!(
-        window.carry_out(),
-        [AudioCommand::ClearBusPlugin { bus_id: 1 }]
-    );
+    window.carry_out();
 
-    // The window closes with its bus.
+    // Without the bus, the track is selected again.
     window.app.send(vec![AudioCommand::RemoveBus { bus_id: 1 }]);
     window.carry_out();
     window.frame(Vec::new());
-    assert!(!window.shows("Plugin on Bus 1"));
+    assert_eq!(window.app.selected_strip(), Some(StripId::Track(3)));
     assert_eq!(window.carry_out(), [select(StripId::Track(3))]);
-    // For a track, it is the same window as from the timeline.
-    window.click_in_strip("Track 2", "None");
-    assert!(window.shows("Plugin on Track 2"));
-    assert_eq!(window.app.selected_track, Some(2));
 }
 
 #[test]
