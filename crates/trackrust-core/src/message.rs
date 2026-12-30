@@ -17,6 +17,9 @@
 //! ```
 //!
 //! If one of them is full, new entries are dropped and counted. Nobody ever waits.
+//!
+//! The audio input has a queue for its samples, from the callback of the input device to that of the
+//! output. It is in `trackrust-io` together with both, because nobody else has to do with it.
 
 use std::fmt;
 use std::path::PathBuf;
@@ -26,6 +29,7 @@ use std::time::Duration;
 
 use crate::arrangement::{Arrangement, Snap};
 use crate::edit::EditCommand;
+use crate::input::{InputDeviceInfo, InputStatus};
 use crate::instrument::InstrumentRef;
 use crate::midi::{MAX_MIDI_QUEUE, MidiEvent};
 use crate::mixer::{MAX_BUSES, MAX_TRACKS, StripId};
@@ -61,6 +65,13 @@ pub enum AudioCommand {
     },
     /// Looks for outputs that have been plugged in or out.
     ListOutputDevices,
+    /// Listens to an audio input, by its name, in place of the one that is open. `None` only closes
+    /// that.
+    SetInputDevice {
+        name: Option<String>,
+    },
+    /// Looks for audio inputs that have been plugged in or out.
+    ListInputDevices,
     /// Changes the arrangement in a way that can be undone.
     Edit(EditCommand),
     /// Takes back the last edit.
@@ -257,6 +268,8 @@ impl AudioCommand {
             | Self::SetBackend(_)
             | Self::SetOutputDevice { .. }
             | Self::ListOutputDevices
+            | Self::SetInputDevice { .. }
+            | Self::ListInputDevices
             | Self::SelectStrip { .. }
             | Self::ScanPlugins
             | Self::OpenPluginEditor { .. }
@@ -289,6 +302,8 @@ impl AudioCommand {
             | Self::SetBackend(_)
             | Self::SetOutputDevice { .. }
             | Self::ListOutputDevices
+            | Self::SetInputDevice { .. }
+            | Self::ListInputDevices
             | Self::SetMidiInputPort { .. }
             | Self::ScanPlugins
             | Self::OpenPluginEditor { .. }
@@ -461,6 +476,16 @@ pub struct Telemetry {
     pub midi_events_dropped: u32,
     pub buffer_frames: u32,
     pub sample_rate: u32,
+    /// Whether an audio input is open.
+    pub input_active: bool,
+    /// The level of the audio input before it gets to any track, whether one monitors it or not. It
+    /// falls slowly, like those of tracks.
+    pub input_peak: f32,
+    /// How many samples of the audio input were missing so far, and replaced by silence.
+    pub input_underruns: u32,
+    /// How many samples of the audio input got lost so far, because there was no room for them or
+    /// they were too old.
+    pub input_dropped: u32,
     /// The largest absolute sample value in the latest buffer.
     pub peak: f32,
     pub bpm: f64,
@@ -590,6 +615,14 @@ pub enum AudioEvent {
     },
     /// The names of all outputs of the backend in use.
     OutputDevicesListed(Vec<String>),
+    /// The audio input that is open now, if any. Sent when that changes.
+    InputDeviceChanged {
+        input: Option<InputStatus>,
+        /// Why it is not the one that was asked for, or not there any more.
+        problem: Option<String>,
+    },
+    /// All audio inputs.
+    InputDevicesListed(Vec<InputDeviceInfo>),
     /// The arrangement as it is now. Sent after every change.
     ArrangementChanged(Arrangement),
     /// Whether there is something to undo and to redo. Sent when that changes.
@@ -797,6 +830,10 @@ mod tests {
                 track_id: 1,
                 armed: true,
             },
+            AudioCommand::SetInputDevice {
+                name: Some("Microphone".into()),
+            },
+            AudioCommand::ListInputDevices,
             AudioCommand::SetTrackInstrument {
                 track_id: 1,
                 instrument: Some(InstrumentRef::Synth),

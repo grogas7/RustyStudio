@@ -10,9 +10,11 @@ use cpal::{
     BufferSize, ErrorKind, FromSample, SampleFormat, SizedSample, StreamConfig, SupportedBufferSize,
 };
 
+use trackrust_core::input::InputDeviceInfo;
 use trackrust_core::message::{BackendKind, DeviceInfo};
 
 use super::AudioError;
+use super::input::{CpalInput, InputBackend, list_input_devices};
 
 /// Fills an interleaved output buffer. Runs on the audio thread, so it must not
 /// allocate, lock, perform I/O or panic.
@@ -35,7 +37,7 @@ pub trait AudioBackend {
     fn device_info(&self) -> DeviceInfo;
 }
 
-/// Finds and opens the outputs of all backends.
+/// Finds and opens the outputs of all backends, and the inputs.
 pub(super) trait Backends {
     /// Opens an output by its name, or the default one.
     fn open(
@@ -46,6 +48,16 @@ pub(super) trait Backends {
 
     /// The names of all outputs. Empty if they cannot be found out.
     fn outputs(&self, kind: BackendKind) -> Vec<String>;
+
+    /// Finds an input by its name. It is supposed to use buffers of `buffer_frames`.
+    fn open_input(
+        &self,
+        name: &str,
+        buffer_frames: u32,
+    ) -> Result<Box<dyn InputBackend>, AudioError>;
+
+    /// All inputs. They do not depend on the backend of the output.
+    fn inputs(&self) -> Vec<InputDeviceInfo>;
 }
 
 /// Those of the computer.
@@ -75,9 +87,21 @@ impl Backends for SystemBackends {
             BackendKind::Asio => super::asio::driver_names(),
         }
     }
+
+    fn open_input(
+        &self,
+        name: &str,
+        buffer_frames: u32,
+    ) -> Result<Box<dyn InputBackend>, AudioError> {
+        Ok(Box::new(CpalInput::new(Some(name), buffer_frames)?))
+    }
+
+    fn inputs(&self) -> Vec<InputDeviceInfo> {
+        list_input_devices()
+    }
 }
 
-/// For tests and the like, where any output will do.
+/// For tests and the like, where any output will do, and there is no input.
 impl<F> Backends for F
 where
     F: Fn(BackendKind, Option<&str>) -> Result<Box<dyn AudioBackend>, AudioError>,
@@ -93,6 +117,14 @@ where
     fn outputs(&self, _: BackendKind) -> Vec<String> {
         Vec::new()
     }
+
+    fn open_input(&self, _: &str, _: u32) -> Result<Box<dyn InputBackend>, AudioError> {
+        Err(AudioError::InputNotFound)
+    }
+
+    fn inputs(&self) -> Vec<InputDeviceInfo> {
+        Vec::new()
+    }
 }
 
 pub(super) fn name_of(device: &cpal::Device) -> String {
@@ -101,8 +133,8 @@ pub(super) fn name_of(device: &cpal::Device) -> String {
         .map_or_else(|_| "unknown device".into(), |d| d.name().to_owned())
 }
 
-/// Adds a number to the names that were there before, because an output is chosen by its name.
-fn tell_apart(names: impl Iterator<Item = String>) -> Vec<String> {
+/// Adds a number to the names that were there before, because a device is chosen by its name.
+pub(super) fn tell_apart(names: impl Iterator<Item = String>) -> Vec<String> {
     let mut known: Vec<String> = Vec::new();
     for name in names {
         let numbered = (2..).map(|number| format!("{name} ({number})"));
@@ -127,7 +159,7 @@ fn find_output(host: &cpal::Host, name: &str) -> Result<cpal::Device, AudioError
 const PREFERRED_BUFFER_FRAMES: u32 = 256;
 
 /// Size of the preallocated buffer used to convert to formats other than `f32`.
-const CONVERSION_FRAMES: usize = 1024;
+pub(super) const CONVERSION_FRAMES: usize = 1024;
 
 /// How long to wait for a closed stream to hand its callback back.
 const CALLBACK_RETURN_TIMEOUT: Duration = Duration::from_secs(2);
@@ -376,7 +408,7 @@ pub fn render_converted<T: FromSample<f32>>(
 }
 
 /// An error callback. It may run on the audio thread, so it only sets a flag.
-fn flag_failure(failure: Arc<AtomicU8>) -> impl FnMut(cpal::Error) + Send + 'static {
+pub(super) fn flag_failure(failure: Arc<AtomicU8>) -> impl FnMut(cpal::Error) + Send + 'static {
     move |error| {
         if let Some(code) = failure_code(error.kind()) {
             failure.store(code, Ordering::Relaxed);
@@ -431,8 +463,8 @@ impl Drop for ReturnOnDrop {
     }
 }
 
-const FAILURE_NONE: u8 = 0;
-const FAILURE_DEVICE_LOST: u8 = 1;
+pub(super) const FAILURE_NONE: u8 = 0;
+pub(super) const FAILURE_DEVICE_LOST: u8 = 1;
 const FAILURE_OTHER: u8 = 2;
 
 /// Classifies an asynchronous stream error. `None` means that the stream plays on.
@@ -472,7 +504,7 @@ fn initial_buffer(supported: SupportedBufferSize) -> (BufferSize, u32) {
 /// Checking this matters on WASAPI: shared mode accepts any requested size without
 /// an error but keeps calling back once per device period (usually 10 ms), so the
 /// request would appear to succeed while changing nothing.
-fn supports_buffer(supported: SupportedBufferSize, frames: u32) -> bool {
+pub(super) fn supports_buffer(supported: SupportedBufferSize, frames: u32) -> bool {
     match supported {
         SupportedBufferSize::Range { min, max } => frames > 0 && (min..=max).contains(&frames),
         // Unknown until a stream is built with it.

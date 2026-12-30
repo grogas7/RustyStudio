@@ -9,6 +9,7 @@ pub mod automation;
 pub mod edit;
 pub mod error;
 pub mod files;
+pub mod input;
 pub mod instrument;
 pub mod master;
 pub mod message;

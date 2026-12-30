@@ -95,6 +95,7 @@ fn run_window(path: Option<PathBuf>) -> Result<(), TrackRustError> {
         output: settings.output_device.clone(),
         buffer_frames: settings.buffer_frames,
         midi_input: settings.midi_input.clone(),
+        audio_input: None,
         preferences: settings.preferences(),
         recovery: folders.as_ref().map(AppFolders::recovery),
         plugin_cache: folders.as_ref().map(AppFolders::plugin_cache),

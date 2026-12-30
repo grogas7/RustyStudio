@@ -1,6 +1,7 @@
 //! Owns the arrangement with its audio and plugins, and keeps a [`PlaybackEngine`] playing it
 //! on the chosen device.
 
+mod input;
 mod leaving;
 mod project;
 mod recording;
@@ -14,6 +15,7 @@ use trackrust_core::arrangement::{Arrangement, Clip, Track, peaks, samples_to_be
 use trackrust_core::automation::AutomationTarget;
 use trackrust_core::edit::EditCommand;
 use trackrust_core::error::TrackRustError;
+use trackrust_core::input::InputStatus;
 use trackrust_core::instrument::{InstrumentControl, InstrumentProcessor, InstrumentRef};
 use trackrust_core::master::Master;
 use trackrust_core::message::{
@@ -33,6 +35,7 @@ use super::backend::{Backends, SystemBackends};
 use super::tone::test_tone;
 use super::{AudioBackend, AudioCallback, AudioError, PlaybackEngine, load_wav};
 use crate::midi::MidiInputs;
+use input::AudioInput;
 use leaving::Leaving;
 use project::{OpenProject, initial_arrangement};
 use recording::Take;
@@ -92,6 +95,7 @@ pub struct Player {
     /// Plugins and instruments share these.
     next_instance: u64,
     midi: MidiInputs,
+    input: AudioInput,
     /// What has been recorded so far, while recording.
     take: Option<Take>,
     /// See [`take_problem`](Self::take_problem).
@@ -99,6 +103,15 @@ pub struct Player {
     project: OpenProject,
     backends: Box<dyn Backends>,
     load_plugin: Box<LoadPlugin>,
+}
+
+/// What has happened to the audio input.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AudioInputChange {
+    /// The one that is open now.
+    pub input: Option<InputStatus>,
+    /// Why it is not the one that was asked for, or not there any more.
+    pub problem: Option<String>,
 }
 
 /// An instrument in use.
@@ -163,6 +176,7 @@ impl Player {
             next_source_id: 1,
             next_instance: 1,
             midi: MidiInputs::new(midi_sender),
+            input: AudioInput::default(),
             take: None,
             problem: None,
             project: OpenProject::default(),
@@ -223,6 +237,13 @@ impl Player {
         {
             return Err(AudioError::DriverNotChanged(error.to_string()));
         }
+        result
+    }
+
+    /// See [`AudioBackend::set_buffer_size`].
+    pub fn set_buffer_size(&mut self, frames: u32) -> Result<(), AudioError> {
+        let result = self.engine.set_buffer_size(frames);
+        self.fit_input();
         result
     }
 
@@ -766,6 +787,7 @@ impl Player {
     /// have changed.
     pub fn update(&mut self) -> Vec<StripId> {
         self.sync();
+        self.update_input();
         // Usually there is nothing left to do, unless a queue was full.
         self.send_instrument_params();
         self.drop_unused_audio();
@@ -936,6 +958,16 @@ impl Player {
     /// The plugins move along. If one of them cannot run at the new sample rate, that is an
     /// error too, and it is removed.
     fn switch(&mut self, backend: BackendKind, output: Option<&str>) -> Result<(), AudioError> {
+        let result = self.switch_output(backend, output);
+        self.fit_input();
+        result
+    }
+
+    fn switch_output(
+        &mut self,
+        backend: BackendKind,
+        output: Option<&str>,
+    ) -> Result<(), AudioError> {
         // Close the old stream first: the new device may be the same hardware, and
         // only one ASIO driver can be loaded at a time.
         let old_info = self.engine.device_info();
@@ -1120,11 +1152,13 @@ mod tests {
 
     use super::StripId::{Bus as OnBus, Track as OnTrack};
     use super::*;
+    use crate::audio::input::{InputBackend, InputCallback};
     use std::collections::BTreeSet;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::thread;
     use trackrust_core::edit::{Clipboard, EditError};
+    use trackrust_core::input::InputDeviceInfo;
     use trackrust_core::instrument::synth::{
         ATTACK, CUTOFF, DECAY, GAIN, RELEASE, RESONANCE, WAVEFORM,
     };
@@ -2801,6 +2835,72 @@ mod tests {
     struct FakeOutputs {
         outputs: &'static [(&'static str, u32)],
         running: Running,
+        input: RunningInput,
+    }
+
+    /// An input that delivers what a test wants. It only supports 8 kHz.
+    struct FakeInput {
+        name: String,
+        buffer_frames: u32,
+        running: RunningInput,
+    }
+
+    /// What the test and the running [`FakeInput`] share.
+    #[derive(Clone, Default)]
+    struct RunningInput {
+        callback: Arc<Mutex<Option<InputCallback>>>,
+        is_lost: Arc<AtomicBool>,
+        /// The names and buffer sizes of all inputs that were started so far.
+        started: Arc<Mutex<Vec<(String, u32)>>>,
+    }
+
+    impl RunningInput {
+        /// Delivers a buffer. Both channels are the same.
+        fn deliver(&self, samples: &[f32]) {
+            let buffer: Vec<f32> = samples.iter().flat_map(|s| [*s, *s]).collect();
+            let mut callback = self.callback.lock().unwrap();
+            callback.as_mut().expect("listening")(&buffer);
+        }
+
+        fn is_listening(&self) -> bool {
+            self.callback.lock().unwrap().is_some()
+        }
+
+        fn started(&self) -> usize {
+            self.started.lock().unwrap().len()
+        }
+    }
+
+    impl InputBackend for FakeInput {
+        fn start(&mut self, wanted: u32, callback: InputCallback) -> Result<(), AudioError> {
+            if wanted != 8_000 {
+                let default = 8_000;
+                return Err(AudioError::InputSampleRateNotSupported { wanted, default });
+            }
+            let mut running = self.running.callback.lock().unwrap();
+            assert!(running.is_none(), "the previous one is still listening");
+            *running = Some(callback);
+            let start = (self.name.clone(), self.buffer_frames);
+            self.running.started.lock().unwrap().push(start);
+            Ok(())
+        }
+        fn stop(&mut self) {
+            *self.running.callback.lock().unwrap() = None;
+        }
+        fn device_info(&self) -> InputDeviceInfo {
+            InputDeviceInfo {
+                name: self.name.clone(),
+                channels: 2,
+                default_sample_rate: 8_000,
+            }
+        }
+        fn buffer_frames(&self) -> u32 {
+            self.buffer_frames
+        }
+        fn failure(&self) -> Option<AudioError> {
+            let is_lost = self.running.is_lost.load(Ordering::Relaxed);
+            is_lost.then_some(AudioError::InputNotFound)
+        }
     }
 
     impl Backends for FakeOutputs {
@@ -2821,11 +2921,37 @@ mod tests {
             let names = self.outputs.iter().map(|(name, _)| (*name).to_owned());
             names.collect()
         }
+
+        fn open_input(
+            &self,
+            name: &str,
+            buffer_frames: u32,
+        ) -> Result<Box<dyn InputBackend>, AudioError> {
+            if !["Microphone", "Line"].contains(&name) {
+                return Err(AudioError::InputNotFound);
+            }
+            Ok(Box::new(FakeInput {
+                name: name.to_owned(),
+                buffer_frames,
+                running: self.input.clone(),
+            }))
+        }
+
+        fn inputs(&self) -> Vec<InputDeviceInfo> {
+            let info = |name| self.open_input(name, 0).unwrap().device_info();
+            ["Microphone", "Line"].map(info).into()
+        }
     }
 
     /// Speakers at 8 kHz, headphones at the same rate, an interface at 16 kHz, and a device that
     /// does not start.
     fn player_with_outputs() -> Fixture {
+        player_with_inputs().0
+    }
+
+    /// The same, together with the control over its inputs.
+    fn player_with_inputs() -> (Fixture, RunningInput) {
+        let input = RunningInput::default();
         let mut fixture = player(&[8_000]);
         fixture.player.backends = Box::new(FakeOutputs {
             outputs: &[
@@ -2835,8 +2961,115 @@ mod tests {
                 ("Broken", 1),
             ],
             running: Arc::clone(&fixture.running),
+            input: input.clone(),
         });
-        fixture
+        (fixture, input)
+    }
+
+    /// The input stays as it is when only the output changes, and otherwise follows it.
+    #[test]
+    fn the_input_is_only_opened_again_if_it_has_to_be() {
+        let (mut fixture, input) = player_with_inputs();
+        fixture.player.select_input(Some("Microphone")).unwrap();
+        let started = |expected: &[(&str, u32)]| {
+            let started = input.started.lock().unwrap();
+            let started: Vec<_> = started
+                .iter()
+                .map(|(name, size)| (&**name, *size))
+                .collect();
+            assert_eq!(started, expected);
+        };
+        started(&[("Microphone", 100)]);
+        fixture.player.take_input_change().unwrap();
+
+        // The same queue goes on with another output. What was in it is too old by then.
+        input.deliver(&[0.9; 100]);
+        fixture.player.set_output(Some("Headphones")).unwrap();
+        started(&[("Microphone", 100)]);
+        input.deliver(&[0.5; 100]);
+        let now = fixture.run();
+        assert_eq!((now.input_peak, now.input_underruns), (0.5, 0));
+        assert_eq!(fixture.player.take_input_change(), None);
+        // Neither does an output that does not work make a difference.
+        fixture.player.set_output(Some("Broken")).unwrap_err();
+        started(&[("Microphone", 100)]);
+        input.deliver(&[0.25; 100]);
+
+        // This one has a sample rate that the input does not support.
+        fixture.player.set_output(Some("Interface")).unwrap();
+        assert!(!input.is_listening());
+        let change = fixture.player.take_input_change().unwrap();
+        assert_eq!(change.input, None);
+        let problem = change.problem.unwrap();
+        assert!(problem.contains("8000 Hz") && problem.contains("16000 Hz"));
+        assert!(!fixture.run().input_active);
+        // It comes back with an output that fits.
+        fixture.player.set_output(None).unwrap();
+        started(&[("Microphone", 100); 2]);
+        let change = fixture.player.take_input_change().unwrap();
+        assert_eq!(
+            (change.input.unwrap().buffer_frames, change.problem),
+            (100, None)
+        );
+        input.deliver(&[0.5; 100]);
+    }
+
+    #[test]
+    fn another_input_takes_over_during_playback() {
+        let (mut fixture, input) = player_with_inputs();
+        fixture.player.select_input(Some("Microphone")).unwrap();
+        fixture.play();
+        fixture.run();
+        for name in ["Line", "Microphone", "Line"] {
+            // Faster than the audio callback can follow.
+            fixture.player.select_input(Some(name)).unwrap();
+        }
+        assert_eq!(input.started(), 4);
+        let before = fixture.player.engine().position();
+        fixture.settle();
+        input.deliver(&[0.5; 100]);
+        let now = fixture.run();
+        assert_eq!(now.input_peak, 0.5);
+        assert_eq!((now.position, now.playing), (before + 400, true));
+        assert_eq!(fixture.player.input_status().unwrap().name, "Line");
+        let change = fixture.player.take_input_change().unwrap();
+        assert_eq!(change.input.unwrap().name, "Line");
+    }
+
+    #[test]
+    fn inputs_that_are_not_there_leave_none() {
+        let (mut fixture, input) = player_with_inputs();
+        fixture.player.select_input(Some("Microphone")).unwrap();
+        let error = fixture.player.select_input(Some("Gone")).unwrap_err();
+        assert_eq!(error, AudioError::InputNotFound);
+        assert!(!input.is_listening());
+        let change = fixture.player.take_input_change().unwrap();
+        assert_eq!(change.problem, Some(error.to_string()));
+        // It is not looked for again.
+        fixture.player.set_output(Some("Headphones")).unwrap();
+        assert_eq!(fixture.player.take_input_change(), None);
+
+        // Unplugged while in use.
+        fixture.player.select_input(Some("Microphone")).unwrap();
+        fixture.player.take_input_change().unwrap();
+        fixture.player.update();
+        assert_eq!(fixture.player.take_input_change(), None);
+        input.is_lost.store(true, Ordering::Relaxed);
+        fixture.player.update();
+        let change = fixture.player.take_input_change().unwrap();
+        assert_eq!(
+            (change.input, change.problem),
+            (None, Some(error.to_string()))
+        );
+        assert!(!fixture.run().input_active);
+
+        // Without an output, there is no sample rate for it.
+        let nothing = Box::new(|_: BackendKind, _: Option<&str>| Err(AudioError::DeviceNotFound));
+        let mut player = Player::with_backends(telemetry_channel().0, nothing);
+        assert_eq!(
+            player.select_input(Some("Microphone")),
+            Err(AudioError::DeviceNotFound)
+        );
     }
 
     #[test]

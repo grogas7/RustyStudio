@@ -5,6 +5,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use trackrust_core::error::TrackRustError;
+use trackrust_core::input::InputStatus;
 use trackrust_core::message::{
     AudioCommand, AudioEvent, BackendKind, CommandReceiver, EventSender, Preferences,
     ProjectStatus, TelemetryWriter,
@@ -17,7 +18,7 @@ use trackrust_core::plugin::{
 use trackrust_core::project::PROJECT_EXTENSION;
 use trackrust_core::recovery::Recovery;
 
-use super::{AudioBackend, AudioError, CallbackMeter, Player, PluginStatus};
+use super::{AudioBackend, AudioError, AudioInputChange, CallbackMeter, Player, PluginStatus};
 
 /// How often to let plugins and drivers do their work on the control thread. Commands do
 /// not wait for this.
@@ -40,6 +41,8 @@ pub struct StartOptions {
     /// The size of the buffer that the user prefers for this backend.
     pub buffer_frames: Option<u32>,
     pub midi_input: Option<String>,
+    /// The name of the audio input that the user prefers.
+    pub audio_input: Option<String>,
     pub preferences: Preferences,
     /// The folder for autosaved copies. Without one, nothing is autosaved.
     pub recovery: Option<PathBuf>,
@@ -181,10 +184,18 @@ impl Control {
         {
             self.report(error);
         }
+        if let Some(input) = &options.audio_input
+            && let Err(error) = self.player.select_input(Some(input))
+        {
+            let _ = self.player.take_input_change();
+            let problem = format!("Not using {input}: {error}");
+            self.announce_input(None, Some(problem));
+        }
         // The user has not done anything yet.
         self.player.clear_history();
         self.player.set_unchanged();
         self.announce_device();
+        self.announce_inputs();
         self.announce_changes();
         self.update_midi();
         // Also if there are none.
@@ -255,7 +266,7 @@ impl Control {
             .filter(|_| label.is_none() || self.player.backend() == preferred)
             .filter(|frames| *frames != self.player.engine().device_info().buffer_size);
         if let Some(frames) = frames
-            && let Err(error) = self.player.engine_mut().set_buffer_size(frames)
+            && let Err(error) = self.player.set_buffer_size(frames)
         {
             report(format!("Not using a buffer of {frames} frames: {error}"));
         }
@@ -273,6 +284,7 @@ impl Control {
             self.announce_scan();
         }
         self.update_midi();
+        self.update_input();
         if let Err(error) = self.player.update_recording() {
             self.report(error);
         }
@@ -295,6 +307,24 @@ impl Control {
         if let Err(error) = result {
             self.report(error);
         }
+    }
+
+    /// Tells the UI what has happened to the audio input, for whatever reason.
+    fn update_input(&mut self) {
+        if let Some(AudioInputChange { input, problem }) = self.player.take_input_change() {
+            self.announce_input(input, problem);
+        }
+    }
+
+    fn announce_input(&self, input: Option<InputStatus>, problem: Option<String>) {
+        if let Some(problem) = &problem {
+            self.emit(AudioEvent::Error(problem.clone()));
+        }
+        self.emit(AudioEvent::InputDeviceChanged { input, problem });
+    }
+
+    fn announce_inputs(&self) {
+        self.emit(AudioEvent::InputDevicesListed(self.player.inputs()));
     }
 
     fn announce_midi_inputs(&self) {
@@ -339,7 +369,7 @@ impl Control {
         }
         let result = match command {
             AudioCommand::SetBufferSize(frames) => {
-                let result = self.player.engine_mut().set_buffer_size(frames);
+                let result = self.player.set_buffer_size(frames);
                 self.announce_device();
                 result
             }
@@ -358,6 +388,15 @@ impl Control {
             }
             AudioCommand::ListOutputDevices => {
                 self.announce_outputs();
+                Ok(())
+            }
+            AudioCommand::SetInputDevice { name } => {
+                // Reported by `update_input`, like everything else about the input.
+                let _ = self.player.select_input(name.as_deref());
+                Ok(())
+            }
+            AudioCommand::ListInputDevices => {
+                self.announce_inputs();
                 Ok(())
             }
             AudioCommand::Edit(command) => self.player.edit(&command),
@@ -535,6 +574,7 @@ impl Control {
             },
         };
         self.announce_changes();
+        self.update_input();
         if let Err(error) = result {
             self.report(error);
         }
@@ -719,6 +759,7 @@ mod tests {
             buffer_frames: Some(1),
             meter: None,
             midi_input: Some("Nobody's keyboard".into()),
+            audio_input: Some("Nobody's microphone".into()),
             preferences: Preferences::default(),
             recovery: Some(folder.join("recovery")),
             plugin_cache: None,
@@ -731,7 +772,12 @@ mod tests {
                 _ => None,
             })
             .collect();
-        for text in ["Nonsense", "no audio output device", "Nobody's keyboard"] {
+        for text in [
+            "Nonsense",
+            "no audio output device",
+            "Nobody's keyboard",
+            "Nobody's microphone",
+        ] {
             assert!(errors.iter().any(|error| error.contains(text)), "{text}");
         }
         assert!(

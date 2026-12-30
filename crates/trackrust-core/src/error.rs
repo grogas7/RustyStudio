@@ -91,7 +91,7 @@ impl From<io::Error> for TrackRustError {
     }
 }
 
-/// Everything that can go wrong in the audio output layer, which carries out all commands of the
+/// Everything that can go wrong in the audio layer, which carries out all commands of the
 /// user. Part of `trackrust-io`, but here, so that [`TrackRustError`] can contain it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AudioError {
@@ -103,6 +103,17 @@ pub enum AudioError {
     DriverNotChanged(String),
     /// The output stream could not be built, started or kept running.
     StreamError(String),
+    /// The audio input that was asked for is not there, or was disconnected.
+    InputNotFound,
+    /// The audio input does not run at the sample rate of the output, and there is no resampling.
+    InputSampleRateNotSupported {
+        /// The sample rate of the output.
+        wanted: u32,
+        /// The one that the input is set to.
+        default: u32,
+    },
+    /// The audio input could not be opened, or kept running.
+    InputError(String),
     /// The device does not support the requested buffer size.
     BufferSizeNotSupported {
         frames: u32,
@@ -135,6 +146,13 @@ impl fmt::Display for AudioError {
                  Another device has to be chosen in the ASIO control panel of the driver"
             ),
             Self::StreamError(reason) => write!(f, "audio stream error: {reason}"),
+            Self::InputNotFound => write!(f, "the audio input is not connected"),
+            Self::InputSampleRateNotSupported { wanted, default } => write!(
+                f,
+                "the audio input runs at {default} Hz and does not support the {wanted} Hz of the \
+                 output. Set both to the same sample rate in the settings of the system"
+            ),
+            Self::InputError(reason) => write!(f, "audio input error: {reason}"),
             Self::BufferSizeNotSupported { frames } => {
                 write!(f, "the device does not support a buffer of {frames} frames")
             }
@@ -167,6 +185,9 @@ impl Error for AudioError {
             | Self::NothingArmed
             | Self::OutputNotFound
             | Self::DriverNotChanged(_)
+            | Self::InputNotFound
+            | Self::InputSampleRateNotSupported { .. }
+            | Self::InputError(_)
             | Self::MidiError(_) => None,
         }
     }

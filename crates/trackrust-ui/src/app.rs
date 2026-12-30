@@ -1029,6 +1029,8 @@ impl ViewState {
             | AudioEvent::ProjectSaved
             | AudioEvent::ProjectChanged(_)
             | AudioEvent::RecoveryFound(_) => {}
+            // There is nothing to choose an input with yet.
+            AudioEvent::InputDeviceChanged { .. } | AudioEvent::InputDevicesListed(_) => {}
         }
     }
 }

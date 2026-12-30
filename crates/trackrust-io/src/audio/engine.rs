@@ -7,6 +7,15 @@
 //! What to play comes as an [`ArrangementSnapshot`]. The [`mixer`](trackrust_core::mixer)
 //! module explains how snapshots are exchanged and why the audio thread never drops one.
 //!
+//! # Audio input
+//!
+//! The samples of the audio input come through a queue as well, see [`input`](super::input). The
+//! callback takes as many as it needs for each block, whether any track wants to hear them or not, so
+//! that the level is always known and nothing piles up. The end of the queue belongs to what the
+//! callback borrows from the engine, so it survives when only the output is opened again. When there is
+//! another input, the engine sends the new end to the callback, which sends the old one back. It is
+//! dropped here, because that frees memory.
+//!
 //! # Recording MIDI
 //!
 //! The callback takes what the MIDI input has sent since its last run, plays it, and passes it
@@ -31,7 +40,7 @@ use trackrust_core::midi::MidiEvent;
 use trackrust_core::mixer::{ArrangementSnapshot, MAX_BLOCK_FRAMES, StripId, Transport};
 use trackrust_core::plugin::PluginProcessor;
 
-use super::{AudioBackend, AudioError};
+use super::{AudioBackend, AudioError, InputReceiver};
 
 /// How long to wait for a closed stream to hand back what it was lent.
 const RETURN_TIMEOUT: Duration = Duration::from_secs(2);
@@ -47,6 +56,9 @@ const RETIRED_SNAPSHOTS: usize = 2;
 /// room for the end of a recording.
 const RESERVED_FOR_MARKS: usize = 16;
 
+/// How long the level display of the audio input takes to fall from full scale to zero.
+const LEVEL_FALL_SECONDS: f32 = 0.4;
+
 type Snapshot = Arc<ArrangementSnapshot>;
 
 /// Plays an arrangement at the device sample rate.
@@ -59,6 +71,9 @@ pub struct PlaybackEngine {
     /// Snapshots that are not in use any more. They wait here for the owner of the plugins
     /// that are in them.
     retired: Vec<Snapshot>,
+    /// The next audio input, or that there is to be none any more, until the audio callback has room
+    /// for it.
+    next_input: Option<Option<InputReceiver>>,
     recorded: RecordingReceiver,
 }
 
@@ -67,6 +82,8 @@ struct StreamLink {
     commands: RtCommandSender,
     new_snapshots: rtrb::Producer<Snapshot>,
     retired_snapshots: rtrb::Consumer<Snapshot>,
+    new_inputs: rtrb::Producer<Option<InputReceiver>>,
+    retired_inputs: rtrb::Consumer<Option<InputReceiver>>,
     returned: mpsc::Receiver<Loan>,
 }
 
@@ -75,6 +92,10 @@ struct Loan {
     telemetry: TelemetryWriter,
     snapshot: Snapshot,
     midi: MidiInputReceiver,
+    /// What the audio input sends, if there is one.
+    input: Option<InputReceiver>,
+    /// Its level, for display.
+    input_level: f32,
     recorded: RecordingSender,
     /// The track or bus whose plugin is part of the telemetry. Not a part of the snapshot, so
     /// that choosing another one does not take a new one.
@@ -134,6 +155,35 @@ impl Loan {
         } else {
             self.midi.count_dropped();
         }
+    }
+
+    /// Fills a block with what the audio input has sent, and measures it. Returns nothing if there is no
+    /// input.
+    fn receive_input<'a>(&mut self, block: &'a mut [f32], sample_rate: u32) -> &'a [f32] {
+        let Some(input) = &mut self.input else {
+            self.input_level = 0.0;
+            return &[];
+        };
+        input.receive(block);
+        let fall = block.len() as f32 / (LEVEL_FALL_SECONDS * sample_rate.max(1) as f32);
+        let level = (self.input_level - fall).max(0.0);
+        self.input_level = block.iter().fold(level, |peak, s| peak.max(s.abs()));
+        block
+    }
+
+    fn telemetry(&mut self, state: &State, peak: f32) {
+        let Some(snapshot) = Arc::get_mut(&mut self.snapshot) else {
+            return;
+        };
+        let input = self.input.as_ref();
+        self.telemetry.write(Telemetry {
+            midi_events_dropped: self.midi.dropped(),
+            input_active: input.is_some_and(InputReceiver::is_connected),
+            input_peak: self.input_level,
+            input_underruns: input.map_or(0, InputReceiver::underruns),
+            input_dropped: input.map_or(0, InputReceiver::dropped),
+            ..state.telemetry(peak, snapshot, self.selected)
+        });
     }
 
     fn report(&mut self, recorded: Recorded) {
@@ -198,12 +248,12 @@ impl State {
         }
     }
 
+    /// All but what is about the inputs, see [`Loan::telemetry`].
     fn telemetry(
         &self,
         peak: f32,
         snapshot: &mut ArrangementSnapshot,
         selected: Option<StripId>,
-        midi_events_dropped: u32,
     ) -> Telemetry {
         let (bpm, track_count) = (snapshot.bpm(), snapshot.track_count());
         let bus_count = snapshot.bus_count();
@@ -218,7 +268,6 @@ impl State {
             looping: self.looping.load(Ordering::Relaxed),
             recording: self.recording.load(Ordering::Relaxed),
             midi_input_active: self.midi_open.load(Ordering::Relaxed),
-            midi_events_dropped,
             buffer_frames: self.buffer_frames.load(Ordering::Relaxed),
             sample_rate: self.sample_rate.load(Ordering::Relaxed),
             peak,
@@ -234,6 +283,7 @@ impl State {
             params: plugin
                 .map(|(_, plugin)| plugin.params())
                 .unwrap_or_default(),
+            ..Telemetry::default()
         }
     }
 }
@@ -255,11 +305,14 @@ impl PlaybackEngine {
                 telemetry,
                 snapshot: Arc::new(snapshot),
                 midi,
+                input: None,
+                input_level: 0.0,
                 recorded: recording,
                 selected: None,
             }),
             stream: None,
             retired: Vec::new(),
+            next_input: None,
             recorded,
         };
         engine.device_changed();
@@ -276,19 +329,27 @@ impl PlaybackEngine {
         })?;
         // Forgets what was played while nobody could hear it. That may include the end of a note.
         while loan.midi.receive().is_some() {}
+        if let Some(input) = &mut loan.input {
+            input.clear();
+        }
         loan.apply(&self.state, RtCommand::ReleaseNotes);
         let (commands, command_receiver) = rt_command_channel();
         let (new_snapshots, new_receiver) = rtrb::RingBuffer::new(NEW_SNAPSHOTS);
         let (retired_sender, retired_snapshots) = rtrb::RingBuffer::new(RETIRED_SNAPSHOTS);
+        let (new_inputs, input_receiver) = rtrb::RingBuffer::new(1);
+        let (retired_input_sender, retired_inputs) = rtrb::RingBuffer::new(1);
         let (return_to, returned) = mpsc::channel();
         let mut callback = EngineCallback {
             state: Arc::clone(&self.state),
             commands: command_receiver,
             new_snapshots: new_receiver,
             retired_snapshots: retired_sender,
+            new_inputs: input_receiver,
+            retired_inputs: retired_input_sender,
             loan: Some(loan),
             return_to,
             channels: usize::from(self.device.device_info().channels).max(1),
+            input: vec![0.0; MAX_BLOCK_FRAMES],
             master: vec![0.0; MAX_BLOCK_FRAMES * 2],
         };
 
@@ -299,6 +360,8 @@ impl PlaybackEngine {
             commands,
             new_snapshots,
             retired_snapshots,
+            new_inputs,
+            retired_inputs,
             returned,
         });
         if result.is_err() {
@@ -351,6 +414,39 @@ impl PlaybackEngine {
     pub fn set_midi_open(&mut self, open: bool) {
         self.state.midi_open.store(open, Ordering::Relaxed);
         self.publish();
+    }
+
+    /// Plays what another audio input sends from now on, or `None`. The stream of the previous one should
+    /// be closed already. Playback is not interrupted.
+    ///
+    /// Tests can keep the other end of the queue, and [inject](super::InputSender::inject) samples in
+    /// place of a device.
+    pub fn set_input(&mut self, input: Option<InputReceiver>) {
+        self.next_input = Some(input);
+        self.update_input();
+    }
+
+    /// Goes on with the exchange of the audio input. To be called regularly.
+    pub fn update_input(&mut self) {
+        if let Some(stream) = &mut self.stream {
+            // Dropped here, and not on the audio thread.
+            while stream.retired_inputs.pop().is_ok() {}
+        }
+        let Some(input) = self.next_input.take() else {
+            return;
+        };
+        match (&mut self.stream, &mut self.loan) {
+            (Some(stream), _) => {
+                if let Err(rtrb::PushError::Full(input)) = stream.new_inputs.push(input) {
+                    self.next_input = Some(input);
+                }
+            }
+            (None, Some(loan)) => {
+                loan.input = input;
+                self.publish();
+            }
+            (None, None) => self.next_input = Some(input),
+        }
     }
 
     /// Whether the audio callback has picked up the last snapshot, so that
@@ -471,6 +567,7 @@ impl PlaybackEngine {
         }
         self.collect_retired();
         self.stream = None;
+        self.update_input();
         self.publish();
     }
 
@@ -491,12 +588,9 @@ impl PlaybackEngine {
 
     /// Publishes telemetry, unless a stream is open and its callback does so.
     fn publish(&mut self) {
-        if let Some(loan) = &mut self.loan
-            && let Some(snapshot) = Arc::get_mut(&mut loan.snapshot)
-        {
-            let dropped = loan.midi.dropped();
-            let telemetry = self.state.telemetry(0.0, snapshot, loan.selected, dropped);
-            loan.telemetry.write(telemetry);
+        if let Some(loan) = &mut self.loan {
+            loan.input_level = 0.0;
+            loan.telemetry(&self.state, 0.0);
         }
     }
 }
@@ -520,44 +614,51 @@ struct EngineCallback {
     commands: RtCommandReceiver,
     new_snapshots: rtrb::Consumer<Snapshot>,
     retired_snapshots: rtrb::Producer<Snapshot>,
+    new_inputs: rtrb::Consumer<Option<InputReceiver>>,
+    retired_inputs: rtrb::Producer<Option<InputReceiver>>,
     /// Only `None` while being dropped.
     loan: Option<Loan>,
     return_to: mpsc::Sender<Loan>,
     channels: usize,
+    /// The current block of the audio input. Mono.
+    input: Vec<f32>,
     /// The sum of all tracks. Interleaved stereo.
     master: Vec<f32>,
 }
 
 impl EngineCallback {
-    /// Applies pending commands, snapshots and MIDI events, renders the arrangement to `out`
+    /// Applies pending commands, snapshots, inputs and MIDI events, renders the arrangement to `out`
     /// and publishes telemetry.
     ///
     /// Runs on the audio thread: it does not allocate, lock, perform I/O or panic.
     fn process(&mut self, out: &mut [f32]) {
         self.drain_commands();
         self.swap_snapshot();
+        self.swap_input();
         let state = &*self.state;
         let Some(loan) = &mut self.loan else {
             return out.fill(0.0);
         };
         loan.receive_midi(state);
-        let Loan {
-            telemetry,
-            snapshot,
-            midi,
-            selected,
-            ..
-        } = loan;
-        // The reference is always there, see `swap`.
-        let Some(snapshot) = Arc::get_mut(snapshot) else {
-            return out.fill(0.0);
-        };
+        if let Some(input) = &mut loan.input {
+            input.skip_old(out.len() / self.channels);
+        }
+        let sample_rate = state.sample_rate.load(Ordering::Relaxed);
         let mut peak = 0.0_f32;
 
         for block in out.chunks_mut(MAX_BLOCK_FRAMES * self.channels) {
-            // At most MAX_BLOCK_FRAMES, so the slice is always there.
+            // At most MAX_BLOCK_FRAMES, so the slices are always there.
             let frames = block.len().div_ceil(self.channels);
-            let Some(master) = self.master.get_mut(..frames * 2) else {
+            let (Some(input), Some(master)) = (
+                self.input.get_mut(..frames),
+                self.master.get_mut(..frames * 2),
+            ) else {
+                block.fill(0.0);
+                continue;
+            };
+            loan.receive_input(input, sample_rate);
+            // The reference is always there, see `swap`.
+            let Some(snapshot) = Arc::get_mut(&mut loan.snapshot) else {
                 block.fill(0.0);
                 continue;
             };
@@ -568,7 +669,23 @@ impl EngineCallback {
                 write_stereo(sides, frame);
             }
         }
-        telemetry.write(state.telemetry(peak, snapshot, *selected, midi.dropped()));
+        loan.telemetry(state, peak);
+    }
+
+    /// Listens to another audio input if there is one, and hands the previous one back in the same way
+    /// as a snapshot.
+    fn swap_input(&mut self) {
+        let Some(loan) = &mut self.loan else {
+            return;
+        };
+        if self.retired_inputs.is_full() {
+            return;
+        }
+        if let Ok(new) = self.new_inputs.pop() {
+            let old = std::mem::replace(&mut loan.input, new);
+            // There is room, so this neither fails nor drops it.
+            let _ = self.retired_inputs.push(old);
+        }
     }
 
     /// Puts a waiting snapshot into use and hands the previous one back, so that the control
@@ -609,6 +726,7 @@ impl Drop for EngineCallback {
         // Commands and snapshots sent just before the stream closed still count.
         self.drain_commands();
         self.swap_snapshot();
+        self.swap_input();
         if let Some(mut loan) = self.loan.take() {
             if let Some(snapshot) = Arc::get_mut(&mut loan.snapshot) {
                 snapshot.stop_plugins();
