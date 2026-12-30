@@ -64,3 +64,81 @@ pub struct InputStatus {
     /// How many frames the device delivers at a time. Zero if it does not say.
     pub buffer_frames: u32,
 }
+
+/// By how much recordings of the audio input are to be moved, so that they fit to what was heard.
+///
+/// This is only a setting so far. Recording audio is the second part of milestone M9, and nothing
+/// uses this before that.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub enum LatencyCompensation {
+    /// By an estimate, see [`estimated_latency_ms`].
+    #[default]
+    Auto,
+    /// By as many milliseconds as the user has measured.
+    Manual(f32),
+}
+
+impl LatencyCompensation {
+    /// The most that can be entered, in milliseconds.
+    pub const MAX_MS: f32 = 1_000.0;
+
+    /// The setting with a value that makes sense. It may come from a file.
+    pub fn limited(self) -> Self {
+        match self {
+            // A comparison with NaN is never true.
+            Self::Manual(ms) if ms >= 0.0 => Self::Manual(ms.min(Self::MAX_MS)),
+            Self::Manual(_) => Self::Manual(0.0),
+            Self::Auto => Self::Auto,
+        }
+    }
+
+    /// The compensation in milliseconds, given the `estimate`.
+    pub fn milliseconds(self, estimate: f32) -> f32 {
+        match self {
+            Self::Auto => estimate,
+            Self::Manual(ms) => ms,
+        }
+    }
+}
+
+/// How long it takes from the input to the output, in milliseconds: one buffer of each.
+///
+/// The devices and their drivers add some more, but do not say how much. So the actual latency is
+/// always longer than this.
+pub fn estimated_latency_ms(input_frames: u32, output_frames: u32, sample_rate: u32) -> f32 {
+    if sample_rate == 0 {
+        return 0.0;
+    }
+    let frames = f64::from(input_frames) + f64::from(output_frames);
+    (frames / f64::from(sample_rate) * 1000.0) as f32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_estimate_is_one_buffer_of_each_device() {
+        assert_eq!(estimated_latency_ms(480, 480, 48_000), 20.0);
+        assert_eq!(estimated_latency_ms(441, 882, 44_100), 30.0);
+        assert_eq!(estimated_latency_ms(0, 480, 48_000), 10.0);
+        assert_eq!(estimated_latency_ms(480, 480, 0), 0.0);
+        // Does not overflow.
+        assert!(estimated_latency_ms(u32::MAX, u32::MAX, 1).is_finite());
+    }
+
+    #[test]
+    fn the_user_can_replace_the_estimate() {
+        assert_eq!(LatencyCompensation::default().milliseconds(20.0), 20.0);
+        assert_eq!(LatencyCompensation::Manual(7.5).milliseconds(20.0), 7.5);
+        for (ms, expected) in [
+            (7.5, 7.5),
+            (-1.0, 0.0),
+            (f32::NAN, 0.0),
+            (f32::INFINITY, LatencyCompensation::MAX_MS),
+        ] {
+            let limited = LatencyCompensation::Manual(ms).limited();
+            assert_eq!(limited, LatencyCompensation::Manual(expected));
+        }
+    }
+}

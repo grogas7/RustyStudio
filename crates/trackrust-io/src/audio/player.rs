@@ -1198,7 +1198,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::thread;
     use trackrust_core::edit::{Clipboard, EditError};
-    use trackrust_core::input::InputDeviceInfo;
+    use trackrust_core::input::{InputDeviceInfo, LatencyCompensation};
     use trackrust_core::instrument::synth::{
         ATTACK, CUTOFF, DECAY, GAIN, RELEASE, RESONANCE, WAVEFORM,
     };
@@ -3182,6 +3182,20 @@ mod tests {
             player.select_input(Some("Microphone")),
             Err(AudioError::DeviceNotFound)
         );
+    }
+
+    #[test]
+    fn the_latency_is_estimated_or_set_by_the_user() {
+        let (mut fixture, _input) = player_with_inputs();
+        // 100 frames at 8 kHz for the output, and the same for the input.
+        assert_eq!(fixture.player.input_latency_ms(), 12.5);
+        fixture.player.select_input(Some("Microphone")).unwrap();
+        assert_eq!(fixture.player.input_latency_ms(), 25.0);
+        fixture.player.set_preferences(Preferences {
+            input_latency: LatencyCompensation::Manual(7.5),
+            ..Preferences::default()
+        });
+        assert_eq!(fixture.player.input_latency_ms(), 7.5);
     }
 
     /// None of this is worth interrupting a note of a clip for, or loading a plugin again.

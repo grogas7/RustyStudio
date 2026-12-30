@@ -77,7 +77,9 @@ impl Category {
                 "Set the overall look of TrackRust. Tweak the look of tracks and clips to your \
                  preferences."
             }
-            Self::AudioDevices => "Choose how audio is played and how long the delay is.",
+            Self::AudioDevices => {
+                "Choose how audio is played, how long the delay is, and which input tracks listen to."
+            }
             Self::FileLocations => {
                 "Where TrackRust looks for audio files, and where it keeps its own files."
             }

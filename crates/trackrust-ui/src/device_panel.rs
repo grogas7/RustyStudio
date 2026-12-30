@@ -1,17 +1,25 @@
-//! Device settings: backend, output, buffer size, and what the device reports.
+//! Device settings: backend, output, buffer size, audio input, and what the devices report.
 
-use egui::{ComboBox, Grid, Response, Ui};
+use egui::{ComboBox, DragValue, Grid, Label, Response, RichText, Sense, Ui, WidgetInfo, vec2};
+use trackrust_core::input::LatencyCompensation;
 use trackrust_core::message::{AudioCommand, BackendKind};
 
 use crate::app::ViewState;
+use crate::theme::colors;
+use crate::track_controls::paint_level_across;
 
 /// Enough for most names, which Windows makes rather long.
 const OUTPUT_WIDTH: f32 = 340.0;
 
 const BUFFER_SIZES: [u32; 5] = [64, 128, 256, 512, 1024];
 
-pub(crate) fn show(ui: &mut Ui, view: &ViewState, commands: &mut Vec<AudioCommand>) {
-    let Some((backend, info)) = &view.device else {
+const METER_WIDTH: f32 = 200.0;
+
+/// Whoever hears the input through loudspeakers next to the microphone will not forget it.
+const HEADPHONES: &str = "Use headphones when monitoring to avoid feedback.";
+
+pub(crate) fn show(ui: &mut Ui, view: &mut ViewState, commands: &mut Vec<AudioCommand>) {
+    let Some((backend, info)) = view.device.clone() else {
         ui.label("No audio device");
         for backend in BackendKind::ALL {
             if ui.button(format!("Try {}", backend.label())).clicked() {
@@ -28,7 +36,7 @@ pub(crate) fn show(ui: &mut Ui, view: &ViewState, commands: &mut Vec<AudioComman
             .show_ui(ui, |ui| {
                 for option in BackendKind::ALL {
                     if ui
-                        .selectable_label(option == backend, option.label())
+                        .selectable_label(*option == backend, option.label())
                         .clicked()
                     {
                         commands.push(AudioCommand::SetBackend(*option));
@@ -40,7 +48,7 @@ pub(crate) fn show(ui: &mut Ui, view: &ViewState, commands: &mut Vec<AudioComman
         ui.end_row();
 
         let label = ui.label("Output device").id;
-        show_outputs(ui, view, *backend, &info.name, commands).labelled_by(label);
+        show_outputs(ui, view, backend, &info.name, commands).labelled_by(label);
         ui.end_row();
 
         // Shows the size in use, which may be one that is not offered.
@@ -66,6 +74,120 @@ pub(crate) fn show(ui: &mut Ui, view: &ViewState, commands: &mut Vec<AudioComman
         ui.label(format!("{} Hz", view.telemetry.sample_rate))
             .on_hover_text("Set in the system or driver settings");
         ui.end_row();
+
+        let label = ui.label("Input device").id;
+        show_inputs(ui, view, commands).labelled_by(label);
+        ui.end_row();
+        if let Some(problem) = &view.input_problem {
+            ui.label("");
+            let text = RichText::new(problem).color(colors().error_text);
+            ui.scope(|ui| {
+                // As wide as the fields above.
+                ui.set_max_width(OUTPUT_WIDTH);
+                ui.add(Label::new(text).wrap());
+            });
+            ui.end_row();
+        }
+
+        ui.label("Input level");
+        show_input_level(ui, view);
+        ui.end_row();
+
+        let label = ui.label("Input latency compensation").id;
+        show_input_latency(ui, view, label);
+        ui.end_row();
+    });
+}
+
+/// None, and all audio inputs. They do not depend on the backend.
+fn show_inputs(ui: &mut Ui, view: &ViewState, commands: &mut Vec<AudioCommand>) -> Response {
+    let open = view.input.as_ref().map(|input| &*input.name);
+    let response = ComboBox::from_id_salt("input device")
+        .selected_text(open.unwrap_or("None"))
+        .width(OUTPUT_WIDTH)
+        .truncate()
+        .show_ui(ui, |ui| {
+            let names = view.inputs.iter().map(|input| Some(&*input.name));
+            for option in [None].into_iter().chain(names) {
+                // Also if it is in use already, as with outputs.
+                let name = option.unwrap_or("None");
+                if ui.selectable_label(option == open, name).clicked() {
+                    commands.push(AudioCommand::SetInputDevice {
+                        name: option.map(str::to_owned),
+                    });
+                }
+            }
+        })
+        .response
+        .on_hover_text(HEADPHONES);
+    if response.clicked() {
+        commands.push(AudioCommand::ListInputDevices);
+    }
+    response
+}
+
+/// The level before any track, and what is known about the input.
+fn show_input_level(ui: &mut Ui, view: &ViewState) {
+    let telemetry = &view.telemetry;
+    ui.horizontal(|ui| {
+        let (rect, response) = ui.allocate_exact_size(vec2(METER_WIDTH, 8.0), Sense::hover());
+        let level = telemetry.input_peak;
+        paint_level_across(ui, rect, level);
+        response
+            .widget_info(|| WidgetInfo::slider(true, f64::from(level), "Level of the audio input"));
+        response.on_hover_text(format!(
+            "{} samples were missing, {} were dropped",
+            telemetry.input_underruns, telemetry.input_dropped
+        ));
+        ui.weak(match &view.input {
+            None => "Off".into(),
+            Some(input) if input.channels == 1 => format!("1 channel, {} Hz", input.sample_rate),
+            Some(input) => format!(
+                "{} channels mixed to one, {} Hz",
+                input.channels, input.sample_rate
+            ),
+        });
+    });
+}
+
+fn show_input_latency(ui: &mut Ui, view: &mut ViewState, label: egui::Id) {
+    const HINT: &str = "By how much recordings of the audio input will be moved, so that they fit to \
+        what you have heard. Nothing uses this yet: recording audio comes with the next update.";
+    let estimate = view.estimated_input_latency_ms();
+    let setting = &mut view.settings.input_latency;
+    ui.horizontal(|ui| {
+        let is_auto = *setting == LatencyCompensation::Auto;
+        ComboBox::from_id_salt("input latency")
+            .selected_text(if is_auto { "Auto" } else { "Manual" })
+            .show_ui(ui, |ui| {
+                if ui.selectable_label(is_auto, "Auto").clicked() {
+                    *setting = LatencyCompensation::Auto;
+                }
+                if ui.selectable_label(!is_auto, "Manual").clicked() && is_auto {
+                    // A good value to begin with.
+                    *setting = LatencyCompensation::Manual(estimate).limited();
+                }
+            })
+            .response
+            .labelled_by(label)
+            .on_hover_text(HINT);
+        match setting {
+            LatencyCompensation::Auto => {
+                ui.label(format!("{estimate:.1} ms"))
+                    .on_hover_text("Estimated: one buffer of the input and one of the output");
+            }
+            LatencyCompensation::Manual(ms) => {
+                ui.add(
+                    DragValue::new(ms)
+                        .range(0.0..=LatencyCompensation::MAX_MS)
+                        .speed(0.1)
+                        .fixed_decimals(1)
+                        .suffix(" ms"),
+                )
+                .accessible_name("Latency of the audio input")
+                .on_hover_text(HINT);
+            }
+        }
     });
 }
 

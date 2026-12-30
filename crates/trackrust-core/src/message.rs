@@ -29,7 +29,7 @@ use std::time::Duration;
 
 use crate::arrangement::{Arrangement, Snap};
 use crate::edit::EditCommand;
-use crate::input::{InputDeviceInfo, InputSource, InputStatus};
+use crate::input::{InputDeviceInfo, InputSource, InputStatus, LatencyCompensation};
 use crate::instrument::InstrumentRef;
 use crate::midi::{MAX_MIDI_QUEUE, MidiEvent};
 use crate::mixer::{MAX_BUSES, MAX_TRACKS, StripId};
@@ -384,13 +384,15 @@ pub enum RtCommand {
 }
 
 /// What the user prefers, as far as the control thread needs to know.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Preferences {
     /// How new projects begin.
     pub snap: Snap,
     pub autosave: bool,
     /// How long after a change it is autosaved, in seconds.
     pub autosave_seconds: u32,
+    /// Nothing uses it yet, see [`LatencyCompensation`].
+    pub input_latency: LatencyCompensation,
 }
 
 /// The interval of [`Preferences::autosave_seconds`] unless the user chooses another one.
@@ -402,6 +404,7 @@ impl Default for Preferences {
             snap: Snap::default(),
             autosave: true,
             autosave_seconds: DEFAULT_AUTOSAVE_SECONDS,
+            input_latency: LatencyCompensation::default(),
         }
     }
 }

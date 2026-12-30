@@ -694,7 +694,7 @@ fn paint_level(ui: &Ui, rect: Rect, level: f32) {
 }
 
 /// The same from left to right, for bars that are only a few points high.
-fn paint_level_across(ui: &Ui, rect: Rect, level: f32) {
+pub(crate) fn paint_level_across(ui: &Ui, rect: Rect, level: f32) {
     let painter = ui.painter();
     painter.rect_filled(rect, 1.0, colors().display);
     let (width, color) = level_on_scale(level);

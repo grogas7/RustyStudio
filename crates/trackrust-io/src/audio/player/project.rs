@@ -59,7 +59,7 @@ pub(super) struct OpenProject {
     /// Whether there is an autosaved copy of this project.
     has_copy: bool,
     recovery: Option<Recovery>,
-    preferences: Preferences,
+    pub preferences: Preferences,
     /// How often the audio thread did not react in time. Unlike the time itself, this does not depend
     /// on how busy the computer is.
     #[cfg(test)]

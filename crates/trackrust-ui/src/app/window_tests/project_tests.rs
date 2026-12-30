@@ -8,10 +8,10 @@ use trackrust_core::recovery::{Recoverable, RecoveryEntry};
 use super::*;
 
 /// A new empty folder that is deleted in the end.
-struct TestFolder(PathBuf);
+pub(super) struct TestFolder(PathBuf);
 
 impl TestFolder {
-    fn new(name: &str) -> Self {
+    pub fn new(name: &str) -> Self {
         let name = format!("trackrust-window-{}-{name}", std::process::id());
         let path = std::env::temp_dir().join(name);
         let _ = fs::remove_dir_all(&path);
@@ -26,7 +26,7 @@ impl TestFolder {
         path
     }
 
-    fn folders(&self) -> AppFolders {
+    pub fn folders(&self) -> AppFolders {
         AppFolders {
             config: self.0.join("config"),
             data: self.0.join("data"),
@@ -41,7 +41,7 @@ impl Drop for TestFolder {
 }
 
 impl Window {
-    fn tell(&mut self, event: AudioEvent) {
+    pub(super) fn tell(&mut self, event: AudioEvent) {
         self.events.send(event).unwrap();
         self.frame(Vec::new());
         self.frame(Vec::new());

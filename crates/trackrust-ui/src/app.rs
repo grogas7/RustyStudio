@@ -8,6 +8,7 @@ use egui::{CentralPanel, Color32, Context, Frame, Margin, Panel, Ui, ViewportCom
 use trackrust_core::arrangement::{Arrangement, samples_to_beats};
 use trackrust_core::edit::EditCommand;
 use trackrust_core::files::AppFolders;
+use trackrust_core::input::{InputDeviceInfo, InputStatus, estimated_latency_ms};
 use trackrust_core::instrument::InstrumentRef;
 use trackrust_core::message::{
     AudioCommand, AudioEvent, BackendKind, CommandSender, DeviceInfo, EventReceiver, Preferences,
@@ -68,6 +69,8 @@ pub struct TrackRustApp {
     device_chosen: bool,
     /// The same for the backend or its output.
     output_chosen: bool,
+    /// The same for the audio input.
+    input_chosen: bool,
     /// Where the program keeps its own files. `None` if it has to do without.
     folders: Option<AppFolders>,
     projects: Projects,
@@ -106,6 +109,12 @@ pub(crate) struct ViewState {
     pub output: Option<String>,
     /// The names of all outputs of the backend.
     pub outputs: Vec<String>,
+    /// The audio input that is open.
+    pub input: Option<InputStatus>,
+    /// All audio inputs.
+    pub inputs: Vec<InputDeviceInfo>,
+    /// Why there is no audio input although the user has chosen one.
+    pub input_problem: Option<String>,
     /// A copy of the control thread's arrangement.
     pub arrangement: Arrangement,
     pub can_undo: bool,
@@ -164,6 +173,7 @@ impl TrackRustApp {
             sent_preferences: settings.preferences(),
             device_chosen: false,
             output_chosen: false,
+            input_chosen: false,
             folders,
             projects: Projects::default(),
             steps: Vec::new(),
@@ -240,6 +250,11 @@ impl TrackRustApp {
                     }
                     settings.audio_backend = Some(backend.label().into());
                     settings.buffer_frames = (info.buffer_size > 0).then_some(info.buffer_size);
+                }
+                AudioEvent::InputDeviceChanged { input, .. } if self.input_chosen => {
+                    self.input_chosen = false;
+                    let name = input.as_ref().map(|input| input.name.clone());
+                    self.view.settings.input_device = name;
                 }
                 _ => {}
             }
@@ -366,6 +381,7 @@ impl TrackRustApp {
                     self.output_chosen = true;
                 }
                 AudioCommand::SetBufferSize(_) => self.device_chosen = true,
+                AudioCommand::SetInputDevice { .. } => self.input_chosen = true,
                 _ => {}
             }
             self.view.preview(&command);
@@ -813,7 +829,9 @@ impl TrackRustApp {
             .open(&mut self.shell.device)
             .collapsible(false)
             .resizable(false)
-            .show(ui.ctx(), |ui| device_panel::show(ui, &self.view, commands));
+            .show(ui.ctx(), |ui| {
+                device_panel::show(ui, &mut self.view, commands);
+            });
         if self.shell.about {
             self.shell.about = shell::show_about(ui);
         }
@@ -836,6 +854,13 @@ impl ViewState {
             ..
         } = self.telemetry;
         samples_to_beats(position, self.arrangement.bpm, sample_rate)
+    }
+
+    /// How long it takes from the audio input to the output, in milliseconds.
+    pub fn estimated_input_latency_ms(&self) -> f32 {
+        let input = self.input.as_ref().map_or(0, |input| input.buffer_frames);
+        let telemetry = &self.telemetry;
+        estimated_latency_ms(input, telemetry.buffer_frames, telemetry.sample_rate)
     }
 
     /// The colour of the clips on a track.
@@ -985,6 +1010,10 @@ impl ViewState {
                 self.output = output;
             }
             AudioEvent::OutputDevicesListed(outputs) => self.outputs = outputs,
+            AudioEvent::InputDeviceChanged { input, problem } => {
+                (self.input, self.input_problem) = (input, problem);
+            }
+            AudioEvent::InputDevicesListed(inputs) => self.inputs = inputs,
             AudioEvent::ArrangementChanged(arrangement) => self.arrangement = arrangement,
             AudioEvent::HistoryChanged { can_undo, can_redo } => {
                 (self.can_undo, self.can_redo) = (can_undo, can_redo);
@@ -1029,8 +1058,6 @@ impl ViewState {
             | AudioEvent::ProjectSaved
             | AudioEvent::ProjectChanged(_)
             | AudioEvent::RecoveryFound(_) => {}
-            // There is nothing to choose an input with yet.
-            AudioEvent::InputDeviceChanged { .. } | AudioEvent::InputDevicesListed(_) => {}
         }
     }
 }
