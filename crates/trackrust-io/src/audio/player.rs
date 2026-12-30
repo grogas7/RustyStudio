@@ -29,7 +29,7 @@ use trackrust_core::plugin::{
 };
 use trackrust_core::undo::UndoStack;
 
-use super::backend::open_backend;
+use super::backend::{Backends, SystemBackends};
 use super::tone::test_tone;
 use super::{AudioBackend, AudioCallback, AudioError, PlaybackEngine, load_wav};
 use crate::midi::MidiInputs;
@@ -38,8 +38,6 @@ use project::{OpenProject, initial_arrangement};
 use recording::Take;
 
 const INITIAL_TRACKS: u64 = 4;
-
-type OpenBackend = dyn Fn(BackendKind) -> Result<Box<dyn AudioBackend>, AudioError>;
 
 /// Loads a plugin for a sample rate and a block size, see [`PluginSlot::new`].
 type LoadPlugin = dyn Fn(
@@ -60,6 +58,8 @@ pub struct Player {
     engine: PlaybackEngine,
     /// `None` until a device has been opened.
     backend: Option<BackendKind>,
+    /// The output that was asked for, or `None` for the default one of the backend.
+    output: Option<String>,
     arrangement: Arrangement,
     history: UndoStack,
     /// The audio of every imported file that is still in use somewhere.
@@ -97,7 +97,7 @@ pub struct Player {
     /// See [`take_problem`](Self::take_problem).
     problem: Option<TrackRustError>,
     project: OpenProject,
-    open_backend: Box<OpenBackend>,
+    backends: Box<dyn Backends>,
     load_plugin: Box<LoadPlugin>,
 }
 
@@ -133,19 +133,17 @@ impl Player {
     /// Creates a player with a few empty tracks and without a device. See
     /// [`open`](Self::open).
     pub fn new(telemetry: TelemetryWriter) -> Self {
-        Self::with_backends(telemetry, Box::new(open_backend))
+        Self::with_backends(telemetry, Box::new(SystemBackends))
     }
 
-    pub(super) fn with_backends(
-        telemetry: TelemetryWriter,
-        open_backend: Box<OpenBackend>,
-    ) -> Self {
+    pub(super) fn with_backends(telemetry: TelemetryWriter, backends: Box<dyn Backends>) -> Self {
         // Without a device there is no sample rate, so there is nothing to prepare yet.
         let nothing = ArrangementSnapshot::empty();
         let (midi_sender, midi) = midi_input_channel();
         Self {
             engine: PlaybackEngine::new(Box::new(NoDevice), nothing, telemetry, midi),
             backend: None,
+            output: None,
             arrangement: initial_arrangement(&Preferences::default()),
             history: UndoStack::default(),
             samples: ClipSamples::new(),
@@ -166,24 +164,32 @@ impl Player {
             take: None,
             problem: None,
             project: OpenProject::default(),
-            open_backend,
+            backends,
             load_plugin: Box::new(PluginSlot::new),
         }
     }
 
     /// Opens the best backend that can play all clips, paused: the preferred one, then ASIO if
-    /// this build has it, then WASAPI. Calls `on_fallback` for each backend that is passed over.
+    /// this build has it, then WASAPI. `output` is one of the preferred backend, whose default
+    /// output comes next. Calls `on_fallback` for everything that is passed over, with its name.
     pub fn open(
         &mut self,
         preferred: Option<BackendKind>,
-        mut on_fallback: impl FnMut(BackendKind, &AudioError),
+        output: Option<&str>,
+        mut on_fallback: impl FnMut(&str, &AudioError),
     ) -> Result<(), AudioError> {
+        if let (Some(backend), Some(output)) = (preferred, output) {
+            match self.switch(backend, Some(output)) {
+                Ok(()) => return Ok(()),
+                Err(error) => on_fallback(output, &error),
+            }
+        }
         let others = BackendKind::ALL.iter().rev().copied();
         let others = others.filter(|backend| Some(*backend) != preferred);
         let mut backends = preferred.into_iter().chain(others).peekable();
         while let Some(backend) = backends.next() {
-            match self.switch(backend) {
-                Err(error) if backends.peek().is_some() => on_fallback(backend, &error),
+            match self.switch(backend, None) {
+                Err(error) if backends.peek().is_some() => on_fallback(backend.label(), &error),
                 result => return result,
             }
         }
@@ -196,7 +202,37 @@ impl Player {
         if self.backend == Some(backend) {
             return Ok(());
         }
-        self.switch(backend)
+        self.switch(backend, None)
+    }
+
+    /// Moves playback to another output of the same backend, or to its default one. The rest is
+    /// the same as for [`set_backend`](Self::set_backend). The one in use is opened again, because it
+    /// may have been unplugged in the meantime.
+    pub fn set_output(&mut self, output: Option<&str>) -> Result<(), AudioError> {
+        let backend = self.backend.ok_or(AudioError::DeviceNotFound)?;
+        let result = self.switch(backend, output);
+        #[cfg(all(windows, feature = "asio"))]
+        if backend == BackendKind::Asio
+            && let Err(
+                error @ (AudioError::DeviceNotFound
+                | AudioError::OutputNotFound
+                | AudioError::StreamError(_)),
+            ) = result
+        {
+            return Err(AudioError::DriverNotChanged(error.to_string()));
+        }
+        result
+    }
+
+    /// The names of all outputs of the backend in use. This may take a moment.
+    pub fn outputs(&self) -> Vec<String> {
+        let outputs = self.backend.map(|backend| self.backends.outputs(backend));
+        outputs.unwrap_or_default()
+    }
+
+    /// The name of the output that was asked for, or `None` for the default one.
+    pub fn output(&self) -> Option<&str> {
+        self.output.as_deref()
     }
 
     pub fn arrangement(&self) -> &Arrangement {
@@ -890,22 +926,33 @@ impl Player {
         }
     }
 
-    /// Reopens the stream with another backend, at the same time and in the same play state.
-    /// On failure the previous stream is restored.
+    /// Reopens the stream with another backend or output, at the same time and in the same play
+    /// state. On failure the previous stream is restored. Another output of the same backend gets
+    /// the same buffer size, if it supports that.
     ///
     /// The plugins move along. If one of them cannot run at the new sample rate, that is an
     /// error too, and it is removed.
-    fn switch(&mut self, backend: BackendKind) -> Result<(), AudioError> {
+    fn switch(&mut self, backend: BackendKind, output: Option<&str>) -> Result<(), AudioError> {
         // Close the old stream first: the new device may be the same hardware, and
         // only one ASIO driver can be loaded at a time.
-        let old_rate = self.engine.device_info().sample_rate;
+        let old_info = self.engine.device_info();
+        let old_rate = old_info.sample_rate;
         let _ = self.engine.stop();
         let old_position = self.engine.position();
         let old_playing = self.engine.is_playing();
 
-        let opened = (self.open_backend)(backend).and_then(|device| {
-            let sample_rate = device.device_info().sample_rate;
+        let opened = self.backends.open(backend, output).and_then(|mut device| {
+            let DeviceInfo {
+                sample_rate,
+                buffer_size,
+                ..
+            } = device.device_info();
             check_sample_rate(&self.arrangement.clips, sample_rate)?;
+            let frames = old_info.buffer_size;
+            if self.backend == Some(backend) && frames > 0 && frames != buffer_size {
+                // If it does not support that, its own size is as good.
+                let _ = device.set_buffer_size(frames);
+            }
             Ok((device, sample_rate))
         });
         let error = match opened {
@@ -915,6 +962,7 @@ impl Player {
                 match self.restart(sample_rate) {
                     Ok(()) => {
                         self.backend = Some(backend);
+                        self.output = output.map(str::to_owned);
                         return Ok(());
                     }
                     Err(error) => {
@@ -1175,7 +1223,7 @@ mod tests {
         }
 
         fn switch(&mut self) -> Result<(), AudioError> {
-            self.player.switch(BackendKind::Wasapi)
+            self.player.switch(BackendKind::Wasapi, None)
         }
 
         fn play(&mut self) {
@@ -1231,13 +1279,14 @@ mod tests {
         let running = Running::default();
         let devices = Arc::clone(&running);
         let rates = Mutex::new(rates.iter());
-        let open = move |_| -> Result<Box<dyn AudioBackend>, AudioError> {
-            let next = rates.lock().unwrap().next();
-            Ok(Box::new(FakeDevice {
-                sample_rate: *next.ok_or(AudioError::DeviceNotFound)?,
-                running: Arc::clone(&devices),
-            }))
-        };
+        let open =
+            move |_: BackendKind, _: Option<&str>| -> Result<Box<dyn AudioBackend>, AudioError> {
+                let next = rates.lock().unwrap().next();
+                Ok(Box::new(FakeDevice {
+                    sample_rate: *next.ok_or(AudioError::DeviceNotFound)?,
+                    running: Arc::clone(&devices),
+                }))
+            };
         let (writer, telemetry) = telemetry_channel();
         let mut fixture = Fixture {
             player: Player::with_backends(writer, Box::new(open)),
@@ -2727,17 +2776,183 @@ mod tests {
         assert_eq!(editor(&mut fixture), EditorState::Closed);
     }
 
+    /// Outputs with names and sample rates, see [`FakeDevice`]. The first one is the default.
+    struct FakeOutputs {
+        outputs: &'static [(&'static str, u32)],
+        running: Running,
+    }
+
+    impl Backends for FakeOutputs {
+        fn open(
+            &self,
+            _: BackendKind,
+            output: Option<&str>,
+        ) -> Result<Box<dyn AudioBackend>, AudioError> {
+            let mut outputs = self.outputs.iter();
+            let found = outputs.find(|(name, _)| output.is_none_or(|output| output == *name));
+            Ok(Box::new(FakeDevice {
+                sample_rate: found.ok_or(AudioError::OutputNotFound)?.1,
+                running: Arc::clone(&self.running),
+            }))
+        }
+
+        fn outputs(&self, _: BackendKind) -> Vec<String> {
+            let names = self.outputs.iter().map(|(name, _)| (*name).to_owned());
+            names.collect()
+        }
+    }
+
+    /// Speakers at 8 kHz, headphones at the same rate, an interface at 16 kHz, and a device that
+    /// does not start.
+    fn player_with_outputs() -> Fixture {
+        let mut fixture = player(&[8_000]);
+        fixture.player.backends = Box::new(FakeOutputs {
+            outputs: &[
+                ("Speakers", 8_000),
+                ("Headphones", 8_000),
+                ("Interface", 16_000),
+                ("Broken", 1),
+            ],
+            running: Arc::clone(&fixture.running),
+        });
+        fixture
+    }
+
+    #[test]
+    fn choosing_an_output_goes_on_at_the_same_time() {
+        let mut fixture = player_with_outputs();
+        assert_eq!(fixture.player.outputs().len(), 4);
+        assert_eq!(fixture.player.output(), None);
+        fixture.play();
+        fixture.run();
+        fixture.player.set_output(Some("Interface")).unwrap();
+        assert_eq!(fixture.player.output(), Some("Interface"));
+        let now = fixture.run();
+        // Twice as many samples for the same time.
+        assert_eq!((now.position, now.playing), (300, true));
+        assert_eq!(now.sample_rate, 16_000);
+        fixture.player.set_output(None).unwrap();
+        assert_eq!(fixture.player.output(), None);
+        assert_eq!(fixture.run().sample_rate, 8_000);
+
+        // The device is gone, and comes back.
+        *fixture.running.lock().unwrap() = None;
+        fixture.player.set_output(None).unwrap();
+        assert!(fixture.run().playing);
+    }
+
+    #[test]
+    fn outputs_that_do_not_work_leave_the_old_one_playing() {
+        let mut fixture = player_with_outputs();
+        fixture.player.set_output(Some("Headphones")).unwrap();
+        fixture.play();
+        fixture.run();
+        let error = fixture.player.set_output(Some("Broken")).unwrap_err();
+        assert_eq!(error, AudioError::StreamError("busy".into()));
+
+        fixture.add_clip(1, 0.5, 8_000);
+        let mut choose = |name| fixture.player.set_output(Some(name)).unwrap_err();
+        // There is no resampling, so the clip has to fit.
+        assert!(matches!(
+            choose("Interface"),
+            AudioError::SampleRateMismatch(_)
+        ));
+        assert_eq!(choose("Gone"), AudioError::OutputNotFound);
+        assert_eq!(fixture.player.output(), Some("Headphones"));
+        let now = fixture.run();
+        assert!(now.playing && now.peak > 0.0);
+        assert_eq!((now.position, now.sample_rate), (200, 8_000));
+    }
+
+    #[cfg(all(windows, feature = "asio"))]
+    #[test]
+    fn an_asio_driver_that_cannot_be_changed_says_what_to_do() {
+        let mut fixture = player_with_outputs();
+        fixture.player.set_backend(BackendKind::Asio).unwrap();
+        for name in ["Gone", "Broken"] {
+            let error = fixture.player.set_output(Some(name)).unwrap_err();
+            assert!(matches!(error, AudioError::DriverNotChanged(_)));
+            assert!(error.to_string().contains("ASIO control panel"));
+        }
+        assert_eq!(fixture.player.backend(), Some(BackendKind::Asio));
+        assert_eq!(fixture.run().sample_rate, 8_000);
+    }
+
+    #[test]
+    fn a_missing_output_leads_to_the_default_one() {
+        let mut fixture = player_with_outputs();
+        let mut passed_over = Vec::new();
+        let backend = Some(BackendKind::Wasapi);
+        fixture
+            .player
+            .open(backend, Some("Gone"), |name, error| {
+                passed_over.push((name.to_owned(), error.clone()));
+            })
+            .unwrap();
+        assert_eq!(passed_over, [("Gone".into(), AudioError::OutputNotFound)]);
+        assert_eq!(fixture.player.output(), None);
+        assert_eq!(fixture.run().sample_rate, 8_000);
+        // Nothing to say if it is there.
+        fixture
+            .player
+            .open(backend, Some("Interface"), |name, _| panic!("{name}"))
+            .unwrap();
+        assert_eq!(fixture.player.output(), Some("Interface"));
+    }
+
+    #[test]
+    fn another_output_gets_the_same_buffer_size() {
+        struct Sized(u32, Arc<Mutex<Vec<u32>>>);
+        impl AudioBackend for Sized {
+            fn start(&mut self, _: AudioCallback) -> Result<(), AudioError> {
+                Ok(())
+            }
+            fn stop(&mut self) -> Result<(), AudioError> {
+                Ok(())
+            }
+            fn set_buffer_size(&mut self, frames: u32) -> Result<(), AudioError> {
+                self.1.lock().unwrap().push(frames);
+                // As if it only supported its own.
+                Err(AudioError::BufferSizeNotSupported { frames })
+            }
+            fn reported_latency(&self) -> Duration {
+                Duration::ZERO
+            }
+            fn device_info(&self) -> DeviceInfo {
+                DeviceInfo {
+                    name: "sized".into(),
+                    sample_rate: 8_000,
+                    channels: 2,
+                    buffer_size: self.0,
+                    backend_name: "test".into(),
+                }
+            }
+        }
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&asked);
+        let open = move |_: BackendKind, output: Option<&str>| {
+            let frames = if output.is_some() { 480 } else { 256 };
+            Ok(Box::new(Sized(frames, Arc::clone(&log))) as Box<dyn AudioBackend>)
+        };
+        let mut player = Player::with_backends(telemetry_channel().0, Box::new(open));
+        player.open(None, None, |_, _| {}).unwrap();
+        assert!(asked.lock().unwrap().is_empty());
+        player.set_output(Some("Other")).unwrap();
+        assert_eq!(*asked.lock().unwrap(), [256]);
+        assert_eq!(player.engine().device_info().buffer_size, 480);
+    }
+
     #[test]
     fn the_preferred_backend_is_tried_first() {
         for preferred in BackendKind::ALL {
             let tried = Arc::new(Mutex::new(Vec::new()));
             let log = Arc::clone(&tried);
-            let open = move |backend| {
+            let open = move |backend: BackendKind, _: Option<&str>| {
                 log.lock().unwrap().push(backend);
                 Err(AudioError::DeviceNotFound)
             };
             let mut player = Player::with_backends(telemetry_channel().0, Box::new(open));
-            assert!(player.open(Some(*preferred), |_, _| {}).is_err());
+            assert!(player.open(Some(*preferred), None, |_, _| {}).is_err());
             let tried = tried.lock().unwrap();
             assert_eq!(tried[0], *preferred);
             assert_eq!(tried.len(), BackendKind::ALL.len());
@@ -2747,10 +2962,12 @@ mod tests {
     #[test]
     fn without_a_device_there_is_still_an_arrangement() {
         let (writer, mut reader) = telemetry_channel();
-        let mut player =
-            Player::with_backends(writer, Box::new(|_| Err(AudioError::DeviceNotFound)));
+        let mut player = Player::with_backends(
+            writer,
+            Box::new(|_: BackendKind, _: Option<&str>| Err(AudioError::DeviceNotFound)),
+        );
         assert_eq!(
-            player.open(None, |_, _| {}),
+            player.open(None, None, |_, _| {}),
             Err(AudioError::DeviceNotFound)
         );
         assert!(player.engine_mut().send(RtCommand::Play).is_err());

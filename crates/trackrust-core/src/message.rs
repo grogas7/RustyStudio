@@ -53,7 +53,14 @@ pub enum AudioCommand {
     SetMidiInputPort {
         port: Option<String>,
     },
+    /// Plays through the default output of another backend.
     SetBackend(BackendKind),
+    /// Plays through another output of the same backend, by its name. `None` is the default one.
+    SetOutputDevice {
+        name: Option<String>,
+    },
+    /// Looks for outputs that have been plugged in or out.
+    ListOutputDevices,
     /// Changes the arrangement in a way that can be undone.
     Edit(EditCommand),
     /// Takes back the last edit.
@@ -248,6 +255,8 @@ impl AudioCommand {
             | Self::SetBufferSize(_)
             | Self::SetMidiInputPort { .. }
             | Self::SetBackend(_)
+            | Self::SetOutputDevice { .. }
+            | Self::ListOutputDevices
             | Self::SelectStrip { .. }
             | Self::ScanPlugins
             | Self::OpenPluginEditor { .. }
@@ -278,6 +287,8 @@ impl AudioCommand {
             Self::StartRecord => None,
             Self::SetBufferSize(_)
             | Self::SetBackend(_)
+            | Self::SetOutputDevice { .. }
+            | Self::ListOutputDevices
             | Self::SetMidiInputPort { .. }
             | Self::ScanPlugins
             | Self::OpenPluginEditor { .. }
@@ -412,6 +423,16 @@ impl BackendKind {
             Self::Wasapi => "System default",
             #[cfg(all(windows, feature = "asio"))]
             Self::Asio => "ASIO",
+        }
+    }
+
+    /// What the default output of the backend is.
+    pub fn default_output_label(self) -> &'static str {
+        match self {
+            Self::Wasapi => "System default",
+            // There is no default one.
+            #[cfg(all(windows, feature = "asio"))]
+            Self::Asio => "First ASIO driver",
         }
     }
 
@@ -564,7 +585,11 @@ pub enum AudioEvent {
     DeviceOpened {
         backend: BackendKind,
         info: DeviceInfo,
+        /// The name that was asked for, or `None` for the default output.
+        output: Option<String>,
     },
+    /// The names of all outputs of the backend in use.
+    OutputDevicesListed(Vec<String>),
     /// The arrangement as it is now. Sent after every change.
     ArrangementChanged(Arrangement),
     /// Whether there is something to undo and to redo. Sent when that changes.

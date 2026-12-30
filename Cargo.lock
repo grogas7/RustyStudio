@@ -3871,6 +3871,7 @@ dependencies = [
 name = "trackrust-io"
 version = "0.1.0"
 dependencies = [
+ "asio-sys",
  "assert_no_alloc",
  "cpal",
  "hound",

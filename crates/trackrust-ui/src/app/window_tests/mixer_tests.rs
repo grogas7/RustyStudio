@@ -460,6 +460,7 @@ fn plugins_can_be_put_on_buses() {
         .send(AudioEvent::DeviceOpened {
             backend: BackendKind::Wasapi,
             info: device,
+            output: None,
         })
         .unwrap();
     let selected = window.app.selected_track;

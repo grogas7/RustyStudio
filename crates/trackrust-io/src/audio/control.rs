@@ -17,7 +17,7 @@ use trackrust_core::plugin::{
 use trackrust_core::project::PROJECT_EXTENSION;
 use trackrust_core::recovery::Recovery;
 
-use super::{AudioError, CallbackMeter, Player, PluginStatus};
+use super::{AudioBackend, AudioError, CallbackMeter, Player, PluginStatus};
 
 /// How often to let plugins and drivers do their work on the control thread. Commands do
 /// not wait for this.
@@ -35,6 +35,8 @@ pub struct StartOptions {
     pub file: Option<PathBuf>,
     /// The [label](BackendKind::label) of the backend that the user prefers.
     pub backend: Option<String>,
+    /// The name of the output of this backend that the user prefers.
+    pub output: Option<String>,
     /// The size of the buffer that the user prefers for this backend.
     pub buffer_frames: Option<u32>,
     pub midi_input: Option<String>,
@@ -66,7 +68,10 @@ pub fn spawn_control_thread(
     let thread = thread.spawn(move || {
         let player = match options.meter.clone() {
             Some(meter) => {
-                Player::with_backends(telemetry, Box::new(move |_| Ok(Box::new(meter.device()))))
+                let open = move |_: BackendKind, _: Option<&str>| {
+                    Ok(Box::new(meter.device()) as Box<dyn AudioBackend>)
+                };
+                Player::with_backends(telemetry, Box::new(open))
             }
             None => Player::new(telemetry),
         };
@@ -240,8 +245,9 @@ impl Control {
                 "Not using {label}: it is not part of this version of TrackRust"
             ));
         }
-        self.player.open(preferred, |backend, error| {
-            report(format!("Not using {}: {error}", backend.label()));
+        let output = options.output.as_deref();
+        self.player.open(preferred, output, |name, error| {
+            report(format!("Not using {name}: {error}"));
         })?;
         // The size was chosen for one backend, and others may not like it.
         let frames = options
@@ -343,6 +349,16 @@ impl Control {
                 // Plugins that do not support the new sample rate are removed.
                 self.announce_all_plugins();
                 result
+            }
+            AudioCommand::SetOutputDevice { name } => {
+                let result = self.player.set_output(name.as_deref());
+                self.announce_device();
+                self.announce_all_plugins();
+                result
+            }
+            AudioCommand::ListOutputDevices => {
+                self.announce_outputs();
+                Ok(())
             }
             AudioCommand::Edit(command) => self.player.edit(&command),
             AudioCommand::Undo => self.player.undo(),
@@ -554,8 +570,14 @@ impl Control {
             self.emit(AudioEvent::DeviceOpened {
                 backend,
                 info: self.player.engine().device_info(),
+                output: self.player.output().map(str::to_owned),
             });
+            self.announce_outputs();
         }
+    }
+
+    fn announce_outputs(&self) {
+        self.emit(AudioEvent::OutputDevicesListed(self.player.outputs()));
     }
 
     /// Tells the UI about the arrangement and the project if they have changed. The UI may have
@@ -634,7 +656,7 @@ mod tests {
     fn control() -> (Control, EventReceiver) {
         let (telemetry, _) = telemetry_channel();
         let (events, receiver) = event_channel();
-        let no_device = Box::new(|_| Err(AudioError::DeviceNotFound));
+        let no_device = Box::new(|_: BackendKind, _: Option<&str>| Err(AudioError::DeviceNotFound));
         let player = Player::with_backends(telemetry, no_device);
         let mut control = Control::new(player, events);
         control.start_scan = Box::new(|| panic!("nobody has asked for a scan"));
@@ -686,6 +708,7 @@ mod tests {
         control.open(&StartOptions {
             file: Some(path.clone()),
             backend: Some("Nonsense".into()),
+            output: None,
             buffer_frames: Some(1),
             meter: None,
             midi_input: Some("Nobody's keyboard".into()),
@@ -810,7 +833,9 @@ mod tests {
         let folder = folder("malformed");
         let (telemetry, _) = telemetry_channel();
         let (sender, events) = event_channel();
-        let devices = Box::new(|_| Ok(Box::new(SilentDevice) as Box<dyn AudioBackend>));
+        let devices = Box::new(|_: BackendKind, _: Option<&str>| {
+            Ok(Box::new(SilentDevice) as Box<dyn AudioBackend>)
+        });
         let player = Player::with_backends(telemetry, devices);
         let mut control = Control::new(player, sender);
         control.open(&StartOptions::default());

@@ -486,6 +486,7 @@ fn settings_survive_a_restart() {
             buffer_size,
             backend_name: "WASAPI".into(),
         },
+        output: None,
     };
     window.tell(opened(256));
     assert_eq!(window.app.view.settings.buffer_frames, None);
@@ -509,6 +510,65 @@ fn settings_survive_a_restart() {
         Some(BackendKind::Wasapi.label())
     );
     assert_eq!(settings.midi_input.as_deref(), Some("Keyboard"));
+}
+
+#[test]
+fn the_output_can_be_chosen_and_is_remembered() {
+    const SPEAKERS: &str = "Speakers (Realtek(R) Audio)";
+    const HEADPHONES: &str = "Headphones (HD USB Audio Device)";
+    let folder = TestFolder::new("output");
+    let mut window = Window::new();
+    window.app.folders = Some(folder.folders());
+    let opened = |name: &str, output: Option<&str>| AudioEvent::DeviceOpened {
+        backend: BackendKind::Wasapi,
+        info: DeviceInfo {
+            name: name.into(),
+            sample_rate: 48_000,
+            channels: 2,
+            buffer_size: 480,
+            backend_name: "WASAPI".into(),
+        },
+        output: output.map(str::to_owned),
+    };
+    let outputs = [SPEAKERS, HEADPHONES].map(str::to_owned).to_vec();
+    window.tell(opened(SPEAKERS, None));
+    window.tell(AudioEvent::OutputDevicesListed(outputs));
+    let saved = || {
+        Settings::load(&folder.folders().settings_file())
+            .0
+            .output_device
+    };
+
+    // The settings have the same fields as the window that opens at the top right.
+    let default = format!("System default: {SPEAKERS}");
+    window.click("Settings");
+    window.click("Audio Devices");
+    assert!(window.shows("Output device") && window.shows(&default));
+    window.click("Edit 1");
+    window.menu("View", "Show Device Settings");
+    window.click(&default);
+    // Looks for what is there now.
+    assert_eq!(window.carry_out(), [AudioCommand::ListOutputDevices]);
+    window.click(HEADPHONES);
+    let choose = |name: Option<&str>| AudioCommand::SetOutputDevice {
+        name: name.map(str::to_owned),
+    };
+    assert_eq!(window.carry_out(), [choose(Some(HEADPHONES))]);
+    assert_eq!(saved(), None);
+    window.tell(opened(HEADPHONES, Some(HEADPHONES)));
+    assert!(window.shows(HEADPHONES) && !window.shows(&default));
+    assert_eq!(saved().as_deref(), Some(HEADPHONES));
+
+    // At the next start it is missing, which does not mean that the user wants another one. Not
+    // even with another buffer size.
+    window.tell(opened(SPEAKERS, None));
+    window.app.send(vec![AudioCommand::SetBufferSize(256)]);
+    window.tell(opened(SPEAKERS, None));
+    assert_eq!(saved().as_deref(), Some(HEADPHONES));
+    window.click(&default);
+    window.click("System default");
+    window.tell(opened(SPEAKERS, None));
+    assert_eq!(saved(), None);
 }
 
 #[test]

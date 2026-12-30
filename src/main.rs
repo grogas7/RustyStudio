@@ -92,6 +92,7 @@ fn run_window(path: Option<PathBuf>) -> Result<(), TrackRustError> {
     let options = StartOptions {
         file: path,
         backend: settings.audio_backend.clone(),
+        output: settings.output_device.clone(),
         buffer_frames: settings.buffer_frames,
         midi_input: settings.midi_input.clone(),
         preferences: settings.preferences(),

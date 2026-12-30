@@ -61,6 +61,8 @@ pub struct TrackRustApp {
     sent_preferences: Preferences,
     /// Whether the user has just chosen a device or buffer size, which are remembered if they work.
     device_chosen: bool,
+    /// The same for the backend or its output.
+    output_chosen: bool,
     /// Where the program keeps its own files. `None` if it has to do without.
     folders: Option<AppFolders>,
     projects: Projects,
@@ -98,6 +100,10 @@ enum PluginWindow {
 pub(crate) struct ViewState {
     pub telemetry: Telemetry,
     pub device: Option<(BackendKind, DeviceInfo)>,
+    /// The name of the output that the user has chosen, or `None` for the default one.
+    pub output: Option<String>,
+    /// The names of all outputs of the backend.
+    pub outputs: Vec<String>,
     /// A copy of the control thread's arrangement.
     pub arrangement: Arrangement,
     pub can_undo: bool,
@@ -153,6 +159,7 @@ impl TrackRustApp {
             saved_settings: settings.clone(),
             sent_preferences: settings.preferences(),
             device_chosen: false,
+            output_chosen: false,
             folders,
             projects: Projects::default(),
             steps: Vec::new(),
@@ -206,9 +213,17 @@ impl TrackRustApp {
                     dirty: false,
                 }) => self.view.settings.remember_project(path),
                 AudioEvent::ProjectFailed(_) => self.view.settings.prune_recent(),
-                AudioEvent::DeviceOpened { backend, info } if self.device_chosen => {
+                AudioEvent::DeviceOpened {
+                    backend,
+                    info,
+                    output,
+                } if self.device_chosen => {
                     self.device_chosen = false;
                     let settings = &mut self.view.settings;
+                    // Otherwise, the preferred one may only be missing today.
+                    if std::mem::take(&mut self.output_chosen) {
+                        settings.output_device.clone_from(output);
+                    }
                     settings.audio_backend = Some(backend.label().into());
                     settings.buffer_frames = (info.buffer_size > 0).then_some(info.buffer_size);
                 }
@@ -312,9 +327,11 @@ impl TrackRustApp {
                 AudioCommand::SetMidiInputPort { port } => {
                     self.view.settings.midi_input = port.clone();
                 }
-                AudioCommand::SetBackend(_) | AudioCommand::SetBufferSize(_) => {
+                AudioCommand::SetBackend(_) | AudioCommand::SetOutputDevice { .. } => {
                     self.device_chosen = true;
+                    self.output_chosen = true;
                 }
+                AudioCommand::SetBufferSize(_) => self.device_chosen = true,
                 _ => {}
             }
             self.view.preview(&command);
@@ -898,7 +915,19 @@ impl ViewState {
 
     fn apply(&mut self, event: AudioEvent) {
         match event {
-            AudioEvent::DeviceOpened { backend, info } => self.device = Some((backend, info)),
+            AudioEvent::DeviceOpened {
+                backend,
+                info,
+                output,
+            } => {
+                if self.device.as_ref().is_some_and(|(old, _)| *old != backend) {
+                    // The new ones follow, and until then nobody should choose one of these.
+                    self.outputs.clear();
+                }
+                self.device = Some((backend, info));
+                self.output = output;
+            }
+            AudioEvent::OutputDevicesListed(outputs) => self.outputs = outputs,
             AudioEvent::ArrangementChanged(arrangement) => self.arrangement = arrangement,
             AudioEvent::HistoryChanged { can_undo, can_redo } => {
                 (self.can_undo, self.can_redo) = (can_undo, can_redo);

@@ -48,12 +48,14 @@ pub struct Settings {
     pub(crate) autosave_seconds: u32,
     /// The files of the projects that were open last, beginning with the latest.
     pub(crate) recent_projects: Vec<PathBuf>,
-    /// What the user has chosen last. The next three are for the control thread, which does
+    /// What the user has chosen last. The next four are for the control thread, which does
     /// without if one of them is not available when the program starts. They stay the same then.
     ///
     /// This is the [label](trackrust_core::message::BackendKind::label) of a backend, which may
     /// not be a part of this build.
     pub audio_backend: Option<String>,
+    /// An output of this backend, or `None` for its default one.
+    pub output_device: Option<String>,
     pub buffer_frames: Option<u32>,
     pub midi_input: Option<String>,
 }
@@ -76,6 +78,7 @@ impl Default for Settings {
             autosave_seconds: DEFAULT_AUTOSAVE_SECONDS,
             recent_projects: Vec::new(),
             audio_backend: None,
+            output_device: None,
             buffer_frames: None,
             midi_input: None,
         }
@@ -201,6 +204,7 @@ mod tests {
             autosave_seconds: 600,
             recent_projects: vec![project],
             audio_backend: Some("ASIO".into()),
+            output_device: Some("Köpfhörer (2- \"USB\")".into()),
             buffer_frames: Some(64),
             midi_input: Some("Keyboard".into()),
         };

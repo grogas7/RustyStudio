@@ -36,6 +36,8 @@ directories = "=6.0.0"
 
 # Audio and MIDI I/O
 cpal = "=0.18.2"
+# The part of cpal that talks to ASIO. Has to be the version that cpal uses.
+asio-sys = "=0.4.0"
 midir = "=0.11.2"
 wmidi = "=4.0.11"
 windows-sys = "=0.61.2"

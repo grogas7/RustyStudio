@@ -97,6 +97,10 @@ impl From<io::Error> for TrackRustError {
 pub enum AudioError {
     /// There is no output device, or it was disconnected.
     DeviceNotFound,
+    /// The output device that was asked for is not there, but others may be.
+    OutputNotFound,
+    /// The ASIO driver cannot be changed while the program runs, for the given reason.
+    DriverNotChanged(String),
     /// The output stream could not be built, started or kept running.
     StreamError(String),
     /// The device does not support the requested buffer size.
@@ -124,6 +128,12 @@ impl fmt::Display for AudioError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::DeviceNotFound => write!(f, "no audio output device is available"),
+            Self::OutputNotFound => write!(f, "the output device is not connected"),
+            Self::DriverNotChanged(reason) => write!(
+                f,
+                "could not change the ASIO driver: {reason}. The current one stays in use. \
+                 Another device has to be chosen in the ASIO control panel of the driver"
+            ),
             Self::StreamError(reason) => write!(f, "audio stream error: {reason}"),
             Self::BufferSizeNotSupported { frames } => {
                 write!(f, "the device does not support a buffer of {frames} frames")
@@ -155,6 +165,8 @@ impl Error for AudioError {
             | Self::WavDecodeError(_)
             | Self::TrackNotFound
             | Self::NothingArmed
+            | Self::OutputNotFound
+            | Self::DriverNotChanged(_)
             | Self::MidiError(_) => None,
         }
     }

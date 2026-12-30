@@ -35,13 +35,93 @@ pub trait AudioBackend {
     fn device_info(&self) -> DeviceInfo;
 }
 
-/// Opens the default device of a backend.
-pub(super) fn open_backend(kind: BackendKind) -> Result<Box<dyn AudioBackend>, AudioError> {
-    match kind {
-        BackendKind::Wasapi => Ok(Box::new(CpalBackend::new()?)),
-        #[cfg(all(windows, feature = "asio"))]
-        BackendKind::Asio => Ok(Box::new(super::AsioBackend::new()?)),
+/// Finds and opens the outputs of all backends.
+pub(super) trait Backends {
+    /// Opens an output by its name, or the default one.
+    fn open(
+        &self,
+        kind: BackendKind,
+        output: Option<&str>,
+    ) -> Result<Box<dyn AudioBackend>, AudioError>;
+
+    /// The names of all outputs. Empty if they cannot be found out.
+    fn outputs(&self, kind: BackendKind) -> Vec<String>;
+}
+
+/// Those of the computer.
+pub(super) struct SystemBackends;
+
+impl Backends for SystemBackends {
+    fn open(
+        &self,
+        kind: BackendKind,
+        output: Option<&str>,
+    ) -> Result<Box<dyn AudioBackend>, AudioError> {
+        match kind {
+            BackendKind::Wasapi => Ok(Box::new(CpalBackend::open_output(output)?)),
+            #[cfg(all(windows, feature = "asio"))]
+            BackendKind::Asio => Ok(Box::new(super::AsioBackend::open_output(output)?)),
+        }
     }
+
+    fn outputs(&self, kind: BackendKind) -> Vec<String> {
+        match kind {
+            BackendKind::Wasapi => {
+                let devices = cpal::default_host().output_devices();
+                let devices = devices.into_iter().flatten();
+                tell_apart(devices.map(|device| name_of(&device)))
+            }
+            #[cfg(all(windows, feature = "asio"))]
+            BackendKind::Asio => super::asio::driver_names(),
+        }
+    }
+}
+
+/// For tests and the like, where any output will do.
+impl<F> Backends for F
+where
+    F: Fn(BackendKind, Option<&str>) -> Result<Box<dyn AudioBackend>, AudioError>,
+{
+    fn open(
+        &self,
+        kind: BackendKind,
+        output: Option<&str>,
+    ) -> Result<Box<dyn AudioBackend>, AudioError> {
+        self(kind, output)
+    }
+
+    fn outputs(&self, _: BackendKind) -> Vec<String> {
+        Vec::new()
+    }
+}
+
+pub(super) fn name_of(device: &cpal::Device) -> String {
+    device
+        .description()
+        .map_or_else(|_| "unknown device".into(), |d| d.name().to_owned())
+}
+
+/// Adds a number to the names that were there before, because an output is chosen by its name.
+fn tell_apart(names: impl Iterator<Item = String>) -> Vec<String> {
+    let mut known: Vec<String> = Vec::new();
+    for name in names {
+        let numbered = (2..).map(|number| format!("{name} ({number})"));
+        let mut options = std::iter::once(name.clone()).chain(numbered);
+        known.extend(options.find(|option| !known.contains(option)));
+    }
+    known
+}
+
+/// Finds a device by the name that [`tell_apart`] has given it.
+fn find_output(host: &cpal::Host, name: &str) -> Result<cpal::Device, AudioError> {
+    let devices = host.output_devices().map_err(|e| stream_error(&e))?;
+    let devices: Vec<cpal::Device> = devices.collect();
+    let names = tell_apart(devices.iter().map(name_of));
+    let mut found = devices.into_iter().zip(names);
+    let (device, _) = found
+        .find(|(_, known)| known == name)
+        .ok_or(AudioError::OutputNotFound)?;
+    Ok(device)
 }
 
 const PREFERRED_BUFFER_FRAMES: u32 = 256;
@@ -52,7 +132,7 @@ const CONVERSION_FRAMES: usize = 1024;
 /// How long to wait for a closed stream to hand its callback back.
 const CALLBACK_RETURN_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Plays through the default output device of the platform's default host:
+/// Plays through an output device of the platform's default host:
 /// WASAPI (shared mode) on Windows, CoreAudio on macOS, ALSA on Linux.
 ///
 /// For lower latency on Windows, see `AsioBackend` behind the `asio` feature.
@@ -72,10 +152,18 @@ pub struct CpalBackend {
 impl CpalBackend {
     /// Opens the default output device. No sound is produced until [`AudioBackend::start`].
     pub fn new() -> Result<Self, AudioError> {
+        Self::open_output(None)
+    }
+
+    /// Opens an output device by its name, or the default one.
+    pub fn open_output(name: Option<&str>) -> Result<Self, AudioError> {
         let host = cpal::default_host();
-        let device = host
-            .default_output_device()
-            .ok_or(AudioError::DeviceNotFound)?;
+        let device = match name {
+            Some(name) => find_output(&host, name)?,
+            None => host
+                .default_output_device()
+                .ok_or(AudioError::DeviceNotFound)?,
+        };
         let supported = device
             .default_output_config()
             .map_err(|e| stream_error(&e))?;
@@ -89,10 +177,7 @@ impl CpalBackend {
         supported: cpal::SupportedStreamConfig,
     ) -> Self {
         let supported_buffer = *supported.buffer_size();
-        let name = device
-            .description()
-            .map_or_else(|_| "unknown device".into(), |d| d.name().to_owned());
-
+        let name = name_of(&device);
         let (buffer_size, buffer_frames) = initial_buffer(supported_buffer);
         let mut config = supported.config();
         config.buffer_size = buffer_size;
@@ -430,6 +515,33 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn outputs_with_the_same_name_get_numbers() {
+        let names = |names: &[&str]| tell_apart(names.iter().map(|name| (*name).to_owned()));
+        assert_eq!(names(&["A", "B"]), ["A", "B"]);
+        assert_eq!(names(&["A", "A", "B", "A"]), ["A", "A (2)", "B", "A (3)"]);
+        assert_eq!(names(&["A (2)", "A", "A"]), ["A (2)", "A", "A (3)"]);
+    }
+
+    /// Lists them whether there are any or not, and does not make up any others.
+    #[test]
+    fn unknown_outputs_are_not_found() {
+        for kind in BackendKind::ALL {
+            let outputs = SystemBackends.outputs(*kind);
+            let name = "No device has this name";
+            assert!(
+                !outputs
+                    .iter()
+                    .any(|output| output.is_empty() || output == name)
+            );
+            // An ASIO driver would have to be loaded for this.
+            if *kind == BackendKind::Wasapi {
+                let error = SystemBackends.open(*kind, Some(name)).err();
+                assert!(error.is_some_and(|error| error != AudioError::DeviceNotFound));
+            }
+        }
+    }
+
+    #[test]
     fn latency_is_the_buffer_duration() {
         assert_eq!(buffer_duration(480, 48_000), Duration::from_millis(10));
         assert_eq!(buffer_duration(480, 0), Duration::ZERO);
@@ -484,6 +596,20 @@ pub(super) mod tests {
     #[ignore = "needs an audio output device"]
     fn real_device_survives_rebuilds_and_restarts() {
         exercise_device(&mut CpalBackend::new().unwrap());
+    }
+
+    /// Plays silence through every output that is connected, one after the other.
+    #[test]
+    #[ignore = "needs an audio output device"]
+    fn every_real_output_can_be_opened_by_its_name() {
+        let outputs = SystemBackends.outputs(BackendKind::Wasapi);
+        assert!(!outputs.is_empty());
+        for name in outputs {
+            let mut backend = CpalBackend::open_output(Some(&name)).unwrap();
+            println!("{:?}", backend.device_info());
+            backend.start(Box::new(|out| out.fill(0.0))).unwrap();
+            backend.stop().unwrap();
+        }
     }
 
     pub(in crate::audio) fn exercise_device(backend: &mut dyn AudioBackend) {
