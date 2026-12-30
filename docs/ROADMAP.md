@@ -366,7 +366,7 @@ This settles some of the limitations below: the empty plugin tree and the disabl
 
 0.2 — Audio Input and Recording
 
-Status: 0.2.0 is ready to be released, with M9a and M9b. Windows installer only; macOS packaging still pending runner availability.
+Status: released on 2026-12-30 with the tag v0.2.0, with M9a and M9b, see https://github.com/grogas7/TrackRust/releases/tag/v0.2.0. Windows installer only; macOS packaging still pending runner availability.
 
 M9a — Audio Input and Monitoring
 
@@ -636,13 +636,15 @@ As of M9a, in audio input:
 
 - The latency is only estimated: one buffer of the input and one of the output. The buffer that always waits between the two callbacks and what the devices add are not in it.
 
+- One buffer of the input (about 10 ms) is always kept in reserve between the two callbacks. Without it, there are gaps in the sound. It adds about 10 ms to the latency of monitoring.
+
 - Input source, arming and monitoring are not undoable, like all settings of a track. They are saved with the project.
 
 - If the input is unplugged, it is turned off and has to be chosen again.
 
 As of M9b, in audio recording:
 
-- The automatic compensation is too small. On the development machine, with USB headphones and a wireless microphone, the latency was 98 ms, but the estimate is 20 ms. The value can be entered by hand. A better estimate could use the time stamps of the streams, or a measurement that the program does itself.
+- The automatic compensation is too small. On the development machine, with USB headphones and a wireless microphone, the latency was 98 ms, but the estimate is 20 ms: USB headsets and the shared mode of WASAPI can add 70 to 80 ms that are not in it. The value can be entered by hand. A better estimate could use the time stamps of the streams, or a measurement that the program does itself.
 
 - No punch-in or overdubbing, no several takes, and no loop recording: the loop is bypassed.
 

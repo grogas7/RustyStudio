@@ -161,6 +161,26 @@ fn the_latency_is_estimated_or_entered() {
 }
 
 #[test]
+fn the_estimated_latency_says_what_is_not_in_it() {
+    let mut window = Window::new();
+    window.open_device();
+    window.click("Settings");
+    window.click("Audio Devices");
+    window.input_level(0.0);
+    let estimate = window.find("10.0 ms");
+    window.frame(vec![Event::PointerMoved(estimate)]);
+    for _ in 0..90 {
+        window.frame(Vec::new());
+    }
+    let mut texts = window.texts.iter().map(|(text, _)| text);
+    let hint = texts.find(|text| text.contains("Auto only estimates"));
+    assert!(
+        hint.expect("a hint")
+            .contains("Use Manual when recordings land late")
+    );
+}
+
+#[test]
 fn the_source_and_the_monitor_belong_to_the_track() {
     let mut window = Window::new();
     let source = |track_id, source| AudioCommand::SetTrackInputSource { track_id, source };

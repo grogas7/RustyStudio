@@ -153,7 +153,10 @@ fn show_input_level(ui: &mut Ui, view: &ViewState) {
 fn show_input_latency(ui: &mut Ui, view: &mut ViewState, label: egui::Id) {
     const HINT: &str = "What you play while listening arrives later than it was meant to. That much \
         is left out at the beginning of an audio recording, so that its clip is in time. A change \
-        applies to the next recording.";
+        applies to the next recording.\n\n\
+        Auto only estimates the latency of the buffers, often about 20 ms. USB headsets and the shared \
+        mode of WASAPI can add 70 to 80 ms more. Use Manual when recordings land late, with about 98 ms \
+        for example.";
     let estimate = view.estimated_input_latency_ms();
     let setting = &mut view.settings.input_latency;
     ui.horizontal(|ui| {
@@ -174,8 +177,7 @@ fn show_input_latency(ui: &mut Ui, view: &mut ViewState, label: egui::Id) {
             .on_hover_text(HINT);
         match setting {
             LatencyCompensation::Auto => {
-                ui.label(format!("{estimate:.1} ms"))
-                    .on_hover_text("Estimated: one buffer of the input and one of the output");
+                ui.label(format!("{estimate:.1} ms")).on_hover_text(HINT);
             }
             LatencyCompensation::Manual(ms) => {
                 ui.add(

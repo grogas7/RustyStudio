@@ -219,10 +219,14 @@ saved. So save it first to have everything in one place.
 
 **If recordings are late.** What you play arrives later than it was meant to. TrackRust leaves out as much at
 the beginning of a recording as **Input latency compensation** says in **Settings**, **Audio Devices**. *Auto*
-is one buffer of the input and one of the output, and is always too little, because Windows and the devices
-do not say what they add. With a wireless microphone, that can be much. To measure it, play a clip with a
-short click, hold the microphone to the headphones, and record it with *Manual* and 0 ms. The distance between
-the two clicks is the value to enter.
+only estimates the latency of the buffers, one of the input and one of the output, which is about 20 ms on our
+computer. USB headsets and the shared mode of WASAPI can add about 70 to 80 ms more, which they do not report.
+So use *Manual* when recordings land late: on our computer, the right value is about 98 ms. To measure yours,
+play a clip with a short click, hold the microphone to the headphones, and record it with *Manual* and 0 ms. The
+distance between the two clicks is the value to enter.
+
+**What you hear while monitoring is late as well.** One buffer of the input, about 10 ms, is always kept in
+reserve, because there would be gaps in the sound without it. It adds about 10 ms to the latency of monitoring.
 
 ### Plugins
 

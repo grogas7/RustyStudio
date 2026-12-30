@@ -45,15 +45,17 @@ What does not work, or not in the way you may expect. Most of this is planned fo
 - There is one input for all tracks. All of its channels are mixed to one, so a microphone on one of two
   channels is half as loud.
 - What you hear is late by at least two buffers of the input and one of the output, which is about 30 ms with
-  WASAPI. Some microphones and audio interfaces can play their input directly, without that.
+  WASAPI. One of these buffers, about 10 ms, is a reserve: without it, there would be gaps in the sound. Some
+  microphones and audio interfaces can play their input directly, without any of that.
 - If the input is unplugged, it is turned off, and has to be chosen again when it is back.
 
 ## Recording audio
 
-- **The automatic compensation of the latency is too small.** It only counts one buffer of the input and one of
-  the output, because the devices do not say what they add. On our computer, with USB headphones and a wireless
-  microphone, it took 98 ms instead of 20. Measure it once and enter it, see the
-  [README](../README.md#recording-audio).
+- **The automatic compensation of the latency is too small.** *Auto* only estimates the latency of the buffers,
+  one of the input and one of the output, which is about 20 ms on our computer. USB headsets and the shared mode
+  of WASAPI can add about 70 to 80 ms more, which they do not report. Use *Manual* when recordings land late: on
+  our computer, with USB headphones and a wireless microphone, the right value is about 98 ms. Measure yours once
+  and enter it, see the [README](../README.md#recording-audio).
 - The compensation leaves out the beginning of the recording. If that is all there is, there is no clip.
 - A recording begins with an audio buffer, not exactly where the button was pressed.
 - **There is no punch-in, no overdubbing, no loop recording and there are no takes.** The loop is ignored while
