@@ -271,14 +271,24 @@ fn show_midi(ui: &mut Ui, view: &ViewState, commands: &mut Vec<AudioCommand>) {
             }
         }
     });
-    let state = match (view.telemetry.midi_input_active, view.midi_ports.len()) {
-        (true, _) => "Open",
-        (false, 0) => "No MIDI device is connected",
-        (false, _) => "Closed",
+    let state = if view.telemetry.midi_input_active {
+        "Open"
+    } else {
+        "Closed"
     };
     text_row(ui, "State", state);
     let dropped = view.telemetry.midi_events_dropped;
     text_row(ui, "Lost events", &dropped.to_string());
+
+    // Always there, so that nobody has to look for the ports in the field.
+    section(ui, "MIDI Input Ports");
+    if view.midi_ports.is_empty() {
+        text_row(ui, "No MIDI input ports found", "");
+    }
+    for port in &view.midi_ports {
+        let in_use = open == Some(&**port);
+        text_row(ui, port, if in_use { "In use" } else { "" });
+    }
 }
 
 /// Where plugins come from, and which of them cannot be used.

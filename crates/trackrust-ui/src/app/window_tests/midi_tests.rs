@@ -552,23 +552,73 @@ fn the_mixer_shows_and_changes_the_instrument() {
 }
 
 #[test]
-fn the_record_button_needs_an_armed_track() {
-    const ARM_HINT: &str = "Arm a track to record MIDI";
+fn the_record_button_says_what_is_missing() {
+    const NO_PORTS: &str = "No MIDI input ports found on this system.";
+    const NO_INPUT: &str = "No MIDI input selected. Choose a port in Settings > MIDI Devices.";
+    const NOTHING_ARMED: &str =
+        "No track is armed. Click R on a track (or use Arm all inputs) to arm it.";
     let mut window = Window::new();
     let button = window.record_button();
+    let inputs = |window: &mut Window, open: Option<&str>| {
+        window
+            .events
+            .send(AudioEvent::MidiInputsChanged {
+                ports: vec!["Keys".into()],
+                open: open.map(str::to_owned),
+            })
+            .unwrap();
+        window.frame(Vec::new());
+    };
+    // Whether tracks are armed only matters once there is an input.
+    for armed in [false, true] {
+        if armed {
+            window.key(Modifiers::ALT, Key::R);
+            window.carry_out();
+        }
+        window.click_at(button);
+        assert!(window.carry_out().is_empty() && window.shows(NO_PORTS));
+    }
+    inputs(&mut window, None);
     window.click_at(button);
-    assert!(window.carry_out().is_empty() && window.shows(ARM_HINT));
-    // The hint goes away by itself.
-    window.time += 4.0;
-    window.frame(Vec::new());
-    window.frame(Vec::new());
-    assert!(!window.shows(ARM_HINT));
-
+    assert!(window.carry_out().is_empty() && window.shows(NO_INPUT));
+    assert!(!window.shows(NO_PORTS));
     window.key(Modifiers::ALT, Key::R);
     window.carry_out();
+    inputs(&mut window, Some("Keys"));
+    window.click_at(button);
+    assert!(window.carry_out().is_empty() && window.shows(NOTHING_ARMED));
+    // It can be read for a few seconds, does not block anything, and goes away by itself.
+    window.time += 3.0;
+    window.key(Modifiers::NONE, Key::T);
+    assert_eq!(window.carry_out(), [AudioCommand::AddTrack]);
+    assert!(window.shows(NOTHING_ARMED));
+    window.time += 3.0;
+    window.frame(Vec::new());
+    window.frame(Vec::new());
+    assert!(!window.shows(NOTHING_ARMED));
+}
+
+#[test]
+fn the_record_button_starts_and_stops() {
+    let mut window = Window::new();
+    let button = window.record_button();
+    window.key(Modifiers::ALT, Key::R);
+    window.carry_out();
+    let changed = AudioEvent::MidiInputsChanged {
+        ports: vec!["Keys".into()],
+        open: Some("Keys".into()),
+    };
+    window.events.send(changed).unwrap();
+    window.frame(Vec::new());
     window.click_at(button);
     assert_eq!(window.carry_out(), [AudioCommand::StartRecord]);
-    assert!(window.shows("No MIDI input is open, choose one in Settings > MIDI Devices"));
+    // Nothing is missing.
+    assert!(
+        !window
+            .texts
+            .iter()
+            .any(|(text, _)| text.starts_with("No ") && text.ends_with('.'))
+    );
     let lit = |window: &Window| {
         let transport = SIZE.y - transport::HEIGHT;
         let fills = &window.fills;
@@ -579,6 +629,12 @@ fn the_record_button_needs_an_armed_track() {
     assert!(!lit(&window));
     window.recording(true);
     assert!(lit(&window));
+    // Also if the input is gone in the meantime.
+    let gone = AudioEvent::MidiInputsChanged {
+        ports: Vec::new(),
+        open: None,
+    };
+    window.events.send(gone).unwrap();
     window.click_at(button);
     assert_eq!(window.carry_out(), [AudioCommand::StopRecord]);
     // The space key pauses, which ends the recording as well.
@@ -586,17 +642,17 @@ fn the_record_button_needs_an_armed_track() {
     assert_eq!(window.carry_out(), [AudioCommand::Pause]);
     window.recording(false);
     assert!(!lit(&window));
+}
 
-    // With an input, there is nothing to say.
-    let changed = AudioEvent::MidiInputsChanged {
-        ports: vec!["Keys".into()],
-        open: Some("Keys".into()),
-    };
-    window.events.send(changed).unwrap();
-    window.time += 5.0;
-    window.click_at(button);
-    assert_eq!(window.carry_out(), [AudioCommand::StartRecord]);
-    assert!(!window.shows("No MIDI input is open, choose one in Settings > MIDI Devices"));
+#[test]
+fn the_button_to_arm_a_track_explains_itself() {
+    let mut window = Window::new();
+    let button = window.find("R");
+    window.frame(vec![Event::PointerMoved(button)]);
+    for _ in 0..90 {
+        window.frame(Vec::new());
+    }
+    assert!(window.shows("Arm track for MIDI recording"));
 }
 
 /// A recording becomes a clip that is selected, but it does not open by itself.
@@ -626,7 +682,7 @@ fn the_midi_input_is_chosen_in_the_settings() {
     let mut window = Window::new();
     window.click("Settings");
     window.click("MIDI Devices");
-    assert!(window.shows("No MIDI device is connected"));
+    assert!(window.shows("No MIDI input ports found"));
     let report = |window: &mut Window, open: Option<&str>| {
         let changed = AudioEvent::MidiInputsChanged {
             ports: vec!["Keys".into(), "Pads".into()],
@@ -642,9 +698,10 @@ fn the_midi_input_is_chosen_in_the_settings() {
         window.frame(Vec::new());
     };
     report(&mut window, None);
-    assert!(window.shows("Closed"));
+    assert!(window.shows("Closed") && !window.shows("No MIDI input ports found"));
+    // Listed below the field as well.
+    assert!(window.shows("Keys") && window.shows("Pads"));
     window.click("None");
-    assert!(window.shows("Keys"));
     window.click("Pads");
     let set = |port: Option<&str>| AudioCommand::SetMidiInputPort {
         port: port.map(str::to_owned),

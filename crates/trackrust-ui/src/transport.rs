@@ -1,8 +1,8 @@
 //! The bar at the bottom: play, record, pause, stop, loop, tempo and position.
 
 use egui::{
-    Align2, Color32, DragValue, FontId, Painter, Pos2, Rect, Response, Role, Sense, Stroke,
-    StrokeKind, Ui, WidgetInfo, vec2,
+    Align2, Area, Color32, DragValue, FontId, Frame, Id, Label, Margin, Order, Painter, Pos2, Rect,
+    Response, RichText, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, vec2,
 };
 use trackrust_core::arrangement::{Arrangement, MAX_BPM, MIN_BPM, TimeSelection, samples_to_beats};
 use trackrust_core::edit::EditCommand;
@@ -19,8 +19,14 @@ const BUTTON_WIDTH: f32 = 52.0;
 const BUTTON_HEIGHT: f32 = 32.0;
 const DISPLAY_WIDTH: f32 = 216.0;
 
-/// How long a hint stays, in seconds.
-const HINT_TIME: f64 = 4.0;
+/// How long a hint stays, in seconds. Enough to read it twice.
+const HINT_TIME: f64 = 6.0;
+
+/// What recording needs, in the order in which it can be put right.
+const NO_PORTS: &str = "No MIDI input ports found on this system.";
+const NO_INPUT: &str = "No MIDI input selected. Choose a port in Settings > MIDI Devices.";
+const NOTHING_ARMED: &str =
+    "No track is armed. Click R on a track (or use Arm all inputs) to arm it.";
 
 type Icon = fn(&Painter, Pos2, f32, Color32);
 
@@ -66,7 +72,21 @@ pub(crate) fn show(
     });
 }
 
-/// Records MIDI to all armed tracks. Without any, it only says so.
+/// Why recording cannot start, or `None` if it can. Without an input it would start, but the user
+/// could only find out afterwards that there is nothing in the clip.
+fn missing_for_recording(view: &ViewState) -> Option<&'static str> {
+    if view.open_midi_port.is_none() {
+        return Some(if view.midi_ports.is_empty() {
+            NO_PORTS
+        } else {
+            NO_INPUT
+        });
+    }
+    let is_armed = view.arrangement.tracks.iter().any(|track| track.armed);
+    (!is_armed).then_some(NOTHING_ARMED)
+}
+
+/// Records MIDI to all armed tracks. If something is missing for that, it only says what.
 fn record_button(ui: &mut Ui, view: &ViewState, hint: &mut RecordHint) -> Option<AudioCommand> {
     let recording = view.telemetry.recording;
     let state = Some((recording, colors().red));
@@ -74,33 +94,42 @@ fn record_button(ui: &mut Ui, view: &ViewState, hint: &mut RecordHint) -> Option
     let now = ui.input(|input| input.time);
     let mut command = None;
     if response.clicked() {
-        let is_armed = view.arrangement.tracks.iter().any(|track| track.armed);
-        let text = match (recording, is_armed) {
-            (true, _) => {
-                command = Some(AudioCommand::StopRecord);
-                ""
-            }
-            (false, true) => {
-                command = Some(AudioCommand::StartRecord);
-                // Records nothing, but that is not obvious.
-                if view.open_midi_port.is_some() {
-                    ""
-                } else {
-                    "No MIDI input is open, choose one in Settings > MIDI Devices"
-                }
-            }
-            (false, false) => "Arm a track to record MIDI",
-        };
-        *hint = RecordHint {
-            text,
-            until: now + HINT_TIME,
-        };
+        hint.text = "";
+        if recording {
+            command = Some(AudioCommand::StopRecord);
+        } else if let Some(text) = missing_for_recording(view) {
+            *hint = RecordHint {
+                text,
+                until: now + HINT_TIME,
+            };
+        } else {
+            command = Some(AudioCommand::StartRecord);
+        }
     }
     if !hint.text.is_empty() && now < hint.until {
-        response.show_tooltip_text(hint.text);
-        ui.ctx().request_repaint();
+        show_hint(ui, hint.text);
     }
     command
+}
+
+/// A message above the bar that is not in the way of anything.
+fn show_hint(ui: &Ui, text: &str) {
+    let frame = Frame::new()
+        .fill(colors().panel)
+        .stroke(Stroke::new(1.0, colors().accent))
+        .corner_radius(4.0)
+        .inner_margin(Margin::symmetric(14, 9));
+    Area::new(Id::unique("record hint"))
+        .order(Order::Foreground)
+        .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -HEIGHT - 12.0))
+        .interactable(false)
+        .show(ui.ctx(), |ui| {
+            frame.show(ui, |ui| {
+                let text = RichText::new(text).size(14.0).color(colors().strong_text);
+                ui.add(Label::new(text).extend());
+            });
+        });
+    ui.ctx().request_repaint();
 }
 
 /// Turning the loop on repeats the selected time, or everything if nothing is selected.

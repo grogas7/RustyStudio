@@ -294,7 +294,8 @@ pub(crate) fn instrument_chip(
 /// Whether a track gets what arrives from the MIDI input.
 pub(crate) fn arm_button(ui: &Ui, rect: Rect, id: Id, track: &Track) -> Option<AudioCommand> {
     let name = format!("Arm {} for the MIDI input", track.name);
-    let clicked = toggle_in(ui, rect, id, "R", &name, track.armed, colors().red);
+    let hint = "Arm track for MIDI recording";
+    let clicked = toggle_in(ui, rect, id, "R", &name, hint, track.armed, colors().red);
     clicked.then_some(AudioCommand::SetTrackArmed {
         track_id: track.id,
         armed: !track.armed,
@@ -531,16 +532,18 @@ pub(crate) fn paint_level(ui: &Ui, rect: Rect, level: f32) {
 
 /// Returns whether it was clicked.
 pub(crate) fn toggle(ui: &Ui, rect: Rect, id: Id, letter: &str, name: &str, on: bool) -> bool {
-    toggle_in(ui, rect, id, letter, name, on, colors().accent)
+    toggle_in(ui, rect, id, letter, name, name, on, colors().accent)
 }
 
-/// The same with another colour for when it is on.
+/// The same with another text for the pointer, and another colour for when it is on.
+#[expect(clippy::too_many_arguments)]
 fn toggle_in(
     ui: &Ui,
     rect: Rect,
     id: Id,
     letter: &str,
     name: &str,
+    hint: &str,
     on: bool,
     color: Color32,
 ) -> bool {
@@ -560,7 +563,7 @@ fn toggle_in(
         FontId::proportional(if letter.len() > 1 { 11.0 } else { 13.0 }),
         if on { Color32::WHITE } else { colors().text },
     );
-    response.on_hover_text(name).clicked()
+    response.on_hover_text(hint).clicked()
 }
 
 /// The switch for the limiter of the master, and by how much it turns the sound down at the
