@@ -10,7 +10,10 @@ use trackrust_core::message::{
     ProjectStatus, TelemetryWriter,
 };
 use trackrust_core::mixer::StripId;
-use trackrust_core::plugin::{self, PluginDescriptor, PluginScan};
+use trackrust_core::plugin::{
+    self, CachedPlugins, PluginDescriptor, PluginError, PluginScan, ScanReport, load_plugin_cache,
+    save_plugin_cache,
+};
 use trackrust_core::project::PROJECT_EXTENSION;
 use trackrust_core::recovery::Recovery;
 
@@ -38,6 +41,9 @@ pub struct StartOptions {
     pub preferences: Preferences,
     /// The folder for autosaved copies. Without one, nothing is autosaved.
     pub recovery: Option<PathBuf>,
+    /// The file with the results of the last plugin scan. If it is not there yet or cannot be
+    /// used, there is a scan. Without a name for it, only when the user wants one.
+    pub plugin_cache: Option<PathBuf>,
     /// Plays to this instead of opening a device, so that nobody hears anything.
     pub meter: Option<CallbackMeter>,
 }
@@ -64,13 +70,7 @@ pub fn spawn_control_thread(
             }
             None => Player::new(telemetry),
         };
-        let mut control = Control {
-            player,
-            events,
-            scan: None,
-            history: (false, false),
-            project: None,
-        };
+        let mut control = Control::new(player, events);
         control.open(&options);
         loop {
             match commands.recv_timeout(UPDATE_INTERVAL) {
@@ -117,6 +117,9 @@ struct Control {
     /// The plugin scan that is running, if any. Each file is scanned by a process of its
     /// own, which this thread only looks after between its other tasks.
     scan: Option<PluginScan>,
+    start_scan: Box<dyn Fn() -> Result<PluginScan, PluginError>>,
+    /// See [`StartOptions::plugin_cache`].
+    plugin_cache: Option<PathBuf>,
     /// What the UI knows about [`Player::history`].
     history: (bool, bool),
     /// What the UI knows about [`Player::project_status`], or `None` if it is to be told again.
@@ -124,7 +127,22 @@ struct Control {
 }
 
 impl Control {
+    fn new(player: Player, events: EventSender) -> Self {
+        Self {
+            player,
+            events,
+            scan: None,
+            start_scan: Box::new(PluginScan::start),
+            plugin_cache: None,
+            history: (false, false),
+            project: None,
+        }
+    }
+
     fn open(&mut self, options: &StartOptions) {
+        self.plugin_cache.clone_from(&options.plugin_cache);
+        // Before anything that takes longer, because the browser waits for it.
+        let is_scanned = self.recall_plugins();
         self.player.set_preferences(options.preferences);
         if let Some(folder) = &options.recovery {
             self.player.set_recovery(Recovery::new(folder.clone()));
@@ -175,6 +193,38 @@ impl Control {
             let path = std::path::absolute(path).unwrap_or(path.to_owned());
             self.open_project(|player| player.open_project(&path));
         }
+        if !is_scanned && let Err(error) = self.scan_plugins() {
+            self.report(error);
+        }
+    }
+
+    /// Tells the UI what the last scan has found. Returns false if there has to be another one.
+    fn recall_plugins(&self) -> bool {
+        let Some(file) = &self.plugin_cache else {
+            return true;
+        };
+        match load_plugin_cache(file) {
+            Ok(Some(CachedPlugins { report, missing })) => {
+                self.announce_plugins(report, missing);
+                true
+            }
+            Ok(None) => false,
+            Err(error) => {
+                let file = file.display();
+                self.emit(AudioEvent::Error(format!(
+                    "Scanning for plugins again, {file} is damaged: {error}"
+                )));
+                false
+            }
+        }
+    }
+
+    fn announce_plugins(&self, report: ScanReport, missing: usize) {
+        self.emit(AudioEvent::PluginsScanned {
+            plugins: report.plugins,
+            skipped: report.skipped,
+            missing,
+        });
     }
 
     /// Opens the device that the user prefers, or else any.
@@ -249,31 +299,31 @@ impl Control {
         });
     }
 
-    fn start_scan(&mut self) -> Result<(), AudioError> {
+    fn scan_plugins(&mut self) -> Result<(), AudioError> {
         if self.scan.is_none() {
-            self.scan = Some(PluginScan::start()?);
+            self.scan = Some((self.start_scan)()?);
             self.announce_scan();
         }
         Ok(())
     }
 
-    /// Reports the progress of the scan, or its result if it is finished.
+    /// Reports the progress of the scan, or its result if it is finished, which is also kept for
+    /// the next start.
     fn announce_scan(&mut self) {
-        let event = match self.scan.take_if(|scan| scan.is_finished()) {
-            Some(scan) => {
-                let report = scan.into_report();
-                AudioEvent::PluginsScanned {
-                    plugins: report.plugins,
-                    skipped: report.skipped,
-                }
+        if let Some(scan) = self.scan.take_if(|scan| scan.is_finished()) {
+            let report = scan.into_report();
+            if let Some(file) = &self.plugin_cache
+                && let Err(error) = save_plugin_cache(file, &report)
+            {
+                self.emit(AudioEvent::Error(format!(
+                    "Could not remember the plugins: {error}"
+                )));
             }
-            None => {
-                let Some(scan) = &self.scan else { return };
-                let (done, total) = scan.progress();
-                AudioEvent::PluginScanProgress { done, total }
-            }
-        };
-        self.emit(event);
+            self.announce_plugins(report, 0);
+        } else if let Some(scan) = &self.scan {
+            let (done, total) = scan.progress();
+            self.emit(AudioEvent::PluginScanProgress { done, total });
+        }
     }
 
     fn handle(&mut self, command: AudioCommand) {
@@ -395,7 +445,7 @@ impl Control {
                 self.player.remove_send(track_id, bus_id);
                 Ok(())
             }
-            AudioCommand::ScanPlugins => self.start_scan(),
+            AudioCommand::ScanPlugins => self.scan_plugins(),
             AudioCommand::SetTrackPlugin { track_id, plugin } => {
                 self.load_plugin(StripId::Track(track_id), &plugin)
             }
@@ -585,13 +635,9 @@ mod tests {
         let (telemetry, _) = telemetry_channel();
         let (events, receiver) = event_channel();
         let no_device = Box::new(|_| Err(AudioError::DeviceNotFound));
-        let control = Control {
-            player: Player::with_backends(telemetry, no_device),
-            events,
-            scan: None,
-            history: (false, false),
-            project: None,
-        };
+        let player = Player::with_backends(telemetry, no_device);
+        let mut control = Control::new(player, events);
+        control.start_scan = Box::new(|| panic!("nobody has asked for a scan"));
         (control, receiver)
     }
 
@@ -645,6 +691,7 @@ mod tests {
             midi_input: Some("Nobody's keyboard".into()),
             preferences: Preferences::default(),
             recovery: Some(folder.join("recovery")),
+            plugin_cache: None,
         });
         let events: Vec<AudioEvent> = events.try_iter().collect();
         let errors: Vec<&String> = events
@@ -764,13 +811,8 @@ mod tests {
         let (telemetry, _) = telemetry_channel();
         let (sender, events) = event_channel();
         let devices = Box::new(|_| Ok(Box::new(SilentDevice) as Box<dyn AudioBackend>));
-        let mut control = Control {
-            player: Player::with_backends(telemetry, devices),
-            events: sender,
-            scan: None,
-            history: (false, false),
-            project: None,
-        };
+        let player = Player::with_backends(telemetry, devices);
+        let mut control = Control::new(player, sender);
         control.open(&StartOptions::default());
         for command in [
             AudioCommand::AddBus { name: "".into() },
@@ -999,6 +1041,90 @@ mod tests {
         }
         control.handle(AudioCommand::Edit(EditCommand::SetBpm { bpm: 90.0 }));
         assert_eq!(control.player.arrangement().bpm, 90.0);
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// A scan that finds one file and cannot look into it.
+    fn scan_of_one_file() -> Result<PluginScan, PluginError> {
+        let files = vec!["a.vst3".into()];
+        let program = "no-such-program".into();
+        Ok(PluginScan::with_program(program, files, Duration::ZERO))
+    }
+
+    /// The events about plugins since the last call: how many can be used, how many cannot, and
+    /// how many are missing.
+    fn scanned(events: &EventReceiver) -> Vec<(usize, usize, usize)> {
+        let counts = events.try_iter().filter_map(|event| match event {
+            AudioEvent::PluginsScanned {
+                plugins,
+                skipped,
+                missing,
+            } => Some((plugins.len(), skipped.len(), missing)),
+            _ => None,
+        });
+        counts.collect()
+    }
+
+    #[test]
+    fn plugins_are_only_scanned_the_first_time() {
+        let folder = folder("plugins");
+        let file = folder.join("plugins.ron");
+        let options = StartOptions {
+            plugin_cache: Some(file.clone()),
+            ..StartOptions::default()
+        };
+        let (mut first, first_events) = control();
+        first.start_scan = Box::new(scan_of_one_file);
+        first.open(&options);
+        assert_eq!(scanned(&first_events), [(0, 1, 0)]);
+
+        // From now on, a scan by itself would be a panic, see `control`.
+        let (mut second, events) = control();
+        second.open(&options);
+        assert_eq!(scanned(&events), [(0, 0, 0)]);
+
+        // One plugin is still there, and another one is not.
+        let plugin = |path: PathBuf| PluginDescriptor {
+            path,
+            ..trackrust_core::plugin::test_plugin::descriptor::<2>()
+        };
+        let report = ScanReport {
+            plugins: vec![plugin(file.clone()), plugin(folder.join("gone.clap"))],
+            skipped: Vec::new(),
+        };
+        save_plugin_cache(&file, &report).unwrap();
+        let (mut third, events) = control();
+        third.open(&options);
+        assert_eq!(scanned(&events), [(1, 0, 1)]);
+
+        // The user can always ask for another scan, which replaces what was known.
+        first.handle(AudioCommand::ScanPlugins);
+        assert_eq!(scanned(&first_events), [(0, 1, 0)]);
+        let cached = load_plugin_cache(&file).unwrap().unwrap();
+        assert!(cached.report.plugins.is_empty());
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_damaged_list_of_plugins_leads_to_a_scan() {
+        let folder = folder("plugins-damaged");
+        let file = folder.join("plugins.ron");
+        fs::write(&file, "(cache_version: 1, plug").unwrap();
+        let (mut control, events) = control();
+        control.start_scan = Box::new(scan_of_one_file);
+        control.open(&StartOptions {
+            plugin_cache: Some(file.clone()),
+            ..StartOptions::default()
+        });
+        let events: Vec<AudioEvent> = events.try_iter().collect();
+        let warned = events.iter().position(
+            |event| matches!(event, AudioEvent::Error(error) if error.contains("plugins.ron")),
+        );
+        let scanned = events
+            .iter()
+            .position(|event| matches!(event, AudioEvent::PluginsScanned { .. }));
+        assert!(warned.is_some() && warned < scanned, "{events:?}");
+        assert!(load_plugin_cache(&file).unwrap().is_some());
         fs::remove_dir_all(&folder).unwrap();
     }
 

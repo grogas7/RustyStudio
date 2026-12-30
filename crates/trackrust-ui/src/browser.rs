@@ -277,6 +277,7 @@ impl Browser {
                     show_scan(ui, view, actions);
                 } else {
                     self.show_plugins(ui, view, actions);
+                    show_missing(ui, view);
                     ui.add_space(6.0);
                     show_scan(ui, view, actions);
                 }
@@ -553,19 +554,34 @@ fn tab_cell(ui: &mut Ui, name: &str, width: f32, active: bool, enabled: bool) ->
 fn show_scan(ui: &mut Ui, view: &ViewState, actions: &mut Vec<Action>) {
     ui.vertical_centered(|ui| {
         ui.add_space(6.0);
-        let label = match view.scan {
-            Some((done, total)) => format!("Scanning {} of {total}…", done + 1),
-            None if view.plugins.is_none() => "Scan for plugins".into(),
-            None => "Scan again".into(),
-        };
-        if ui
-            .add_enabled(view.scan.is_none(), Button::new(label))
-            .on_hover_text("Looks into every installed CLAP and VST3 plugin, in separate processes")
-            .clicked()
-        {
+        if scan_button(ui, view, "Rescan") {
             actions.push(Action::ScanPlugins);
         }
     });
+}
+
+/// Shows the progress instead of the `name` while there is a scan. Returns whether the user wants
+/// one.
+pub(crate) fn scan_button(ui: &mut Ui, view: &ViewState, name: &str) -> bool {
+    let label = match view.scan {
+        Some((done, total)) => format!("Scanning {} of {total}…", done + 1),
+        None => name.into(),
+    };
+    ui.add_enabled(view.scan.is_none(), Button::new(label))
+        .on_hover_text("Looks into every installed CLAP and VST3 plugin, in separate processes")
+        .clicked()
+}
+
+/// Says how many plugins are not in the list any more, if there are some.
+fn show_missing(ui: &mut Ui, view: &ViewState) {
+    match view.plugins.as_ref().map_or(0, |found| found.missing) {
+        0 => {}
+        1 => note(ui, "1 plugin has been removed since the last scan"),
+        count => {
+            let text = format!("{count} plugins have been removed since the last scan");
+            note(ui, &text);
+        }
+    }
 }
 
 fn note(ui: &mut Ui, text: &str) {
@@ -585,7 +601,7 @@ fn group(ui: &mut Ui, name: &str) {
 }
 
 fn plugins(view: &ViewState) -> &[PluginDescriptor] {
-    view.plugins.as_ref().map_or(&[], |(plugins, _)| plugins)
+    view.plugins.as_ref().map_or(&[], |found| &found.plugins)
 }
 
 /// Whether a name contains what is searched for, in capital letters or not.

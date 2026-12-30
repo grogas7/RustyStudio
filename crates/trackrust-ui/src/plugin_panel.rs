@@ -8,7 +8,7 @@ use trackrust_core::mixer::StripId;
 use trackrust_core::plugin::{EditorState, PluginDescriptor};
 
 use crate::action::Action;
-use crate::app::{LoadedPlugin, ViewState};
+use crate::app::{FoundPlugins, LoadedPlugin, ViewState};
 use crate::automation::automation_button;
 
 /// Where the window opens, and how large it is: below the first tracks, next to their names.
@@ -86,7 +86,10 @@ fn browser(ui: &mut Ui, view: &ViewState, strip: StripId, commands: &mut Vec<Aud
     if let Some((done, total)) = view.scan {
         ui.label(format!("Scanning {} of {total}...", done + 1));
     }
-    let Some((plugins, skipped)) = &view.plugins else {
+    let Some(FoundPlugins {
+        plugins, skipped, ..
+    }) = &view.plugins
+    else {
         return;
     };
     if plugins.is_empty() {

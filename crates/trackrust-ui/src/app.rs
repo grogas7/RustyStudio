@@ -102,8 +102,8 @@ pub(crate) struct ViewState {
     pub arrangement: Arrangement,
     pub can_undo: bool,
     pub can_redo: bool,
-    /// The result of the last scan.
-    pub plugins: Option<(Vec<PluginDescriptor>, Vec<SkippedPlugin>)>,
+    /// The result of the last scan, which may have been in an earlier session.
+    pub plugins: Option<FoundPlugins>,
     /// The files that a running scan has finished, and all files.
     pub scan: Option<(usize, usize)>,
     /// The plugin of each track and bus that has one.
@@ -116,6 +116,14 @@ pub(crate) struct ViewState {
     pub midi_ports: Vec<String>,
     pub open_midi_port: Option<String>,
     pub error: Option<String>,
+}
+
+/// What a scan has found.
+pub(crate) struct FoundPlugins {
+    pub plugins: Vec<PluginDescriptor>,
+    pub skipped: Vec<SkippedPlugin>,
+    /// How many plugins have been removed from the computer since then.
+    pub missing: usize,
 }
 
 /// A plugin in use.
@@ -899,9 +907,17 @@ impl ViewState {
                 (self.midi_ports, self.open_midi_port) = (ports, open);
             }
             AudioEvent::PluginScanProgress { done, total } => self.scan = Some((done, total)),
-            AudioEvent::PluginsScanned { plugins, skipped } => {
+            AudioEvent::PluginsScanned {
+                plugins,
+                skipped,
+                missing,
+            } => {
                 self.scan = None;
-                self.plugins = Some((plugins, skipped));
+                self.plugins = Some(FoundPlugins {
+                    plugins,
+                    skipped,
+                    missing,
+                });
             }
             AudioEvent::PluginLoaded {
                 strip,

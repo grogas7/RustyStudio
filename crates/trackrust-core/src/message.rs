@@ -152,6 +152,7 @@ pub enum AudioCommand {
     SelectStrip {
         strip: StripId,
     },
+    /// Looks into every installed plugin, and remembers the results for the next start.
     ScanPlugins,
     /// Loads a plugin onto a track, in place of the one that is there.
     SetTrackPlugin {
@@ -575,10 +576,12 @@ pub enum AudioEvent {
     },
     /// A plugin scan is running and has finished `done` of `total` files.
     PluginScanProgress { done: usize, total: usize },
-    /// The result of a plugin scan.
+    /// The result of a plugin scan. When the program starts, that of the last one.
     PluginsScanned {
         plugins: Vec<PluginDescriptor>,
         skipped: Vec<SkippedPlugin>,
+        /// How many of the plugins that the last scan has found are gone.
+        missing: usize,
     },
     /// A track or bus has a plugin. Sent again if its parameters or its editor change.
     PluginLoaded {

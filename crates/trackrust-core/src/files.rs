@@ -40,6 +40,11 @@ impl AppFolders {
     pub fn settings_file(&self) -> PathBuf {
         self.config.join("settings.ron")
     }
+
+    /// See [`load_plugin_cache`](crate::plugin::load_plugin_cache).
+    pub fn plugin_cache(&self) -> PathBuf {
+        self.config.join("plugins.ron")
+    }
 }
 
 /// Writes a file in one step, whatever happens: it either has all of the new contents

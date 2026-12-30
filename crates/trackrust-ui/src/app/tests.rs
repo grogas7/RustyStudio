@@ -198,6 +198,7 @@ fn scan_progress_ends_with_the_result() {
     view.apply(AudioEvent::PluginsScanned {
         plugins: Vec::new(),
         skipped: Vec::new(),
+        missing: 0,
     });
     assert_eq!(view.scan, None);
     assert!(view.plugins.is_some());

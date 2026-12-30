@@ -12,7 +12,7 @@ use trackrust_core::message::{AudioCommand, ProjectStatus};
 
 use crate::action::SHORTCUTS;
 use crate::app::ViewState;
-use crate::browser::Browser;
+use crate::browser::{Browser, scan_button};
 use crate::device_panel;
 use crate::settings::{AUTOSAVE_SECONDS, DISPLAY_SCALES, Settings};
 use crate::theme::{ColorScheme, colors};
@@ -90,7 +90,10 @@ impl Category {
                 "Choose the keyboard that plays and records. Its notes go to all tracks that are \
                  armed with R."
             }
-            Self::Plugins => "Where TrackRust looks for plugins.",
+            Self::Plugins => {
+                "Where TrackRust looks for plugins. It remembers what it has found, so scan again \
+                 after installing or updating some."
+            }
         }
     }
 }
@@ -154,12 +157,7 @@ pub(crate) fn show(
                     }
                 }
                 Category::MidiDevices => show_midi(ui, view, commands),
-                Category::Plugins => {
-                    section(ui, "Plugin Folders");
-                    for folder in &view.plugin_folders {
-                        text_row(ui, &folder.display().to_string(), "");
-                    }
-                }
+                Category::Plugins => show_plugins(ui, view, commands),
             }
         });
     });
@@ -281,6 +279,36 @@ fn show_midi(ui: &mut Ui, view: &ViewState, commands: &mut Vec<AudioCommand>) {
     text_row(ui, "State", state);
     let dropped = view.telemetry.midi_events_dropped;
     text_row(ui, "Lost events", &dropped.to_string());
+}
+
+/// Where plugins come from, and which of them cannot be used.
+fn show_plugins(ui: &mut Ui, view: &ViewState, commands: &mut Vec<AudioCommand>) {
+    section(ui, "Plugins");
+    let found = view.plugins.as_ref();
+    let count = found.map_or(0, |found| found.plugins.len());
+    text_row(ui, "Plugins found", &count.to_string());
+    ui.add_space(6.0);
+    if scan_button(ui, view, "Rescan plugins") {
+        commands.push(AudioCommand::ScanPlugins);
+    }
+
+    section(ui, "Plugin Folders");
+    for folder in &view.plugin_folders {
+        text_row(ui, &folder.display().to_string(), "");
+    }
+
+    let skipped = found.map_or(&[][..], |found| &found.skipped);
+    if !skipped.is_empty() {
+        section(ui, "Cannot Be Used");
+        ui.spacing_mut().item_spacing.y = 4.0;
+        ui.add_space(6.0);
+        for plugin in skipped {
+            // Lines of their own, because reasons can be long.
+            ui.label(&plugin.name)
+                .on_hover_text(plugin.path.display().to_string());
+            ui.weak(plugin.reason.to_string());
+        }
+    }
 }
 
 /// A heading with a line below.

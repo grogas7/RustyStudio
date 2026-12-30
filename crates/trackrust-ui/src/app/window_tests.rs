@@ -8,7 +8,7 @@ use egui::{
 use trackrust_core::arrangement::{Clip, TimeSelection};
 use trackrust_core::edit::EditCommand;
 use trackrust_core::message::{CommandReceiver, EventSender, TelemetryWriter};
-use trackrust_core::plugin::PluginFormat;
+use trackrust_core::plugin::{PluginError, PluginFormat};
 use trackrust_core::undo::UndoStack;
 
 use super::tests::app;
@@ -413,6 +413,7 @@ impl Window {
             .send(AudioEvent::PluginsScanned {
                 plugins: plugins.clone(),
                 skipped: Vec::new(),
+                missing: 0,
             })
             .unwrap();
         self.frame(Vec::new());
@@ -635,8 +636,12 @@ fn the_color_scheme_and_the_scale_change_at_once() {
 #[test]
 fn the_browser_finds_and_loads_plugins() {
     let mut window = Window::new();
-    window.click("Scan for plugins");
-    assert_eq!(window.carry_out(), [AudioCommand::ScanPlugins]);
+    // The control thread does this by itself if it does not know any plugins yet.
+    let scan = AudioEvent::PluginScanProgress { done: 1, total: 3 };
+    window.events.send(scan).unwrap();
+    window.frame(Vec::new());
+    window.click("Scanning 2 of 3…");
+    assert!(window.carry_out().is_empty());
     let plugins = window.scan();
     for text in ["VST3", "IK Multimedia", "Guitar Rig 7", "CLAP"] {
         assert!(window.shows(text), "{text}");
@@ -665,6 +670,40 @@ fn the_browser_finds_and_loads_plugins() {
     // The button does the same.
     window.click("Load");
     assert_eq!(window.carry_out(), [load]);
+}
+
+#[test]
+fn plugins_can_be_scanned_again() {
+    let mut window = Window::new();
+    window.scan();
+    window.click("Rescan");
+    assert_eq!(window.carry_out(), [AudioCommand::ScanPlugins]);
+    window.click("Settings");
+    window.click("Plugins");
+    window.click("Rescan plugins");
+    assert_eq!(window.carry_out(), [AudioCommand::ScanPlugins]);
+
+    // What cannot be used is only listed in the settings, with the reason.
+    let removed = "2 plugins have been removed since the last scan";
+    window
+        .events
+        .send(AudioEvent::PluginsScanned {
+            plugins: Vec::new(),
+            skipped: vec![SkippedPlugin {
+                name: "Surround".into(),
+                path: "p".into(),
+                reason: PluginError::ScanFailed("it crashed".into()),
+            }],
+            missing: 2,
+        })
+        .unwrap();
+    window.frame(Vec::new());
+    assert!(window.shows("Surround"));
+    assert!(window.shows("could not scan the plugin: it crashed"));
+    window.click("Edit 1");
+    assert!(window.shows(removed) && !window.shows("Surround"));
+    window.scan();
+    assert!(!window.shows(removed));
 }
 
 #[test]

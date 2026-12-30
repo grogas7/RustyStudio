@@ -8,6 +8,7 @@
 //! Only `trackrust-io` may use slots and processors. The UI works with descriptors and
 //! parameter information, and changes parameters by sending commands.
 
+mod cache;
 mod clap;
 mod discovery;
 #[cfg_attr(not(windows), path = "editor_window_unsupported.rs")]
@@ -25,6 +26,7 @@ use std::path::PathBuf;
 
 use serde_derive::{Deserialize, Serialize};
 
+pub use cache::{CachedPlugins, load_plugin_cache, save_plugin_cache};
 pub use discovery::{ScanReport, find_plugin_files, plugin_folders, scan_file};
 pub use scanner::{PluginScan, SCAN_ARGUMENT, run_scanner};
 pub use slot::{PluginProcessor, PluginSlot, shut_down};

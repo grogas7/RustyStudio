@@ -96,6 +96,7 @@ fn run_window(path: Option<PathBuf>) -> Result<(), TrackRustError> {
         midi_input: settings.midi_input.clone(),
         preferences: settings.preferences(),
         recovery: folders.as_ref().map(AppFolders::recovery),
+        plugin_cache: folders.as_ref().map(AppFolders::plugin_cache),
         meter: None,
     };
     let (command_sender, command_receiver) = command_channel();
