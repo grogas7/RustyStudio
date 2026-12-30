@@ -16,6 +16,17 @@
 //! another input, the engine sends the new end to the callback, which sends the old one back. It is
 //! dropped here, because that frees memory.
 //!
+//! # Recording audio
+//!
+//! While recording, everything that the callback takes from the audio input also goes into the queue to
+//! the thread that writes the file, see [`recorder`](super::recorder). These are exactly the blocks that
+//! the playhead moves on by, and silence takes the place of what is missing. So the samples of a
+//! recording always fit to the beats at which it began and ended. If the output stumbles, neither goes
+//! on.
+//!
+//! The recording begins with a block, like that of MIDI. What tracks do with the input does not matter:
+//! it is recorded as it comes from the device.
+//!
 //! # Recording MIDI
 //!
 //! The callback takes what the MIDI input has sent since its last run, plays it, and passes it
@@ -40,6 +51,7 @@ use trackrust_core::midi::MidiEvent;
 use trackrust_core::mixer::{ArrangementSnapshot, MAX_BLOCK_FRAMES, StripId, Transport};
 use trackrust_core::plugin::PluginProcessor;
 
+use super::recorder::{RecordReceiver, RecordSender, record_channel};
 use super::{AudioBackend, AudioError, InputReceiver};
 
 /// How long to wait for a closed stream to hand back what it was lent.
@@ -75,6 +87,8 @@ pub struct PlaybackEngine {
     /// for it.
     next_input: Option<Option<InputReceiver>>,
     recorded: RecordingReceiver,
+    /// What is recorded from the audio input. While that happens, somebody else has it.
+    audio_recorded: Option<RecordReceiver>,
 }
 
 /// The engine's connection to the callback of an open stream.
@@ -97,6 +111,7 @@ struct Loan {
     /// Its level, for display.
     input_level: f32,
     recorded: RecordingSender,
+    audio_recorded: RecordSender,
     /// The track or bus whose plugin is part of the telemetry. Not a part of the snapshot, so
     /// that choosing another one does not take a new one.
     selected: Option<StripId>,
@@ -159,12 +174,22 @@ impl Loan {
 
     /// Fills a block with what the audio input has sent, and measures it. Returns nothing if there is no
     /// input.
-    fn receive_input<'a>(&mut self, block: &'a mut [f32], sample_rate: u32) -> &'a [f32] {
+    fn receive_input<'a>(&mut self, block: &'a mut [f32], state: &State) -> &'a [f32] {
+        let sample_rate = state.sample_rate.load(Ordering::Relaxed);
+        let is_recording = state.recording_audio.load(Ordering::Relaxed);
         let Some(input) = &mut self.input else {
             self.input_level = 0.0;
+            if is_recording {
+                // It may have been unplugged.
+                block.fill(0.0);
+                self.audio_recorded.send(block);
+            }
             return &[];
         };
         input.receive(block);
+        if is_recording {
+            self.audio_recorded.send(block);
+        }
         let fall = block.len() as f32 / (LEVEL_FALL_SECONDS * sample_rate.max(1) as f32);
         let level = (self.input_level - fall).max(0.0);
         self.input_level = block.iter().fold(level, |peak, s| peak.max(s.abs()));
@@ -201,6 +226,9 @@ struct State {
     looping: AtomicBool,
     playing: AtomicBool,
     recording: AtomicBool,
+    /// Whether the recording includes the audio input.
+    recording_audio: AtomicBool,
+    recorded_samples: AtomicUsize,
     /// Whether a MIDI input is open, which only matters to the telemetry.
     midi_open: AtomicBool,
     /// The bits of an `f32`.
@@ -216,25 +244,41 @@ impl State {
             RtCommand::Play => self.playing.store(true, Ordering::Relaxed),
             RtCommand::Pause => {
                 self.playing.store(false, Ordering::Relaxed);
-                self.recording.store(false, Ordering::Relaxed);
+                self.end_recording();
             }
             RtCommand::Stop => {
                 self.playing.store(false, Ordering::Relaxed);
-                self.recording.store(false, Ordering::Relaxed);
+                self.end_recording();
                 self.playhead.store(0, Ordering::Relaxed);
             }
-            RtCommand::Record => {
+            RtCommand::Record { audio } => {
                 self.playing.store(true, Ordering::Relaxed);
-                self.recording.store(true, Ordering::Relaxed);
+                // One that runs already goes on as it is.
+                if !self.recording.swap(true, Ordering::Relaxed) {
+                    self.recording_audio.store(audio, Ordering::Relaxed);
+                }
             }
-            RtCommand::StopRecord => self.recording.store(false, Ordering::Relaxed),
+            RtCommand::StopRecord => self.end_recording(),
             RtCommand::SetLoop(looping) => self.looping.store(looping, Ordering::Relaxed),
             RtCommand::Seek(sample) => {
                 let sample = usize::try_from(sample).unwrap_or(usize::MAX);
-                self.recording.store(false, Ordering::Relaxed);
+                self.end_recording();
                 self.playhead.store(sample, Ordering::Relaxed);
             }
             RtCommand::ReleaseNotes | RtCommand::SelectStrip(_) => {}
+        }
+    }
+
+    fn end_recording(&self) {
+        self.recording.store(false, Ordering::Relaxed);
+        self.recording_audio.store(false, Ordering::Relaxed);
+        self.recorded_samples.store(0, Ordering::Relaxed);
+    }
+
+    /// Counts the frames of a block that was just rendered.
+    fn count_recorded(&self, frames: usize) {
+        if self.recording.load(Ordering::Relaxed) {
+            self.recorded_samples.fetch_add(frames, Ordering::Relaxed);
         }
     }
 
@@ -267,6 +311,7 @@ impl State {
             playing: self.playing.load(Ordering::Relaxed),
             looping: self.looping.load(Ordering::Relaxed),
             recording: self.recording.load(Ordering::Relaxed),
+            recorded_samples: self.recorded_samples.load(Ordering::Relaxed),
             midi_input_active: self.midi_open.load(Ordering::Relaxed),
             buffer_frames: self.buffer_frames.load(Ordering::Relaxed),
             sample_rate: self.sample_rate.load(Ordering::Relaxed),
@@ -298,6 +343,7 @@ impl PlaybackEngine {
         midi: MidiInputReceiver,
     ) -> Self {
         let (recording, recorded) = recording_channel();
+        let (audio_recording, audio_recorded) = record_channel();
         let mut engine = Self {
             device,
             state: Arc::default(),
@@ -308,12 +354,14 @@ impl PlaybackEngine {
                 input: None,
                 input_level: 0.0,
                 recorded: recording,
+                audio_recorded: audio_recording,
                 selected: None,
             }),
             stream: None,
             retired: Vec::new(),
             next_input: None,
             recorded,
+            audio_recorded: Some(audio_recorded),
         };
         engine.device_changed();
         engine
@@ -386,7 +434,7 @@ impl PlaybackEngine {
                 .commands
                 .push(command)
                 .map_err(|_| AudioError::StreamError("the audio thread is not responding".into())),
-            None if matches!(command, RtCommand::Play | RtCommand::Record) => {
+            None if matches!(command, RtCommand::Play | RtCommand::Record { .. }) => {
                 Err(AudioError::StreamError("no audio stream is open".into()))
             }
             None => {
@@ -408,6 +456,12 @@ impl PlaybackEngine {
     /// The next thing that the audio callback has reported about a recording.
     pub fn take_recorded(&mut self) -> Option<Recorded> {
         self.recorded.pop().ok()
+    }
+
+    /// The other end of the queue for recording audio. [`Recorder::start`](super::Recorder::start)
+    /// takes it from here, and it has to come back afterwards.
+    pub fn audio_recorded(&mut self) -> &mut Option<RecordReceiver> {
+        &mut self.audio_recorded
     }
 
     /// Makes telemetry say whether a MIDI input is open.
@@ -643,7 +697,6 @@ impl EngineCallback {
         if let Some(input) = &mut loan.input {
             input.skip_old(out.len() / self.channels);
         }
-        let sample_rate = state.sample_rate.load(Ordering::Relaxed);
         let mut peak = 0.0_f32;
 
         for block in out.chunks_mut(MAX_BLOCK_FRAMES * self.channels) {
@@ -656,7 +709,7 @@ impl EngineCallback {
                 block.fill(0.0);
                 continue;
             };
-            let input = loan.receive_input(input, sample_rate);
+            let input = loan.receive_input(input, state);
             // The reference is always there, see `swap`.
             let Some(snapshot) = Arc::get_mut(&mut loan.snapshot) else {
                 block.fill(0.0);
@@ -664,6 +717,7 @@ impl EngineCallback {
             };
             let position = snapshot.render_live(state.transport(), input, master);
             state.playhead.store(position, Ordering::Relaxed);
+            state.count_recorded(frames);
             for (frame, sides) in block.chunks_mut(self.channels).zip(master.chunks(2)) {
                 peak = sides.iter().fold(peak, |peak, side| peak.max(side.abs()));
                 write_stereo(sides, frame);
@@ -752,7 +806,7 @@ fn write_stereo(sides: &[f32], frame: &mut [f32]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::audio::AudioCallback;
+    use crate::audio::{AudioCallback, input_channel};
     use std::sync::Mutex;
     use std::thread;
     use trackrust_core::arrangement::{Arrangement, Clip, samples_to_beats};
@@ -1024,6 +1078,66 @@ mod tests {
         done.store(true, Ordering::Relaxed);
         audio.join().unwrap();
         assert_eq!(retired + engine.take_retired().len(), 200);
+    }
+
+    /// Exactly the blocks that the playhead moves on by, whatever else happens.
+    #[test]
+    fn audio_is_recorded_as_long_as_the_recording_lasts() {
+        let (mut engine, device, mut telemetry) = started(&SOURCE);
+        let mut queue = engine.audio_recorded().take().unwrap();
+        let mut recorded = || {
+            let mut samples = Vec::new();
+            queue.receive(&mut samples);
+            samples
+        };
+        let (mut microphone, receiver) = input_channel(4, 4);
+        engine.set_input(Some(receiver));
+        microphone.inject(&[0.9; 4]);
+        device.run::<4>();
+        // Only MIDI.
+        engine.send(RtCommand::Record { audio: false }).unwrap();
+        microphone.inject(&[0.9; 4]);
+        device.run::<4>();
+        engine.send(RtCommand::Stop).unwrap();
+        assert_eq!(telemetry.read().recorded_samples, 4);
+        microphone.inject(&[0.9; 4]);
+        device.run::<4>();
+        assert!(recorded().is_empty());
+
+        engine.send(RtCommand::Record { audio: true }).unwrap();
+        microphone.inject(&[0.1, 0.2, 0.3, 0.4]);
+        device.run::<4>();
+        // One that is running already is no other one.
+        engine.send(RtCommand::Record { audio: false }).unwrap();
+        // The device is late, and then it is gone.
+        microphone.inject(&[0.5]);
+        device.run::<2>();
+        engine.set_input(None);
+        device.run::<2>();
+        let now = *telemetry.read();
+        assert_eq!((now.position, now.recorded_samples), (8, 8));
+        engine.send(RtCommand::StopRecord).unwrap();
+        device.run::<4>();
+        assert_eq!(recorded(), [0.1, 0.2, 0.3, 0.4, 0.5, 0.0, 0.0, 0.0]);
+        let now = *telemetry.read();
+        assert_eq!((now.recording, now.recorded_samples), (false, 0));
+        assert!(now.playing);
+    }
+
+    /// Nobody empties the queue, as if the disk had stopped.
+    #[test]
+    fn playback_does_not_wait_for_the_recording() {
+        const FRAMES: usize = MAX_BLOCK_FRAMES;
+        let (mut engine, device, mut telemetry) = started(&SOURCE);
+        engine.send(RtCommand::Record { audio: true }).unwrap();
+        let blocks = (1 << 20) / FRAMES + 3;
+        for _ in 0..blocks {
+            device.run::<FRAMES>();
+        }
+        let now = *telemetry.read();
+        assert_eq!((now.position, now.playing), (blocks * FRAMES, true));
+        let queue = engine.audio_recorded().as_ref().unwrap();
+        assert_eq!(queue.take_dropped() as usize, 3 * FRAMES);
     }
 
     #[test]

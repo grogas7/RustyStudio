@@ -85,12 +85,13 @@ impl Player {
         let mut device = self.backends.open_input(name, output_frames)?;
         // The size of its buffers is only known once it runs, and the queue is needed before that. Few
         // devices take more than a tenth of a second.
-        let (mut sender, receiver) = input_channel(sample_rate / 10, output_frames);
+        let (mut sender, mut receiver) = input_channel(sample_rate / 10, output_frames);
         let channels = device.device_info().channels;
         device.start(
             sample_rate,
             Box::new(move |buffer| sender.send(buffer, channels)),
         )?;
+        receiver.keep(device.reserve());
         self.engine.set_input(Some(receiver));
         self.input.open = Some(OpenInput { device, output });
         Ok(())

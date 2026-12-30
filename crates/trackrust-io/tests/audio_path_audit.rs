@@ -34,10 +34,11 @@ use std::path::Path;
 /// Everything that runs on the audio thread is in these files, starting from the callback in
 /// `engine.rs`, which `backend.rs` gives to the device. The two about MIDI also run on the thread of
 /// the MIDI driver, and the one about the audio input on that of the input device.
-const FILES: [&str; 22] = [
+const FILES: [&str; 23] = [
     "trackrust-io/src/audio/engine.rs",
     "trackrust-io/src/audio/backend.rs",
     "trackrust-io/src/audio/input.rs",
+    "trackrust-io/src/audio/recorder.rs",
     "trackrust-core/src/mixer.rs",
     "trackrust-core/src/mixer/notes.rs",
     "trackrust-core/src/mixer/model.rs",

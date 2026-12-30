@@ -628,7 +628,7 @@ fn midi_does_not_allocate() {
     assert_eq!((now.midi_events_dropped, now.recording), (0, false));
 
     // Nobody collects the recording, so its queue gets full as well.
-    engine.send(RtCommand::Record).unwrap();
+    engine.send(RtCommand::Record { audio: false }).unwrap();
     assert_no_alloc(|| {
         for _ in 0..CALLS {
             keyboard.inject(&live);
@@ -674,7 +674,7 @@ fn midi_does_not_allocate() {
             RtCommand::SelectStrip(StripId::Track(1 + call as u64 % 3)),
             match call % 4 {
                 0 => RtCommand::Pause,
-                1 => RtCommand::Record,
+                1 => RtCommand::Record { audio: false },
                 2 => RtCommand::ReleaseNotes,
                 _ => RtCommand::Play,
             },
@@ -724,10 +724,10 @@ fn midi_does_not_allocate() {
 }
 
 /// An input device that delivers its buffers while two tracks monitor it, one of them through a plugin.
-/// Next to them, there is a track with notes, a bus and the limiter. The input is too fast, too slow,
-/// replaced and taken away, and new snapshots change what the tracks listen to.
+/// Next to them, there is a track with notes, a bus and the limiter. The input is recorded, too fast, too
+/// slow, replaced and taken away, and new snapshots change what the tracks listen to.
 #[test]
-fn monitoring_an_input_does_not_allocate() {
+fn monitoring_and_recording_an_input_does_not_allocate() {
     let mut input = arrangement();
     let mixer = &mut input.0;
     for track_id in 4..=TRACKS {
@@ -789,8 +789,42 @@ fn monitoring_an_input_does_not_allocate() {
     }
     assert!(now.bus_levels.get(0)[0] > 0.1);
 
+    // The same while recording. A thread like the one that writes the file empties the queue.
+    let mut recorded = engine.audio_recorded().take().unwrap();
+    engine.send(RtCommand::Record { audio: true }).unwrap();
+    let samples = std::thread::spawn(move || {
+        let start = Instant::now();
+        let mut samples = Vec::new();
+        while samples.len() < CALLS * FRAMES && start.elapsed() < Duration::from_secs(20) {
+            recorded.receive(&mut samples);
+            std::thread::yield_now();
+        }
+        assert_eq!(recorded.take_dropped(), 0);
+        samples
+    });
+    assert_no_alloc(|| {
+        for _ in 0..CALLS {
+            microphone.send(&buffer, 2);
+            callback(short);
+        }
+    });
+    let now = *telemetry.read();
+    assert!(now.recording && now.levels.get(0)[0] > 0.1);
+    assert_eq!(now.recorded_samples, CALLS * FRAMES);
+    assert_eq!(samples.join().unwrap(), [0.25; CALLS * FRAMES]);
+    // From here on, nobody does, so the queue gets full.
+    engine.send(RtCommand::StopRecord).unwrap();
+
     let mut inputs = Vec::new();
     for call in 0..CALLS {
+        let command = match call % 10 {
+            0 => RtCommand::Record { audio: true },
+            7 => RtCommand::StopRecord,
+            8 => RtCommand::Record { audio: false },
+            9 => RtCommand::Seek(0),
+            _ => RtCommand::Play,
+        };
+        engine.send(command).unwrap();
         let sources = [InputSource::Audio, InputSource::Midi, InputSource::None];
         for (index, track) in input.0.tracks.iter_mut().enumerate() {
             track.monitor = (call + index) % 3 != 0;
@@ -812,8 +846,10 @@ fn monitoring_an_input_does_not_allocate() {
             callback(&mut out);
         });
         assert!(out.iter().all(|sample| sample.abs() <= LIMITER_CEILING));
-        // The note goes on through all of this.
-        assert!(telemetry.read().levels.get(2)[0] > 0.05, "{call}");
+        // The note goes on through all of this, apart from the jumps.
+        if call < 9 {
+            assert!(telemetry.read().levels.get(2)[0] > 0.05, "{call}");
+        }
         for mut retired in engine.take_retired() {
             let snapshot = Arc::get_mut(&mut retired).unwrap();
             assert!(snapshot.take_plugins().is_empty());

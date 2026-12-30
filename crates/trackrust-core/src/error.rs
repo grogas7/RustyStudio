@@ -114,6 +114,8 @@ pub enum AudioError {
     },
     /// The audio input could not be opened, or kept running.
     InputError(String),
+    /// Audio could not be recorded, or not all of it.
+    RecordingError(String),
     /// The device does not support the requested buffer size.
     BufferSizeNotSupported {
         frames: u32,
@@ -163,7 +165,7 @@ impl fmt::Display for AudioError {
             Self::MixerError(error) => error.fmt(f),
             Self::PluginError(error) => error.fmt(f),
             Self::NothingArmed => write!(f, "no track is armed to record MIDI"),
-            Self::MidiError(reason) => reason.fmt(f),
+            Self::MidiError(reason) | Self::RecordingError(reason) => reason.fmt(f),
             Self::ProjectError(error) => error.fmt(f),
         }
     }
@@ -188,6 +190,7 @@ impl Error for AudioError {
             | Self::InputNotFound
             | Self::InputSampleRateNotSupported { .. }
             | Self::InputError(_)
+            | Self::RecordingError(_)
             | Self::MidiError(_) => None,
         }
     }

@@ -8,6 +8,7 @@ mod engine;
 mod input;
 mod meter;
 mod player;
+mod recorder;
 mod tone;
 mod wav;
 
@@ -22,6 +23,7 @@ pub use input::{
 };
 pub use meter::{CallbackMeter, CallbackStats, MemoryUse};
 pub use player::{AudioInputChange, Player, PluginStatus};
+pub use recorder::{RecordReceiver, RecordSender, Recorder, Recording, record_channel};
 pub use trackrust_core::error::AudioError;
 pub use trackrust_core::message::DeviceInfo;
 pub use wav::{WavData, load_wav};

@@ -483,7 +483,7 @@ impl Player {
         if !self.arrangement.tracks.iter().any(Track::takes_midi) {
             return Err(AudioError::NothingArmed);
         }
-        self.engine.send(RtCommand::Record)
+        self.engine.send(RtCommand::Record { audio: false })
     }
 
     /// Collects what has been recorded since the last call. When the recording has ended, it
@@ -2953,6 +2953,10 @@ mod tests {
         }
         fn buffer_frames(&self) -> u32 {
             self.buffer_frames
+        }
+        /// It is never late, so that tests hear at once what it delivers.
+        fn reserve(&self) -> u32 {
+            0
         }
         fn failure(&self) -> Option<AudioError> {
             let is_lost = self.running.is_lost.load(Ordering::Relaxed);

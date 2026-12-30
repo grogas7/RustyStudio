@@ -19,7 +19,8 @@
 //! If one of them is full, new entries are dropped and counted. Nobody ever waits.
 //!
 //! The audio input has a queue for its samples, from the callback of the input device to that of the
-//! output. It is in `trackrust-io` together with both, because nobody else has to do with it.
+//! output. While audio is recorded, another one goes from there to a thread that writes the file. Both
+//! are in `trackrust-io` together with their ends, because nobody else has to do with them.
 
 use std::fmt;
 use std::path::PathBuf;
@@ -372,8 +373,10 @@ pub enum RtCommand {
     Play,
     Pause,
     Stop,
-    /// Plays and records.
-    Record,
+    /// Plays and records. `audio` is whether that includes the audio input.
+    Record {
+        audio: bool,
+    },
     StopRecord,
     SetLoop(bool),
     Seek(u64),
@@ -487,6 +490,8 @@ pub struct Telemetry {
     pub playing: bool,
     pub looping: bool,
     pub recording: bool,
+    /// How long the recording is so far, in samples. Zero without one.
+    pub recorded_samples: usize,
     /// Whether a MIDI input is open.
     pub midi_input_active: bool,
     /// How many MIDI events were lost so far because a queue was full.

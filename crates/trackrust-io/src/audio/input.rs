@@ -24,6 +24,13 @@
 //!   or buffer size now. There is a new queue. The sender goes to the new input stream, and the receiver
 //!   to the audio callback, which gives the old one back. Playback is not interrupted.
 //!
+//! # Waiting
+//!
+//! Buffers of the input do not arrive like clockwork. If the output always took the last one, the next
+//! one would only have to be a little late for a gap, right in the middle of a recording. So it begins
+//! once there is one more, and that one stays in the queue, as a reserve. The price is that the input is
+//! heard one buffer later.
+//!
 //! # Drift
 //!
 //! Different devices have different clocks, even if both claim to run at 48 kHz. One of them is always
@@ -33,7 +40,7 @@
 //!
 //! If samples pile up in the queue, either because of that or because the output has stumbled, the delay
 //! would grow and never get shorter again. So the receiver skips the oldest ones as soon as there are
-//! more than two buffers left over. They count as dropped.
+//! more than two buffers left over, apart from the reserve. They count as dropped.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU32, AtomicUsize, Ordering};
@@ -72,6 +79,11 @@ pub trait InputBackend {
     /// The frames that the running stream delivers at a time. Zero if that is not known.
     fn buffer_frames(&self) -> u32;
 
+    /// How many frames should always be left in the queue, in case that the next ones are late.
+    fn reserve(&self) -> u32 {
+        self.buffer_frames()
+    }
+
     /// What has ended the stream since it was started, such as a device that was unplugged.
     fn failure(&self) -> Option<AudioError>;
 }
@@ -101,6 +113,7 @@ pub fn input_channel(input_frames: u32, output_frames: u32) -> (InputSender, Inp
         InputReceiver {
             samples: receiver,
             counters,
+            reserve: 0,
             has_begun: false,
         },
     )
@@ -145,23 +158,35 @@ fn mix(frame: &[f32]) -> f32 {
 pub struct InputReceiver {
     samples: rtrb::Consumer<f32>,
     counters: Arc<Counters>,
-    /// Whether anything has arrived yet. Nothing is missing before that.
+    /// See [`keep`](Self::keep).
+    reserve: usize,
+    /// Whether enough has arrived to begin. Nothing is missing before that.
     has_begun: bool,
 }
 
 impl InputReceiver {
+    /// Begins once there is a reserve of so many samples, see the [module](self).
+    pub fn keep(&mut self, reserve: u32) {
+        // There has to be some room left, or it would never begin.
+        let most = self.samples.buffer().capacity() / 2;
+        self.reserve = most.min(reserve as usize);
+    }
+
     /// Skips what is too old, see the [module](self). To be called once before each buffer of the output,
     /// with its length.
     pub fn skip_old(&mut self, frames: usize) {
         let buffer = self.counters.buffer.load(Ordering::Relaxed).max(frames);
         let waiting = self.samples.slots();
-        if waiting > frames + 2 * buffer {
+        if waiting > frames + self.reserve + 2 * buffer {
             self.skip(waiting - frames - buffer);
         }
     }
 
     /// Fills a block with the next samples, and with silence once there are none left.
     pub fn receive(&mut self, block: &mut [f32]) {
+        if !self.has_begun && self.samples.slots() < self.reserve + 1 {
+            return block.fill(0.0);
+        }
         let (received, missing) = self.samples.pop_partial_slice(block);
         self.has_begun |= !received.is_empty();
         missing.fill(0.0);
@@ -536,6 +561,37 @@ mod tests {
         assert_eq!((block, receiver.underruns()), ([0.5, 0.0, 0.0, 0.0], 3));
         receiver.receive(&mut block);
         assert_eq!((block, receiver.underruns()), ([0.0; 4], 7));
+    }
+
+    /// A buffer that is late does not leave a gap, once there is a reserve.
+    #[test]
+    fn a_reserve_makes_up_for_late_buffers() {
+        let (mut sender, mut receiver) = input_channel(0, 0);
+        receiver.keep(4);
+        let next = |receiver: &mut InputReceiver| {
+            let mut block = [9.0; 4];
+            receiver.receive(&mut block);
+            block
+        };
+        assert_eq!(next(&mut receiver), [0.0; 4]);
+        sender.inject(&[1.0; 4]);
+        assert_eq!(next(&mut receiver), [0.0; 4]);
+        sender.inject(&[2.0; 4]);
+        assert_eq!(next(&mut receiver), [1.0; 4]);
+        // The next one is late.
+        assert_eq!(next(&mut receiver), [2.0; 4]);
+        sender.inject(&[3.0; 4]);
+        sender.inject(&[4.0; 4]);
+        assert_eq!(next(&mut receiver), [3.0; 4]);
+        assert_eq!((receiver.underruns(), receiver.dropped()), (0, 0));
+        // The same after the output was opened again.
+        receiver.clear();
+        sender.inject(&[5.0; 4]);
+        assert_eq!(next(&mut receiver), [0.0; 4]);
+        // Whatever a device says, it begins at some point.
+        receiver.keep(u32::MAX);
+        sender.inject(&[6.0; 4_096]);
+        assert_eq!(next(&mut receiver), [5.0; 4]);
     }
 
     /// The delay must not stay long after the output has stumbled.
