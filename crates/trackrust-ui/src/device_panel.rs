@@ -151,8 +151,9 @@ fn show_input_level(ui: &mut Ui, view: &ViewState) {
 }
 
 fn show_input_latency(ui: &mut Ui, view: &mut ViewState, label: egui::Id) {
-    const HINT: &str = "By how much recordings of the audio input will be moved, so that they fit to \
-        what you have heard. Nothing uses this yet: recording audio comes with the next update.";
+    const HINT: &str = "What you play while listening arrives later than it was meant to. That much \
+        is left out at the beginning of an audio recording, so that its clip is in time. A change \
+        applies to the next recording.";
     let estimate = view.estimated_input_latency_ms();
     let setting = &mut view.settings.input_latency;
     ui.horizontal(|ui| {
@@ -188,6 +189,7 @@ fn show_input_latency(ui: &mut Ui, view: &mut ViewState, label: egui::Id) {
                 .on_hover_text(HINT);
             }
         }
+        ui.weak("applied to audio recordings");
     });
 }
 

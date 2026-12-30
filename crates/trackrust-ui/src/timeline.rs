@@ -35,6 +35,8 @@ const RULER_HEIGHT: f32 = 26.0;
 const ROW_HEIGHT: f32 = 52.0;
 const ROW_SPACING: f32 = 2.0;
 pub(crate) const HEADER_WIDTH: f32 = 96.0;
+/// How red the lane of a track is while something is recorded to it.
+pub(crate) const RECORDED_LANE: f32 = 0.12;
 pub(crate) const COLOR_STRIP: f32 = 4.0;
 const SCROLL_BAR_HEIGHT: f32 = 12.0;
 /// For the vertical scroll bar.
@@ -880,8 +882,18 @@ fn show_row(
     } else {
         colors().header
     };
+    let (header_color, lane_color) = if view.is_recorded(track) {
+        // Nobody should have to look for the buttons to find out where the recording goes.
+        let red = |color: egui::Color32, amount| color.lerp_to_gamma(colors().red, amount);
+        (
+            red(header_color, 0.4),
+            red(view.lane_color(track.id), RECORDED_LANE),
+        )
+    } else {
+        (header_color, view.lane_color(track.id))
+    };
     painter.rect_filled(header, 0.0, header_color);
-    painter.rect_filled(lane, 0.0, view.lane_color(track.id));
+    painter.rect_filled(lane, 0.0, lane_color);
     paint_grid(
         &painter.with_clip_rect(lane),
         lane,

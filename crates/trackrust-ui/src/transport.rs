@@ -24,8 +24,7 @@ const DISPLAY_WIDTH: f32 = 216.0;
 /// How long a hint stays, in seconds. Enough to read it twice.
 const HINT_TIME: f64 = 6.0;
 
-/// What recording needs. The first two are about MIDI, and come with some help if no track is armed for
-/// it.
+/// What recording needs. The first two are about MIDI, and come with some help if no track is armed.
 const NO_PORTS: &str = "No MIDI input ports found on this system.";
 const NO_INPUT: &str = "No MIDI input selected. Choose a port in Settings > MIDI Devices.";
 const NO_PORTS_NOR_TRACK: &str = "No MIDI input ports found on this system. \
@@ -36,16 +35,16 @@ const NOTHING_ARMED: &str = "No track is armed with MIDI or audio input. \
     Choose the input next to R on a track, and click R to arm it.";
 const NO_AUDIO_INPUT: &str =
     "No audio input selected. Choose a device in Settings > Audio Devices.";
-/// Recording audio is the second part of milestone M9.
-const AUDIO_LATER: &str =
-    "Audio recording comes in the next update; audio input monitoring is available now.";
+
+/// The place for how long the recording is, to the left of the buttons.
+const ELAPSED_WIDTH: f32 = 120.0;
 
 type Icon = fn(&Painter, Pos2, f32, Color32);
 
 /// Tells the user for a while what is missing for recording.
 #[derive(Default)]
 pub(crate) struct RecordHint {
-    text: &'static str,
+    text: String,
     /// In the time of egui.
     until: f64,
 }
@@ -62,7 +61,11 @@ pub(crate) fn show(
     let spacing = ui.spacing().item_spacing.x;
     let width = 5.0 * (BUTTON_WIDTH + spacing) + 12.0 + DISPLAY_WIDTH;
     ui.horizontal_centered(|ui| {
-        ui.add_space(((ui.available_width() - width) / 2.0).max(0.0));
+        let room = ((ui.available_width() - width) / 2.0).max(0.0);
+        ui.add_space(room);
+        if telemetry.recording && room >= ELAPSED_WIDTH {
+            show_elapsed(ui, telemetry.recorded_samples, telemetry.sample_rate);
+        }
         let playing = Some((telemetry.playing, colors().green));
         if button(ui, "Play", icons::play, colors().green, playing).clicked() {
             commands.push(AudioCommand::Play);
@@ -84,32 +87,56 @@ pub(crate) fn show(
     });
 }
 
-/// Why recording cannot start, or `None` if it can. Without an input it would start, but the user
-/// could only find out afterwards that there is nothing in the clip.
-///
-/// Only MIDI can be recorded so far. If there are also tracks that are armed for audio, they are left
-/// out.
-fn missing_for_recording(view: &ViewState) -> Option<&'static str> {
-    let tracks = &view.arrangement.tracks;
-    let takes_midi = tracks.iter().any(Track::takes_midi);
-    if !takes_midi && tracks.iter().any(Track::takes_audio) {
-        return Some(match view.input {
-            Some(_) => AUDIO_LATER,
-            None => NO_AUDIO_INPUT,
-        });
-    }
-    let has_port = view.open_midi_port.is_some();
-    match (takes_midi, has_port, view.midi_ports.is_empty()) {
-        (true, true, _) => None,
-        (true, false, true) => Some(NO_PORTS),
-        (true, false, false) => Some(NO_INPUT),
-        (false, true, _) => Some(NOTHING_ARMED),
-        (false, false, true) => Some(NO_PORTS_NOR_TRACK),
-        (false, false, false) => Some(NO_INPUT_NOR_TRACK),
-    }
+/// How long the recording is so far. Takes no space, so that the buttons stay where they are.
+fn show_elapsed(ui: &Ui, samples: usize, sample_rate: u32) {
+    let right = ui.next_widget_position() - vec2(14.0, 0.0);
+    let time = format_time(samples, sample_rate);
+    // Tenths of a second are enough.
+    let time = time.get(..time.len() - 2).unwrap_or_default();
+    let font = FontId::monospace(14.0);
+    let anchor = Align2::RIGHT_CENTER;
+    let text = format!("REC {time}");
+    let drawn = ui.painter().text(right, anchor, &text, font, colors().red);
+    let dot = drawn.left_center() - vec2(10.0, 0.0);
+    ui.painter().circle_filled(dot, 4.0, colors().red);
+    ui.interact(drawn, ui.scope_id().with("elapsed"), Sense::hover())
+        .on_hover_text("How long the recording is")
+        .widget_info(|| WidgetInfo::labeled(Role::Label, true, &text));
 }
 
-/// Records MIDI to all tracks that are armed for it. If something is missing for that, it only says what.
+/// Whether anything can be recorded, and what to tell the user about what cannot. A track that is armed
+/// for something that is not there is left out, and the others are recorded.
+fn check_recording(view: &ViewState) -> (bool, String) {
+    let tracks = &view.arrangement.tracks;
+    let takes_midi = tracks.iter().any(Track::takes_midi);
+    let takes_audio = tracks.iter().any(Track::takes_audio);
+    let (has_port, has_input) = (view.open_midi_port.is_some(), view.input.is_some());
+    let no_ports = view.midi_ports.is_empty();
+    if !takes_midi && !takes_audio {
+        let hint = match (has_port, no_ports) {
+            (true, _) => NOTHING_ARMED,
+            (false, true) => NO_PORTS_NOR_TRACK,
+            (false, false) => NO_INPUT_NOR_TRACK,
+        };
+        return (false, hint.into());
+    }
+    let mut hints = Vec::new();
+    if takes_midi && !has_port {
+        hints.push(if no_ports { NO_PORTS } else { NO_INPUT });
+    }
+    if takes_audio && !has_input {
+        hints.push(NO_AUDIO_INPUT);
+    }
+    let (midi, audio) = (takes_midi && has_port, takes_audio && has_input);
+    match (midi, audio) {
+        (true, false) if takes_audio => hints.push("Only MIDI is recorded."),
+        (false, true) if takes_midi => hints.push("Only audio is recorded."),
+        _ => {}
+    }
+    (midi || audio, hints.join(" "))
+}
+
+/// Records to all armed tracks. If something is missing for that, it says what.
 fn record_button(ui: &mut Ui, view: &ViewState, hint: &mut RecordHint) -> Option<AudioCommand> {
     let recording = view.telemetry.recording;
     let state = Some((recording, colors().red));
@@ -117,21 +144,26 @@ fn record_button(ui: &mut Ui, view: &ViewState, hint: &mut RecordHint) -> Option
     let now = ui.input(|input| input.time);
     let mut command = None;
     if response.clicked() {
-        hint.text = "";
+        hint.text.clear();
         if recording {
             command = Some(AudioCommand::StopRecord);
-        } else if let Some(text) = missing_for_recording(view) {
+        } else {
+            let (is_possible, text) = check_recording(view);
+            command = is_possible.then_some(AudioCommand::StartRecord);
             *hint = RecordHint {
                 text,
                 until: now + HINT_TIME,
             };
-        } else {
-            command = Some(AudioCommand::StartRecord);
         }
     }
     if !hint.text.is_empty() && now < hint.until {
-        show_hint(ui, hint.text);
+        show_hint(ui, &hint.text);
     }
+    response.on_hover_text(if recording {
+        "Ends the recording, which becomes a clip on every track that is recorded. Playback goes on."
+    } else {
+        "Plays from the playhead, and records MIDI and audio to all armed tracks"
+    });
     command
 }
 

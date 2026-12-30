@@ -136,7 +136,7 @@ fn the_latency_is_estimated_or_entered() {
     // Only the buffer of the output.
     assert!(window.shows("Auto") && window.shows("10.0 ms"));
     window.input_changed(Some(MICROPHONE), None);
-    assert!(window.shows("20.0 ms"));
+    assert!(window.shows("20.0 ms") && window.shows("applied to audio recordings"));
     window.sent_commands();
     window.click("Auto");
     window.click("Manual");
@@ -274,50 +274,135 @@ fn the_monitor_warns_about_feedback() {
     assert!(hint.contains("armed with the source Audio"));
 }
 
-/// Recording audio is not possible yet, and nothing pretends that it is.
 #[test]
 fn the_record_button_knows_what_tracks_listen_to() {
-    const LATER: &str =
-        "Audio recording comes in the next update; audio input monitoring is available now.";
     const NO_AUDIO: &str = "No audio input selected. Choose a device in Settings > Audio Devices.";
     const NO_PORTS: &str = "No MIDI input ports found on this system.";
+    const NO_PORT: &str = "No MIDI input selected. Choose a port in Settings > MIDI Devices.";
     let mut window = Window::new();
     let button = window.record_button();
-    let hint = |window: &mut Window, tracks: &[InputSource]| -> Option<String> {
+    // What the button says, and whether the recording starts all the same.
+    let press = |window: &mut Window, tracks: &[InputSource]| -> (String, bool) {
         for (track, source) in window.arrangement.tracks.iter_mut().zip(tracks) {
             (track.input_source, track.armed) = (*source, true);
         }
         window.report();
+        // The last hint is gone.
+        window.time += 10.0;
         window.frame(Vec::new());
         window.click_at(button);
-        match &window.carry_out()[..] {
-            [] => {}
-            [AudioCommand::StartRecord] => return None,
+        window.time -= 1.0;
+        let starts = match &window.carry_out()[..] {
+            [] => false,
+            [AudioCommand::StartRecord] => true,
             commands => panic!("{commands:?}"),
-        }
+        };
         let hints = window.texts.iter().filter(|(text, rect)| {
             text.ends_with('.') && rect.center().y > 650.0 && rect.width() > 200.0
         });
-        let hints: Vec<&String> = hints.map(|(text, _)| text).collect();
-        assert_eq!(hints.len(), 1, "{hints:?}");
-        Some(hints[0].clone())
+        let hints: Vec<&str> = hints.map(|(text, _)| &**text).collect();
+        assert!(hints.len() <= 1, "{hints:?}");
+        (hints.concat(), starts)
+    };
+    let midi_inputs = |window: &mut Window, open: Option<&str>| {
+        window.tell(AudioEvent::MidiInputsChanged {
+            ports: vec!["Keys".into()],
+            open: open.map(str::to_owned),
+        });
     };
     use InputSource::{Audio, Midi, None as Nothing};
+    let says = |text: &str, starts| (text.to_owned(), starts);
 
-    let text = hint(&mut window, &[]).unwrap();
+    let (text, starts) = press(&mut window, &[]);
     assert!(text.starts_with(NO_PORTS) && text.contains("arm a track with MIDI or audio input"));
-    assert_eq!(hint(&mut window, &[Nothing; 4]).unwrap(), text);
-    assert_eq!(hint(&mut window, &[Audio, Nothing]).unwrap(), NO_AUDIO);
+    assert!(!starts);
+    assert_eq!(press(&mut window, &[Nothing; 4]), (text, false));
+    assert_eq!(press(&mut window, &[Audio, Nothing]), says(NO_AUDIO, false));
+    let both = format!("{NO_PORTS} {NO_AUDIO}");
+    assert_eq!(press(&mut window, &[Audio, Midi]), (both, false));
+
+    // Whatever is possible is recorded, with a hint about the rest.
     window.input_changed(Some(MICROPHONE), None);
-    assert_eq!(hint(&mut window, &[Audio, Nothing]).unwrap(), LATER);
-    // MIDI goes first, and works as before.
-    assert_eq!(hint(&mut window, &[Audio, Midi]).unwrap(), NO_PORTS);
-    window.tell(AudioEvent::MidiInputsChanged {
-        ports: vec!["Keys".into()],
-        open: Some("Keys".into()),
-    });
-    assert_eq!(hint(&mut window, &[Audio, Midi]), None);
-    assert_eq!(hint(&mut window, &[Audio, Audio]).unwrap(), LATER);
-    let text = hint(&mut window, &[Nothing; 4]).unwrap();
-    assert!(text.starts_with("No track is armed with MIDI or audio input."));
+    assert_eq!(press(&mut window, &[Audio, Nothing]), says("", true));
+    let only_audio = |hint: &str| (format!("{hint} Only audio is recorded."), true);
+    assert_eq!(press(&mut window, &[Audio, Midi]), only_audio(NO_PORTS));
+    midi_inputs(&mut window, None);
+    assert_eq!(press(&mut window, &[Audio, Midi]), only_audio(NO_PORT));
+    assert_eq!(press(&mut window, &[Nothing, Midi]), says(NO_PORT, false));
+    midi_inputs(&mut window, Some("Keys"));
+    assert_eq!(press(&mut window, &[Audio, Midi]), says("", true));
+    assert_eq!(press(&mut window, &[Audio, Audio]), says("", true));
+    window.input_changed(None, None);
+    let only_midi = (format!("{NO_AUDIO} Only MIDI is recorded."), true);
+    assert_eq!(press(&mut window, &[Audio, Midi]), only_midi);
+    let (text, starts) = press(&mut window, &[Nothing; 4]);
+    assert!(text.starts_with("No track is armed with MIDI or audio input.") && !starts);
+}
+
+/// From the button to the clip, with the control thread played by the test.
+#[test]
+fn a_recording_is_seen_until_it_is_a_clip() {
+    let mut window = Window::new();
+    window.input_changed(Some(MICROPHONE), None);
+    for (index, source) in [(1, InputSource::Audio), (2, InputSource::Midi)] {
+        let track = &mut window.arrangement.tracks[index];
+        (track.armed, track.input_source) = (true, source);
+    }
+    window.report();
+    window.frame(Vec::new());
+    let button = window.record_button();
+    window.click_at(button);
+    assert_eq!(window.carry_out(), [AudioCommand::StartRecord]);
+
+    let telemetry = |window: &mut Window, recorded_samples: Option<usize>| {
+        window.telemetry.write(Telemetry {
+            sample_rate: 48_000,
+            playing: true,
+            recording: recorded_samples.is_some(),
+            recorded_samples: recorded_samples.unwrap_or(0),
+            input_active: true,
+            input_peak: 0.5,
+            ..Telemetry::default()
+        });
+        window.frame(Vec::new());
+        window.frame(Vec::new());
+    };
+    let red_lanes = |window: &Window| {
+        let color = colors()
+            .lane
+            .lerp_to_gamma(colors().red, crate::timeline::RECORDED_LANE);
+        window
+            .fills
+            .iter()
+            .filter(|(fill, _)| *fill == color)
+            .count()
+    };
+    telemetry(&mut window, None);
+    assert!(red_lanes(&window) == 0 && window.input_meters().len() == 1);
+    telemetry(&mut window, Some(48_000 * 75 + 24_000));
+    // Only the track with the microphone, because there is no port for the other one.
+    assert!(window.shows("REC 01:15.5") && red_lanes(&window) == 1);
+    let [meter] = window.input_meters()[..] else {
+        panic!("{:?}", window.input_meters());
+    };
+    assert!(meter.width() > 10.0);
+
+    // The button is still at the same place, and ends the recording.
+    window.click_at(button);
+    assert_eq!(window.carry_out(), [AudioCommand::StopRecord]);
+    let clip = Clip {
+        id: 9,
+        track_id: 2,
+        source_path: "Recordings/2026-12-30_123456.wav".into(),
+        ..window.arrangement.clips[0].clone()
+    };
+    let clips = vec![clip.into()];
+    let command = EditCommand::PutClips { clips };
+    let history = &mut window.history;
+    history.push(&command, &mut window.arrangement).unwrap();
+    window.report();
+    telemetry(&mut window, None);
+    assert!(window.shows("2026-12-30_123456.wav") && window.app.view.can_undo);
+    assert!(!window.texts.iter().any(|(text, _)| text.starts_with("REC")));
+    assert_eq!(red_lanes(&window), 0);
 }

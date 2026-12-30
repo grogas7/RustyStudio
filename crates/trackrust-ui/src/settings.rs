@@ -49,7 +49,7 @@ pub struct Settings {
     pub(crate) autosave_seconds: u32,
     /// The files of the projects that were open last, beginning with the latest.
     pub(crate) recent_projects: Vec<PathBuf>,
-    /// By how much recordings of the audio input will be moved, once there are any.
+    /// By how much recordings of the audio input are moved.
     pub(crate) input_latency: LatencyCompensation,
     /// What the user has chosen last. The next five are for the control thread, which does
     /// without if one of them is not available when the program starts. They stay the same then.

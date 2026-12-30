@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use egui::{CentralPanel, Color32, Context, Frame, Margin, Panel, Ui, ViewportCommand, Window};
-use trackrust_core::arrangement::{Arrangement, samples_to_beats};
+use trackrust_core::arrangement::{Arrangement, Track, samples_to_beats};
 use trackrust_core::edit::EditCommand;
 use trackrust_core::files::AppFolders;
 use trackrust_core::input::{InputDeviceInfo, InputStatus, estimated_latency_ms};
@@ -854,6 +854,13 @@ impl ViewState {
             ..
         } = self.telemetry;
         samples_to_beats(position, self.arrangement.bpm, sample_rate)
+    }
+
+    /// Whether something is being recorded to a track right now.
+    pub fn is_recorded(&self, track: &Track) -> bool {
+        let midi = track.takes_midi() && self.open_midi_port.is_some();
+        let audio = track.takes_audio() && self.input.is_some();
+        self.telemetry.recording && (midi || audio)
     }
 
     /// How long it takes from the audio input to the output, in milliseconds.
