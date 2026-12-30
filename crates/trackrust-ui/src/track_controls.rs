@@ -4,8 +4,9 @@
 
 use egui::text::LayoutJob;
 use egui::{
-    Align2, Button, Color32, CursorIcon, DragValue, FontId, Id, Popup, Rect, Response, Role,
-    ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, WidgetInfo, accesskit, pos2, vec2,
+    Align2, Button, Color32, CursorIcon, DragValue, FontId, Id, Popup, Rangef, Rect, Response,
+    Role, ScrollArea, Sense, Shape, Stroke, StrokeKind, Ui, UiBuilder, WidgetInfo, accesskit, pos2,
+    vec2,
 };
 use trackrust_core::arrangement::{MAX_GAIN, Track};
 use trackrust_core::automation::AutomationTarget;
@@ -21,20 +22,21 @@ use crate::instrument_panel::choose_instrument;
 use crate::theme::{self, colors};
 use crate::widgets::icon;
 
-pub(crate) const WIDTH: f32 = 240.0;
+pub(crate) const WIDTH: f32 = 256.0;
 
 const MARGIN: f32 = 3.0;
-const CHIP_WIDTH: f32 = 84.0;
-const FADER_WIDTH: f32 = 44.0;
-const LEVEL_WIDTH: f32 = 16.0;
+const CHIP_WIDTH: f32 = 80.0;
+const GAIN_WIDTH: f32 = 83.0;
 const TOGGLE_WIDTH: f32 = 26.0;
 const PAN_HEIGHT: f32 = 9.0;
+/// Both sides together.
+const LEVELS_HEIGHT: f32 = 7.0;
 
 /// Where the controls are. The master has the same columns, so that they line up.
 pub(crate) struct Columns {
     pub plugin: Rect,
-    pub fader: Rect,
-    pub level: Rect,
+    /// For the gain and the levels, see [`gain_and_levels`].
+    pub gain: Rect,
     pub toggles: Rect,
     pub more_toggles: Rect,
     /// What is left at the right end.
@@ -52,8 +54,7 @@ impl Columns {
         };
         Self {
             plugin: next(CHIP_WIDTH),
-            fader: next(FADER_WIDTH),
-            level: next(LEVEL_WIDTH),
+            gain: next(GAIN_WIDTH),
             toggles: next(TOGGLE_WIDTH),
             more_toggles: next(TOGGLE_WIDTH),
             monitor: Rect::from_min_max(pos2(left, area.top()), area.max),
@@ -94,7 +95,7 @@ pub(crate) fn show(
     rect: Rect,
     view: &ViewState,
     track: &Track,
-    level: f32,
+    levels: [f32; 2],
     automation: bool,
     commands: &mut Vec<AudioCommand>,
 ) -> Option<Request> {
@@ -102,8 +103,7 @@ pub(crate) fn show(
     ui.painter().rect_filled(rect, 0.0, colors().header);
     let Columns {
         plugin,
-        fader,
-        level: level_rect,
+        gain,
         toggles,
         more_toggles,
         monitor,
@@ -122,7 +122,7 @@ pub(crate) fn show(
         request = Some(Request::ShowInstrument);
     }
 
-    let (pan_rect, gain_rect) = fader.split_top_bottom_at_y(fader.top() + PAN_HEIGHT);
+    let (pan_rect, gain_rect) = gain.split_top_bottom_at_y(gain.top() + PAN_HEIGHT);
     let target = AutomationTarget::pan(strip);
     let pan = pan_now(view, target, track.pan);
     if let Some(pan) = pan_slider(ui, pan_rect, id.with("pan"), &track.name, pan) {
@@ -138,7 +138,7 @@ pub(crate) fn show(
     let name = format!("Gain of {}", track.name);
     let target = AutomationTarget::gain(strip);
     let gain = gain_now(view, target, track.gain);
-    if let Some(gain) = gain_fader(ui, gain_rect, id.with("gain"), &name, gain) {
+    if let Some(gain) = gain_and_levels(ui, gain_rect, id.with("gain"), &name, gain, levels) {
         commands.push(AudioCommand::SetTrackGain {
             track_id: track.id,
             gain,
@@ -147,8 +147,6 @@ pub(crate) fn show(
     if view.is_automated(target) {
         mark_automated(ui, gain_rect);
     }
-
-    paint_level(ui, level_rect, level);
 
     let (mute, solo) = toggles.split_top_bottom_at_fraction(0.5);
     let name = format!("Mute {}", track.name);
@@ -446,6 +444,92 @@ pub(crate) fn gain_fader(ui: &Ui, rect: Rect, id: Id, name: &str, gain: f32) -> 
     new
 }
 
+/// A gain with the levels of both sides below it, for rows. Returns a new gain if the user changes
+/// it.
+pub(crate) fn gain_and_levels(
+    ui: &Ui,
+    rect: Rect,
+    id: Id,
+    name: &str,
+    gain: f32,
+    levels: [f32; 2],
+) -> Option<f32> {
+    let (arrow, meter) = rect.split_top_bottom_at_y(rect.bottom() - LEVELS_HEIGHT);
+    let new = gain_arrow(ui, arrow.with_max_y(arrow.bottom() - 2.0), id, name, gain);
+    let (left, right) = meter.split_top_bottom_at_fraction(0.5);
+    for (side, level) in [left, right].into_iter().zip(levels) {
+        paint_level_across(ui, side.shrink2(vec2(0.0, 0.25)), level);
+    }
+    new
+}
+
+/// The same as [`gain_fader`], but from left to right: an arrow that gets wider, and is filled up
+/// to the gain.
+fn gain_arrow(ui: &Ui, rect: Rect, id: Id, name: &str, gain: f32) -> Option<f32> {
+    let response = ui
+        .interact(rect, id, Sense::click_and_drag())
+        .on_hover_and_drag_cursor(CursorIcon::ResizeHorizontal);
+    response.widget_info(|| WidgetInfo::slider(true, gain.into(), name));
+
+    let inside = rect.shrink(1.0);
+    let range = inside.x_range();
+    let dragged = dragged_to(&response).map(|pointer| {
+        let position = egui::remap(pointer.x, range, 0.0..=1.0);
+        fader_gain(position)
+    });
+    let new = slider_change(ui, &response, gain, dragged, 1.0);
+    let gain = new.unwrap_or(gain);
+
+    // From the thin end to where the tip begins, and to the tip.
+    const THIN: f32 = 1.5;
+    let (middle, wide) = (inside.center().y, inside.height() / 2.0);
+    let shoulder = inside.right() - wide * 0.9;
+    let height_at = |x: f32| {
+        if x < shoulder {
+            egui::remap(x, inside.left()..=shoulder, THIN..=wide)
+        } else {
+            egui::remap(x, shoulder..=inside.right(), wide..=0.0)
+        }
+    };
+    let arrow = |fill, stroke| {
+        let points = vec![
+            pos2(inside.left(), middle - THIN),
+            pos2(shoulder, middle - wide),
+            pos2(inside.right(), middle),
+            pos2(shoulder, middle + wide),
+            pos2(inside.left(), middle + THIN),
+        ];
+        Shape::convex_polygon(points, fill, stroke)
+    };
+    let line = |x: f32, height: f32, width: f32, color| {
+        let line = Rangef::new(middle - height, middle + height);
+        ui.painter().vline(x, line, (width, color));
+    };
+    let outline = if response.hovered() || response.dragged() || response.has_focus() {
+        colors().accent
+    } else {
+        colors().raised
+    };
+    let painter = ui.painter();
+    painter.add(arrow(colors().display, Stroke::new(1.0, outline)));
+    let x = egui::lerp(range, fader_position(gain));
+    let filled = rect.with_max_x(x).intersect(painter.clip_rect());
+    painter
+        .with_clip_rect(filled)
+        .add(arrow(arrow_fill(), Stroke::NONE));
+    // Where 0 dB is.
+    let unity = egui::lerp(range, fader_position(1.0));
+    line(unity, height_at(unity), 1.0, colors().weak_text);
+    line(x, height_at(x).max(4.0), 2.0, colors().fader_line);
+    show_slider_value(response, &format!("Gain: {}", decibels(gain)));
+    new
+}
+
+/// Brighter than that of faders, because there is less of it.
+pub(crate) fn arrow_fill() -> Color32 {
+    colors().fader_fill.lerp_to_gamma(colors().green, 0.4)
+}
+
 /// The level of a send: like a fader, but from left to right and with `label` in it. Returns
 /// a new gain if the user changes it.
 pub(crate) fn send_slider(
@@ -598,21 +682,38 @@ pub(crate) fn paint_levels(ui: &Ui, rect: Rect, levels: [f32; 2]) {
 }
 
 /// Shows how loud something is right now, on a scale in decibels.
-pub(crate) fn paint_level(ui: &Ui, rect: Rect, level: f32) {
-    const LOWEST: f32 = -60.0;
+fn paint_level(ui: &Ui, rect: Rect, level: f32) {
     let painter = ui.painter();
     painter.rect_filled(rect, 2.0, colors().display);
     let inside = rect.shrink(2.0);
-    let height = 1.0 - (20.0 * level.max(1e-6).log10() / LOWEST).clamp(0.0, 1.0);
+    let (height, color) = level_on_scale(level);
     if height > 0.0 {
         let y = egui::lerp(inside.bottom()..=inside.top(), height);
-        let color = if level >= 1.0 {
-            colors().red
-        } else {
-            colors().green
-        };
         painter.rect_filled(inside.with_min_y(y), 1.0, color);
     }
+}
+
+/// The same from left to right, for bars that are only a few points high.
+fn paint_level_across(ui: &Ui, rect: Rect, level: f32) {
+    let painter = ui.painter();
+    painter.rect_filled(rect, 1.0, colors().display);
+    let (width, color) = level_on_scale(level);
+    if width > 0.0 {
+        let x = egui::lerp(rect.x_range(), width);
+        painter.rect_filled(rect.with_max_x(x), 1.0, color);
+    }
+}
+
+/// How much of a bar is filled for a level, from 0 to 1, and its colour.
+fn level_on_scale(level: f32) -> (f32, Color32) {
+    const LOWEST: f32 = -60.0;
+    let filled = 1.0 - (20.0 * level.max(1e-6).log10() / LOWEST).clamp(0.0, 1.0);
+    let color = if level >= 1.0 {
+        colors().red
+    } else {
+        colors().green
+    };
+    (filled, color)
 }
 
 /// Returns whether it was clicked.
@@ -688,6 +789,14 @@ mod tests {
         assert_eq!(fader_gain(9.0), MAX_GAIN);
         // Close to 0 dB counts as 0 dB.
         assert_eq!(fader_gain(0.71), 1.0);
+    }
+
+    #[test]
+    fn levels_are_shown_in_decibels_as_well() {
+        let filled = |level| level_on_scale(level).0;
+        assert_eq!((filled(0.0), filled(1.0), filled(4.0)), (0.0, 1.0, 1.0));
+        assert!((filled(0.001) - 0.0).abs() < 1e-5 && (filled(0.031_623) - 0.5).abs() < 1e-3);
+        assert_ne!(level_on_scale(1.0).1, level_on_scale(0.99).1);
     }
 
     #[test]

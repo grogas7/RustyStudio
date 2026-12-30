@@ -167,12 +167,13 @@ fn show_master(
     let name = "Gain of Master";
     let target = AutomationTarget::MasterGain;
     let gain = track_controls::gain_now(view, target, master.gain);
-    let new = track_controls::gain_fader(ui, columns.fader, id.with("gain"), name, gain);
+    let levels = telemetry.master_levels;
+    let new =
+        track_controls::gain_and_levels(ui, columns.gain, id.with("gain"), name, gain, levels);
     if view.is_automated(target) {
-        track_controls::mark_automated(ui, columns.fader);
+        track_controls::mark_automated(ui, columns.gain);
     }
-    track_controls::paint_levels(ui, columns.level, telemetry.master_levels);
-    // The fader is small here, so there is a field for exact values as well.
+    // The slider is small here, so there is a field for exact values as well.
     let field = columns.toggles.union(columns.monitor);
     let (field, button) = field.split_left_right_at_x(field.right() - 19.0);
     let field = field.with_max_x(field.right() - 2.0);

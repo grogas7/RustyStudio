@@ -40,6 +40,8 @@ struct Window {
     texts: Vec<(String, Rect)>,
     /// The filled rectangles of the last frame.
     fills: Vec<(Color32, Rect)>,
+    /// The same for polygons, as far as they are visible.
+    polygons: Vec<(Color32, Rect)>,
     /// Those that have an outline.
     strokes: Vec<(Color32, Rect)>,
     /// The colours and centres of its circles.
@@ -74,6 +76,7 @@ impl Window {
             time: 0.0,
             texts: Vec::new(),
             fills: Vec::new(),
+            polygons: Vec::new(),
             strokes: Vec::new(),
             circles: Vec::new(),
             dialog: None,
@@ -156,6 +159,7 @@ impl Window {
         }
         self.texts.clear();
         self.fills.clear();
+        self.polygons.clear();
         self.strokes.clear();
         self.circles.clear();
         for shape in output.shapes {
@@ -172,6 +176,10 @@ impl Window {
                     if rect.stroke.width > 0.0 {
                         self.strokes.push((rect.stroke.color, visible));
                     }
+                }
+                Shape::Path(path) => {
+                    let visible = path.visual_bounding_rect().intersect(shape.clip_rect);
+                    self.polygons.push((path.fill, visible));
                 }
                 Shape::Circle(circle) => self.circles.push((circle.fill, circle.center)),
                 _ => {}
@@ -265,6 +273,14 @@ impl Window {
     fn type_text(&mut self, text: &str) {
         self.frame(vec![Event::Text(text.into())]);
         self.frame(Vec::new());
+    }
+
+    /// The filled parts of the gain sliders in the timeline: that of the master, and those of the
+    /// tracks from the top.
+    fn arrows(&self) -> Vec<Rect> {
+        let polygons = self.polygons.iter();
+        let arrows = polygons.filter(|(color, _)| *color == crate::track_controls::arrow_fill());
+        arrows.map(|(_, rect)| *rect).collect()
     }
 
     /// Presses the button at a place, moves the pointer and releases it.

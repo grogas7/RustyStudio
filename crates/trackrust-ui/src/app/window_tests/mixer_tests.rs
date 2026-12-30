@@ -141,23 +141,20 @@ fn faders_change_the_same_gain_as_the_timeline() {
     let db = format!("{:+.1} dB", 20.0 * gain.log10());
     window.in_strip("Track 2", &db);
 
-    // The row of the timeline shows the same. Its fader is the only one there of this size.
-    let top = window.mixer_top();
-    let in_timeline = |window: &Window| -> Vec<f32> {
-        let fills = window.fills.iter();
-        let faders = fills.filter(|(color, rect)| {
-            *color == colors().fader_fill && rect.bottom() < top && rect.left() > 900.0
-        });
-        faders.map(|(_, rect)| rect.height()).collect()
+    // The row of the timeline shows the same.
+    let widths = |window: &Window| -> Vec<f32> {
+        let mut arrows = window.arrows();
+        arrows.sort_by(|a, b| a.top().total_cmp(&b.top()));
+        arrows.iter().map(Rect::width).collect()
     };
-    // The tracks from the top, and then the master.
-    let heights = in_timeline(&window);
-    assert_eq!(heights.len(), 5);
-    assert!(heights[1] < heights[0] && heights[0] == heights[2]);
+    // The master, and then the tracks from the top.
+    let before = widths(&window);
+    assert_eq!(before.len(), 5);
+    assert!(before[2] < before[1] && before[1] == before[3]);
     window.arrangement.tracks[1].gain = 2.0;
     window.report();
     window.frame(Vec::new());
-    assert!(in_timeline(&window)[1] > heights[0]);
+    assert!(widths(&window)[2] > before[1]);
     assert!(window.fader("Track 2").top() < fader.top());
     window.in_strip("Track 2", "+6.0 dB");
 
@@ -171,6 +168,88 @@ fn faders_change_the_same_gain_as_the_timeline() {
         panic!("{commands:?}");
     };
     assert!((gain - 0.1).abs() < 1e-5);
+}
+
+#[test]
+fn the_gain_slider_of_a_row_goes_from_left_to_right() {
+    let mut window = Window::with_mixer();
+    let arrow = |window: &Window| {
+        let mut arrows = window.arrows();
+        arrows.sort_by(|a, b| a.top().total_cmp(&b.top()));
+        arrows[2]
+    };
+    let start = arrow(&window);
+    assert!(start.width() > 2.0 * start.height());
+    // At 0 dB, so there is room to the right.
+    window.drag(start.right_center(), vec2(20.0, 0.0));
+    let commands = window.carry_out();
+    let Some(AudioCommand::SetTrackGain { track_id: 2, gain }) = commands.last() else {
+        panic!("{commands:?}");
+    };
+    assert!(*gain > 1.2 && arrow(&window).width() > start.width());
+    let db = |window: &Window| {
+        let gain = window.app.view.arrangement.tracks[1].gain;
+        format!("{:+.1} dB", 20.0 * gain.log10())
+    };
+    // The strip in the mixer has the same value below its fader.
+    window.in_strip("Track 2", &db(&window));
+    let louder = window.fader("Track 2");
+
+    // Up and down does nothing. To the left end is silence.
+    window.drag(start.center(), vec2(-200.0, 0.0));
+    window.carry_out();
+    assert_eq!(window.app.view.arrangement.tracks[1].gain, 0.0);
+    window.drag(start.center(), vec2(0.0, 40.0));
+    window.carry_out();
+    let gain = window.app.view.arrangement.tracks[1].gain;
+    assert!((0.2..0.3).contains(&gain), "{gain}");
+    assert!(window.fader("Track 2").top() > louder.top());
+
+    // The value is shown at the pointer.
+    window.frame(vec![Event::PointerMoved(start.center())]);
+    for _ in 0..90 {
+        window.frame(Vec::new());
+    }
+    let hint = format!("Gain: {}\nDouble-click to reset", db(&window));
+    assert!(window.shows(&hint));
+    window.double_click_at(start.left_center() + vec2(3.0, 0.0));
+    let reset = AudioCommand::SetTrackGain {
+        track_id: 2,
+        gain: 1.0,
+    };
+    assert_eq!(window.carry_out().last(), Some(&reset));
+    assert_eq!(arrow(&window), start);
+}
+
+#[test]
+fn rows_have_a_level_for_each_side() {
+    let mut window = Window::new();
+    let meters = |window: &Window| -> Vec<Rect> {
+        let shown = [colors().green, colors().red];
+        let fills = window.fills.iter();
+        // The button for playing has the same colour, and is much higher.
+        let bars = fills.filter(|(color, rect)| shown.contains(color) && rect.height() < 5.0);
+        bars.map(|(_, rect)| *rect).collect()
+    };
+    assert!(meters(&window).is_empty());
+    let mut write = |levels| {
+        window.telemetry.write(Telemetry {
+            sample_rate: 48_000,
+            levels: TrackLevels::new([[0.0; 2], levels]),
+            ..Telemetry::default()
+        });
+        window.frame(Vec::new());
+        meters(&window)
+    };
+    let quiet = write([0.5, 0.1]);
+    let [left, right] = quiet[..] else {
+        panic!("{quiet:?}");
+    };
+    assert!(left.width() > right.width() && left.bottom() <= right.top());
+    let loud = write([0.9, 1.2]);
+    assert!(loud[0].width() > left.width() && loud[1].width() > loud[0].width());
+    // Below the slider of the track.
+    assert!((left.top() - window.find("Track 2").y).abs() < 45.0);
 }
 
 #[test]

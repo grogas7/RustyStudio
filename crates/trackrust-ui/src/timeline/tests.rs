@@ -396,9 +396,9 @@ fn track_controls_send_commands_for_their_track() {
     let solo = second_row + ROW_HEIGHT * 0.75;
     screen.click(1_117.0, mute);
     screen.click(1_117.0, solo);
-    // The top of the fader, and the left end of the pan above it.
-    screen.click(1_060.0, second_row + 15.0);
-    screen.click(1_040.0, second_row + 7.0);
+    // The right end of the gain, and the left end of the pan above it.
+    screen.click(1_101.0, second_row + 26.0);
+    screen.click(1_020.0, second_row + 7.0);
     // The plugin is above the instrument, and automation above the button to arm the track.
     screen.click(1_146.0, solo);
     screen.click(990.0, solo);

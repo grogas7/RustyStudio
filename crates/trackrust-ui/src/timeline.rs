@@ -913,10 +913,9 @@ fn show_row(
     }
 
     let (controls, right_strip) = controls.split_left_right_at_x(controls.right() - COLOR_STRIP);
-    let [left, right] = view.telemetry.levels.get(index);
-    let level = left.max(right);
+    let levels = view.telemetry.levels.get(index);
     let is_open = automation.is_open(owner);
-    let request = track_controls::show(ui, controls, view, track, level, is_open, commands);
+    let request = track_controls::show(ui, controls, view, track, levels, is_open, commands);
     let (left_strip, _) = header.split_left_right_at_x(header.left() + COLOR_STRIP);
     for strip in [left_strip, right_strip] {
         painter.rect_filled(strip, 1.0, color);
