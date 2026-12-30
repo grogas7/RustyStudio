@@ -3,6 +3,7 @@
 
 use egui::pos2;
 use trackrust_core::arrangement::{AnyClip, SnapGrid, beats_to_samples};
+use trackrust_core::input::InputSource;
 use trackrust_core::instrument::InstrumentRef;
 use trackrust_core::midi::{MidiClip, MidiNote};
 
@@ -81,7 +82,7 @@ impl Window {
     }
 
     /// The round button in the transport bar.
-    fn record_button(&self) -> Pos2 {
+    pub(super) fn record_button(&self) -> Pos2 {
         let transport = SIZE.y - transport::HEIGHT;
         let mut circles = self.circles.iter().map(|(_, center)| *center);
         let button = circles.find(|center| center.y > transport);
@@ -95,6 +96,15 @@ impl Window {
             recording,
             ..Telemetry::default()
         });
+        self.frame(Vec::new());
+    }
+
+    /// Chooses MIDI as the source of all tracks.
+    fn listen_to_midi(&mut self) {
+        for track in &mut self.arrangement.tracks {
+            track.input_source = InputSource::Midi;
+        }
+        self.report();
         self.frame(Vec::new());
     }
 
@@ -555,9 +565,12 @@ fn the_mixer_shows_and_changes_the_instrument() {
 fn the_record_button_says_what_is_missing() {
     const NO_PORTS: &str = "No MIDI input ports found on this system.";
     const NO_INPUT: &str = "No MIDI input selected. Choose a port in Settings > MIDI Devices.";
-    const NOTHING_ARMED: &str =
-        "No track is armed. Click R on a track (or use Arm all inputs) to arm it.";
+    const NO_INPUT_NOR_TRACK: &str = "No MIDI input selected. Choose a port in \
+        Settings > MIDI Devices, and arm a track with MIDI or audio input.";
+    const NOTHING_ARMED: &str = "No track is armed with MIDI or audio input. \
+        Choose the input next to R on a track, and click R to arm it.";
     let mut window = Window::new();
+    window.listen_to_midi();
     let button = window.record_button();
     let inputs = |window: &mut Window, open: Option<&str>| {
         window
@@ -569,21 +582,18 @@ fn the_record_button_says_what_is_missing() {
             .unwrap();
         window.frame(Vec::new());
     };
-    // Whether tracks are armed only matters once there is an input.
-    for armed in [false, true] {
-        if armed {
-            window.key(Modifiers::ALT, Key::R);
-            window.carry_out();
-        }
-        window.click_at(button);
-        assert!(window.carry_out().is_empty() && window.shows(NO_PORTS));
-    }
+    window.key(Modifiers::ALT, Key::R);
+    window.carry_out();
+    window.click_at(button);
+    assert!(window.carry_out().is_empty() && window.shows(NO_PORTS));
     inputs(&mut window, None);
     window.click_at(button);
     assert!(window.carry_out().is_empty() && window.shows(NO_INPUT));
     assert!(!window.shows(NO_PORTS));
     window.key(Modifiers::ALT, Key::R);
     window.carry_out();
+    window.click_at(button);
+    assert!(window.carry_out().is_empty() && window.shows(NO_INPUT_NOR_TRACK));
     inputs(&mut window, Some("Keys"));
     window.click_at(button);
     assert!(window.carry_out().is_empty() && window.shows(NOTHING_ARMED));
@@ -601,6 +611,7 @@ fn the_record_button_says_what_is_missing() {
 #[test]
 fn the_record_button_starts_and_stops() {
     let mut window = Window::new();
+    window.listen_to_midi();
     let button = window.record_button();
     window.key(Modifiers::ALT, Key::R);
     window.carry_out();
@@ -652,7 +663,7 @@ fn the_button_to_arm_a_track_explains_itself() {
     for _ in 0..90 {
         window.frame(Vec::new());
     }
-    assert!(window.shows("Arm track for MIDI recording"));
+    assert!(window.shows("Arm track for input recording (source: None)"));
 }
 
 /// A recording becomes a clip that is selected, but it does not open by itself.

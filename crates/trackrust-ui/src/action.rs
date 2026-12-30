@@ -144,7 +144,7 @@ pub(crate) const SHORTCUTS: [(&str, &str); 31] = [
         "G",
         "Insert a MIDI clip at the playhead, on the selected track",
     ),
-    ("Alt+R", "Arm or disarm all tracks for the MIDI input"),
+    ("Alt+R", "Arm or disarm all tracks"),
     (
         "In the MIDI editor",
         "Delete, Ctrl+C, X, V and A, and Esc are for notes",

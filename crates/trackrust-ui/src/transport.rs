@@ -4,7 +4,9 @@ use egui::{
     Align2, Area, Color32, DragValue, FontId, Frame, Id, Label, Margin, Order, Painter, Pos2, Rect,
     Response, RichText, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, vec2,
 };
-use trackrust_core::arrangement::{Arrangement, MAX_BPM, MIN_BPM, TimeSelection, samples_to_beats};
+use trackrust_core::arrangement::{
+    Arrangement, MAX_BPM, MIN_BPM, TimeSelection, Track, samples_to_beats,
+};
 use trackrust_core::edit::EditCommand;
 use trackrust_core::message::AudioCommand;
 
@@ -22,11 +24,21 @@ const DISPLAY_WIDTH: f32 = 216.0;
 /// How long a hint stays, in seconds. Enough to read it twice.
 const HINT_TIME: f64 = 6.0;
 
-/// What recording needs, in the order in which it can be put right.
+/// What recording needs. The first two are about MIDI, and come with some help if no track is armed for
+/// it.
 const NO_PORTS: &str = "No MIDI input ports found on this system.";
 const NO_INPUT: &str = "No MIDI input selected. Choose a port in Settings > MIDI Devices.";
-const NOTHING_ARMED: &str =
-    "No track is armed. Click R on a track (or use Arm all inputs) to arm it.";
+const NO_PORTS_NOR_TRACK: &str = "No MIDI input ports found on this system. \
+    To record, arm a track with MIDI or audio input.";
+const NO_INPUT_NOR_TRACK: &str = "No MIDI input selected. Choose a port in Settings > MIDI Devices, \
+    and arm a track with MIDI or audio input.";
+const NOTHING_ARMED: &str = "No track is armed with MIDI or audio input. \
+    Choose the input next to R on a track, and click R to arm it.";
+const NO_AUDIO_INPUT: &str =
+    "No audio input selected. Choose a device in Settings > Audio Devices.";
+/// Recording audio is the second part of milestone M9.
+const AUDIO_LATER: &str =
+    "Audio recording comes in the next update; audio input monitoring is available now.";
 
 type Icon = fn(&Painter, Pos2, f32, Color32);
 
@@ -74,19 +86,30 @@ pub(crate) fn show(
 
 /// Why recording cannot start, or `None` if it can. Without an input it would start, but the user
 /// could only find out afterwards that there is nothing in the clip.
+///
+/// Only MIDI can be recorded so far. If there are also tracks that are armed for audio, they are left
+/// out.
 fn missing_for_recording(view: &ViewState) -> Option<&'static str> {
-    if view.open_midi_port.is_none() {
-        return Some(if view.midi_ports.is_empty() {
-            NO_PORTS
-        } else {
-            NO_INPUT
+    let tracks = &view.arrangement.tracks;
+    let takes_midi = tracks.iter().any(Track::takes_midi);
+    if !takes_midi && tracks.iter().any(Track::takes_audio) {
+        return Some(match view.input {
+            Some(_) => AUDIO_LATER,
+            None => NO_AUDIO_INPUT,
         });
     }
-    let is_armed = view.arrangement.tracks.iter().any(|track| track.armed);
-    (!is_armed).then_some(NOTHING_ARMED)
+    let has_port = view.open_midi_port.is_some();
+    match (takes_midi, has_port, view.midi_ports.is_empty()) {
+        (true, true, _) => None,
+        (true, false, true) => Some(NO_PORTS),
+        (true, false, false) => Some(NO_INPUT),
+        (false, true, _) => Some(NOTHING_ARMED),
+        (false, false, true) => Some(NO_PORTS_NOR_TRACK),
+        (false, false, false) => Some(NO_INPUT_NOR_TRACK),
+    }
 }
 
-/// Records MIDI to all armed tracks. If something is missing for that, it only says what.
+/// Records MIDI to all tracks that are armed for it. If something is missing for that, it only says what.
 fn record_button(ui: &mut Ui, view: &ViewState, hint: &mut RecordHint) -> Option<AudioCommand> {
     let recording = view.telemetry.recording;
     let state = Some((recording, colors().red));

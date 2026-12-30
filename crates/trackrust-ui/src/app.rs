@@ -934,6 +934,16 @@ impl ViewState {
                     track.armed = armed;
                 }
             }
+            AudioCommand::SetTrackInputSource { track_id, source } => {
+                if let Some(track) = arrangement.track_mut(track_id) {
+                    track.input_source = source;
+                }
+            }
+            AudioCommand::SetTrackMonitor { track_id, monitor } => {
+                if let Some(track) = arrangement.track_mut(track_id) {
+                    track.monitor = monitor;
+                }
+            }
             AudioCommand::SetTrackInstrument {
                 track_id,
                 instrument,

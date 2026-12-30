@@ -394,16 +394,16 @@ fn track_controls_send_commands_for_their_track() {
     let second_row = TRACKS_TOP + ROW_HEIGHT + ROW_SPACING;
     let mute = second_row + ROW_HEIGHT * 0.25;
     let solo = second_row + ROW_HEIGHT * 0.75;
-    screen.click(1_117.0, mute);
-    screen.click(1_117.0, solo);
+    screen.click(1_105.0, mute);
+    screen.click(1_105.0, solo);
     // The right end of the gain, and the left end of the pan above it.
-    screen.click(1_101.0, second_row + 26.0);
-    screen.click(1_020.0, second_row + 7.0);
+    screen.click(1_089.0, second_row + 26.0);
+    screen.click(1_008.0, second_row + 7.0);
     // The plugin is above the instrument, and automation above the button to arm the track.
-    screen.click(1_146.0, solo);
-    screen.click(990.0, solo);
+    screen.click(1_134.0, solo);
+    screen.click(978.0, solo);
     screen.choose("TrackRust Synth");
-    screen.click(990.0, mute);
+    screen.click(978.0, mute);
     let track_id = 2;
     let gain = trackrust_core::arrangement::MAX_GAIN;
     let expected = [

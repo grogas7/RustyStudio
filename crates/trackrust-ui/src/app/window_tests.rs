@@ -356,6 +356,12 @@ impl Window {
                 AudioCommand::SetTrackArmed { track_id, armed } => {
                     arrangement.track_mut(*track_id).unwrap().armed = *armed;
                 }
+                AudioCommand::SetTrackInputSource { track_id, source } => {
+                    arrangement.track_mut(*track_id).unwrap().input_source = *source;
+                }
+                AudioCommand::SetTrackMonitor { track_id, monitor } => {
+                    arrangement.track_mut(*track_id).unwrap().monitor = *monitor;
+                }
                 AudioCommand::SetTrackInstrument {
                     track_id,
                     instrument,
