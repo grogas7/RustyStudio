@@ -12,6 +12,7 @@ use std::sync::Arc;
 use serde_derive::{Deserialize, Serialize};
 
 use crate::automation::AutomationLane;
+use crate::input::InputSource;
 use crate::instrument::{InstrumentRef, SynthParams};
 use crate::master::Master;
 use crate::midi::MidiClip;
@@ -48,8 +49,15 @@ pub struct Track {
     pub pan: f32,
     pub mute: bool,
     pub solo: bool,
-    /// Whether it gets what arrives from the MIDI input, for playing and for recording.
+    /// Whether it gets what arrives from its `input_source`, for playing and for recording.
     pub armed: bool,
+    /// What `armed` is about, see [`input`](crate::input). In project files that do not have it yet,
+    /// it was always MIDI.
+    #[serde(default)]
+    pub input_source: InputSource,
+    /// Whether the audio input can be heard through the track while it is armed for that.
+    #[serde(default)]
+    pub monitor: bool,
     /// What plays the MIDI clips of the track. Its sound goes through the plugin.
     pub instrument: Option<InstrumentRef>,
     /// What the user has set for the instrument. A new instrument begins with the defaults. These
@@ -72,6 +80,8 @@ impl Track {
             mute: false,
             solo: false,
             armed: false,
+            input_source: InputSource::None,
+            monitor: false,
             instrument: None,
             instrument_params: SynthParams::default(),
             plugin: None,
@@ -91,6 +101,21 @@ impl Track {
         if pan.is_finite() {
             self.pan = pan.clamp(-1.0, 1.0);
         }
+    }
+
+    /// Whether it gets what MIDI devices send.
+    pub fn takes_midi(&self) -> bool {
+        self.armed && self.input_source == InputSource::Midi
+    }
+
+    /// Whether it is armed for the audio input.
+    pub fn takes_audio(&self) -> bool {
+        self.armed && self.input_source == InputSource::Audio
+    }
+
+    /// Whether the audio input can be heard through it.
+    pub fn monitors_input(&self) -> bool {
+        self.takes_audio() && self.monitor
     }
 }
 
@@ -530,6 +555,10 @@ impl Arrangement {
     /// Gives a track another instrument, or takes the one that it has away. Returns whether that
     /// changes anything. If so, everything about the previous one is gone: what the user has set,
     /// and the automation of its parameters.
+    ///
+    /// An instrument is there to be played, so a track without a source for its input gets MIDI
+    /// together with it. When the instrument is taken away, there is nothing left that could play
+    /// MIDI, so the track has no source again. If the user has chosen audio, that stays.
     pub fn set_instrument(&mut self, track_id: u64, instrument: Option<InstrumentRef>) -> bool {
         let Some(track) = self.track_mut(track_id) else {
             return false;
@@ -539,6 +568,11 @@ impl Arrangement {
         }
         track.instrument = instrument;
         track.instrument_params = SynthParams::default();
+        track.input_source = match (instrument, track.input_source) {
+            (Some(_), InputSource::None) => InputSource::Midi,
+            (None, InputSource::Midi) => InputSource::None,
+            (_, source) => source,
+        };
         self.remove_automation(|target| target.is_of_instrument(track_id));
         true
     }
@@ -857,6 +891,50 @@ mod tests {
     fn shape(clip: &Clip) -> (f64, f64, f64) {
         let offset = clip.offset_samples as f64 / 24_000.0;
         (clip.start_beat, clip.length_beats, offset)
+    }
+
+    #[test]
+    fn the_source_of_a_track_follows_its_instrument() {
+        let synth = Some(InstrumentRef::Synth);
+        let mut arrangement = Arrangement::default();
+        arrangement.add_track(1);
+        let track = &arrangement.tracks[0];
+        assert_eq!(
+            (track.input_source, track.monitor),
+            (InputSource::None, false)
+        );
+        for (chosen, with_synth, without) in [
+            (InputSource::None, InputSource::Midi, InputSource::None),
+            (InputSource::Midi, InputSource::Midi, InputSource::None),
+            (InputSource::Audio, InputSource::Audio, InputSource::Audio),
+        ] {
+            arrangement.tracks[0].input_source = chosen;
+            arrangement.set_instrument(1, synth);
+            assert_eq!(arrangement.tracks[0].input_source, with_synth);
+            // The same one again does not change what the user has chosen since then.
+            arrangement.tracks[0].input_source = InputSource::None;
+            arrangement.set_instrument(1, synth);
+            assert_eq!(arrangement.tracks[0].input_source, InputSource::None);
+            arrangement.tracks[0].input_source = with_synth;
+            arrangement.set_instrument(1, None);
+            assert_eq!(arrangement.tracks[0].input_source, without);
+        }
+        assert!(!arrangement.tracks[0].armed);
+    }
+
+    #[test]
+    fn the_source_decides_what_arming_means() {
+        let mut track = Track::new(1, "");
+        for source in InputSource::ALL {
+            track.input_source = source;
+            for (armed, monitor) in [(false, false), (false, true), (true, false), (true, true)] {
+                (track.armed, track.monitor) = (armed, monitor);
+                let is_audio = source == InputSource::Audio;
+                assert_eq!(track.takes_midi(), armed && source == InputSource::Midi);
+                assert_eq!(track.takes_audio(), armed && is_audio);
+                assert_eq!(track.monitors_input(), armed && monitor && is_audio);
+            }
+        }
     }
 
     #[test]

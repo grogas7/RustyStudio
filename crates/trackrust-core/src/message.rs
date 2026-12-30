@@ -29,7 +29,7 @@ use std::time::Duration;
 
 use crate::arrangement::{Arrangement, Snap};
 use crate::edit::EditCommand;
-use crate::input::{InputDeviceInfo, InputStatus};
+use crate::input::{InputDeviceInfo, InputSource, InputStatus};
 use crate::instrument::InstrumentRef;
 use crate::midi::{MAX_MIDI_QUEUE, MidiEvent};
 use crate::mixer::{MAX_BUSES, MAX_TRACKS, StripId};
@@ -43,8 +43,8 @@ pub enum AudioCommand {
     Pause,
     /// Pauses and returns to the start.
     Stop,
-    /// Records what arrives from the MIDI input to all armed tracks, from the playhead on, and
-    /// plays if nothing does yet. Fails if no track is armed.
+    /// Records what arrives from the MIDI input to all tracks that are armed for it, from the playhead
+    /// on, and plays if nothing does yet. Fails if there is no such track. Audio is not recorded yet.
     StartRecord,
     /// Ends the recording, which becomes a clip on each armed track that got any notes. Playback
     /// goes on. Pausing, stopping and seeking end a recording as well.
@@ -103,10 +103,20 @@ pub enum AudioCommand {
         track_id: u64,
         solo: bool,
     },
-    /// Whether a track gets what arrives from the MIDI input.
+    /// Whether a track gets what arrives from its source, see [`input`](crate::input).
     SetTrackArmed {
         track_id: u64,
         armed: bool,
+    },
+    /// What arming the track means. Like the other settings of a track, this is not an edit.
+    SetTrackInputSource {
+        track_id: u64,
+        source: InputSource,
+    },
+    /// Whether the audio input can be heard through a track that is armed for it.
+    SetTrackMonitor {
+        track_id: u64,
+        monitor: bool,
     },
     SetTrackInstrument {
         track_id: u64,
@@ -237,6 +247,8 @@ impl AudioCommand {
             | Self::SetTrackMute { .. }
             | Self::SetTrackSolo { .. }
             | Self::SetTrackArmed { .. }
+            | Self::SetTrackInputSource { .. }
+            | Self::SetTrackMonitor { .. }
             | Self::SetTrackInstrument { .. }
             | Self::SetInstrumentParam { .. }
             | Self::SetMasterGain(_)
@@ -327,6 +339,8 @@ impl AudioCommand {
             | Self::SetTrackMute { .. }
             | Self::SetTrackSolo { .. }
             | Self::SetTrackArmed { .. }
+            | Self::SetTrackInputSource { .. }
+            | Self::SetTrackMonitor { .. }
             | Self::SetTrackInstrument { .. }
             | Self::SetInstrumentParam { .. }
             | Self::SetMasterGain(_)
@@ -829,6 +843,14 @@ mod tests {
             AudioCommand::SetTrackArmed {
                 track_id: 1,
                 armed: true,
+            },
+            AudioCommand::SetTrackInputSource {
+                track_id: 1,
+                source: InputSource::Audio,
+            },
+            AudioCommand::SetTrackMonitor {
+                track_id: 1,
+                monitor: true,
             },
             AudioCommand::SetInputDevice {
                 name: Some("Microphone".into()),

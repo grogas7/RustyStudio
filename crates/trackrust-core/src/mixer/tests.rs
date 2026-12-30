@@ -916,3 +916,102 @@ mod plugins {
         track_slot.close(plugins.remove(0).1);
     }
 }
+
+/// Renders a block of the audio input, and returns the left and right side of the master.
+fn live(snapshot: &mut ArrangementSnapshot, playing: bool, input: &[f32]) -> [Vec<f32>; 2] {
+    let transport = Transport {
+        position: 0,
+        playing,
+        looping: false,
+    };
+    let mut master = vec![9.0; input.len() * 2];
+    snapshot.render_live(transport, input, &mut master);
+    [0, 1].map(|side| master.chunks(2).map(|frame| frame[side]).collect())
+}
+
+#[test]
+fn the_input_goes_through_the_tracks_that_monitor_it() {
+    use crate::input::InputSource;
+    use crate::plugin::test_plugin::{self, GAIN_ID};
+
+    let mut input = arrangement(&[&[(0.0, &[0.25; 8])], &[], &[]]);
+    let mixer = &mut input.0;
+    mixer.add_bus(1, "").unwrap();
+    mixer.add_send(2, 1).unwrap();
+    for track in &mut mixer.tracks {
+        (track.armed, track.monitor) = (true, true);
+        track.input_source = InputSource::Audio;
+        track.pan = -1.0;
+    }
+    mixer.tracks[2].monitor = false;
+    let (mut slot, processor) = test_plugin::slot::<2>(RATE, MAX_BLOCK_FRAMES);
+    slot.set_param(GAIN_ID, 2.0).unwrap();
+    let mut snapshot = snapshot(&input);
+    snapshot.set_plugin(StripId::Track(1), 1, Some(processor));
+    // Fades in, which takes one block.
+    let [first, _] = live(&mut snapshot, false, &[0.5; 4]);
+    assert!(first.is_sorted() && first[0] < first[3]);
+
+    let levels = |snapshot: &ArrangementSnapshot| -> Vec<f32> {
+        snapshot.levels().map(|[left, _]| left).collect()
+    };
+    // The first track has the plugin, which makes it twice as loud. The second one also goes to the
+    // bus, and the third one has no monitor.
+    let [left, right] = live(&mut snapshot, false, &[0.1, 0.2]);
+    let near = |a: &[f32], b: &[f32]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-5);
+    let bus = snapshot.bus_levels().next().unwrap()[0];
+    let expected = 0.2 * 2.0 + 0.2 + bus;
+    assert!((left[1] - expected).abs() < 1e-5, "{left:?} {bus}");
+    assert!(bus > 0.1 && near(&right, &[0.0; 2]), "{right:?}");
+    assert_eq!(levels(&snapshot)[2], 0.0);
+
+    // The clip is there as well while playing, in the same place.
+    let [playing, _] = live(&mut snapshot, true, &[0.0; 2]);
+    assert!(near(&playing, &[0.5; 2]), "{playing:?}");
+    let [both, _] = live(&mut snapshot, true, &[0.1, 0.2]);
+    let sum: Vec<f32> = playing.iter().zip(&left).map(|(a, b)| a + b).collect();
+    assert!(near(&both, &sum), "{both:?} {sum:?}");
+
+    // Mute applies, and the gain.
+    input.0.tracks[0].mute = true;
+    input.0.tracks[1].gain = 0.5;
+    input.0.tracks[1].sends.clear();
+    let mut next = ArrangementSnapshot::new(&input.0, &input.1, RATE).unwrap();
+    next.set_plugin(StripId::Track(1), 1, None);
+    next.take_over(&mut snapshot);
+    live(&mut next, false, &[0.1; 4]);
+    let [left, _] = live(&mut next, false, &[0.4; 2]);
+    assert!(near(&left, &[0.2; 2]), "{left:?}");
+
+    // Turning the monitor off fades out, and then there is nothing left.
+    for track in &mut input.0.tracks {
+        track.monitor = false;
+    }
+    let mut last = ArrangementSnapshot::new(&input.0, &input.1, RATE).unwrap();
+    last.set_plugin(StripId::Track(1), 1, None);
+    last.take_over(&mut next);
+    let [left, _] = live(&mut last, false, &[0.4; 4]);
+    assert!(near(&left, &[0.15, 0.1, 0.05, 0.0]), "{left:?}");
+    assert!(near(&live(&mut last, false, &[0.4; 4])[0], &[0.0; 4]));
+    let (_, processor) = last.take_plugins().remove(0);
+    slot.close(processor);
+}
+
+#[test]
+fn only_tracks_that_are_armed_for_audio_get_the_input() {
+    use crate::input::InputSource;
+    for source in InputSource::ALL {
+        for armed in [false, true] {
+            for monitor in [false, true] {
+                let mut input = arrangement(&[&[]]);
+                let track = &mut input.0.tracks[0];
+                (track.input_source, track.armed, track.monitor) = (source, armed, monitor);
+                let mut snapshot = snapshot(&input);
+                live(&mut snapshot, false, &[0.5; 4]);
+                let is_heard = live(&mut snapshot, false, &[0.5; 4])[0][0] > 0.1;
+                let expected = source == InputSource::Audio && armed && monitor;
+                assert_eq!(is_heard, expected, "{source:?} {armed} {monitor}");
+            }
+        }
+    }
+}

@@ -113,7 +113,9 @@ fn fill(fixture: &mut Fixture, audio: &Path) -> u64 {
         track.set_pan(-0.5);
     });
 
-    player.set_instrument(2, Some(InstrumentRef::Synth));
+    player
+        .set_instrument(2, Some(InstrumentRef::Synth))
+        .unwrap();
     for (param_id, value) in [(WAVEFORM, 1.0), (CUTOFF, 900.0), (RESONANCE, 0.4)] {
         player.set_instrument_param(2, param_id, value);
     }
@@ -434,6 +436,8 @@ fn a_recording_does_not_get_into_the_next_project() {
     let path = folder.file("song.trackrust");
     let mut fixture = player_with_plugins(&[RATE]);
     // The next project has an armed track as well, with the same ID.
+    let midi = InputSource::Midi;
+    fixture.player.set_input_source(1, midi).unwrap();
     fixture.player.arm_track(1, true).unwrap();
     fixture.player.save_project(&path).unwrap();
     fixture.player.start_recording().unwrap();
@@ -518,6 +522,12 @@ fn everything_that_would_be_lost_counts_as_a_change() {
         (
             "armed",
             Box::new(|player| player.arm_track(1, true).unwrap()),
+        ),
+        (
+            "input source",
+            Box::new(|player| {
+                player.set_input_source(1, InputSource::Audio).unwrap();
+            }),
         ),
         (
             "limiter",

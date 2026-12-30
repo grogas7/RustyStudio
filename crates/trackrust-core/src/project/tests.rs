@@ -6,6 +6,7 @@ use super::*;
 use crate::arrangement::{Snap, SnapGrid, TimeSelection};
 use crate::automation::{AutomationLane, AutomationPoint, AutomationTarget};
 use crate::files::tests::TestFolder;
+use crate::input::InputSource;
 use crate::instrument::synth::CUTOFF;
 use crate::instrument::{InstrumentRef, Waveform};
 use crate::midi::MidiClip;
@@ -46,6 +47,8 @@ fn arrangement(audio: PathBuf) -> Arrangement {
     track.pan = -0.25;
     track.solo = true;
     track.plugin = Some(plugin("Amp"));
+    track.input_source = InputSource::Audio;
+    track.monitor = true;
     track.sends = vec![Send {
         bus_id: 2,
         level_db: -7.5,
@@ -476,4 +479,37 @@ fn no_damage_leads_to_a_panic() {
         }
     }
     assert!(opened > 100 && refused > 1000, "{opened}, {refused}");
+}
+
+/// Until version 0.1.1, there was nothing but MIDI, and no field for it.
+#[test]
+fn tracks_of_older_projects_listen_to_midi() {
+    let mut project = Project::new(Arrangement::default());
+    let arrangement = &mut project.arrangement;
+    for id in 1..=5 {
+        arrangement.add_track(id);
+    }
+    arrangement.tracks[1].armed = true;
+    arrangement.set_instrument(3, Some(InstrumentRef::Synth));
+    arrangement.set_instrument(4, Some(InstrumentRef::Synth));
+    let text = to_ron(&project).unwrap();
+    let is_new = |line: &&str| line.contains("input_source:") || line.contains("monitor:");
+    let old: Vec<&str> = text.lines().filter(|line| !is_new(line)).collect();
+    assert_eq!(text.lines().count() - old.len(), 10);
+    let sources = |text: &str| -> Vec<InputSource> {
+        let tracks = Project::parse(text).unwrap().arrangement.tracks;
+        assert!(tracks.iter().all(|track| !track.monitor));
+        tracks.iter().map(|track| track.input_source).collect()
+    };
+    use InputSource::{Audio, Midi, None};
+    assert_eq!(sources(&old.join("\n")), [None, Midi, Midi, Midi, None]);
+
+    // Newer files say what they mean, even if it is unusual.
+    for (track, source) in
+        (project.arrangement.tracks.iter_mut()).zip([Audio, None, None, Midi, Midi])
+    {
+        track.input_source = source;
+    }
+    let text = to_ron(&project).unwrap();
+    assert_eq!(sources(&text), [Audio, None, None, Midi, Midi]);
 }

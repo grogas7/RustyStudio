@@ -2,6 +2,7 @@
 //!
 //! ```text
 //!  notes ─▶ instrument ─┐
+//!  audio input ─────────┤
 //!  clips ───────────────┴▶ track plugin ─▶ gain ─▶ pan ─▶ meter ─┬───────────────────▶ master
 //!                                                                └▶ send level ─▶ bus    ▲
 //!                                                                                  │     │
@@ -42,7 +43,7 @@
 //! exact to the sample. A track that is muted plays on in silence, as with audio, so it is right
 //! in the middle of its notes when it can be heard again.
 //!
-//! What a MIDI device sends goes to the instruments of all armed tracks, see
+//! What a MIDI device sends goes to the instruments of all tracks that are armed for MIDI, see
 //! [`ArrangementSnapshot::play_live`]. It takes effect at the beginning of the next block, so
 //! its timing is only as exact as a block is long.
 //!
@@ -55,8 +56,8 @@
 //! - **Its clips have changed**, or its instrument. The end of a note that sounds may not be where
 //!   it was, or not there at all, so the instrument lets go of its notes. This includes changes
 //!   of the tempo, which move everything.
-//! - **It is not armed any more**, so it would not get to know when a key is let go of. This is the
-//!   same.
+//! - **It is not armed for MIDI any more**, so it would not get to know when a key is let go of. The
+//!   instrument lets go of the keys that are down on the MIDI device, but not of the notes of clips.
 //! - **Anything else**, such as gains, mute, sends, buses, automation, or the clips of another
 //!   track. The notes go on as if nothing had happened. The parameters of an instrument do not
 //!   even take a new snapshot, see [`instrument`](crate::instrument).
@@ -67,6 +68,17 @@
 //!
 //! A note only begins at its start. If playback starts in the middle of it, or if it was let go,
 //! it is not heard before the next time.
+//!
+//! # Audio input
+//!
+//! The audio callback gives each block of the audio input to [`ArrangementSnapshot::render_live`]. It
+//! is mono, and the same for all tracks. A track that is armed for audio and has its monitor on adds it
+//! to its clips, at the very beginning of its signal path. So everything applies to it that applies to
+//! a clip: the plugin, gain, pan, sends, mute, solo and automation. It does not matter whether playback
+//! runs.
+//!
+//! Which tracks do so is nothing but a number in the snapshot. A change of that fades in or out within a
+//! block, and does not affect anything else: the notes of clips go on, and plugins stay as they are.
 //!
 //! # How changes reach the audio thread
 //!
@@ -352,9 +364,10 @@ impl ArrangementSnapshot {
                 track.strip.take_over(&mut old.strip);
                 if let (Some(new), Some(instrument)) = (&mut track.instrument, &mut old.instrument)
                 {
-                    let is_disarmed = old.armed && !track.armed;
-                    new.take_over(instrument, is_disarmed || track.contents != old.contents);
+                    let unplugged = old.takes_midi && !track.takes_midi;
+                    new.take_over(instrument, track.contents != old.contents, unplugged);
                 }
+                track.monitor_gain = old.monitor_gain;
                 for send in &mut track.sends {
                     let known = |old: &&SendState| old.bus_id == send.bus_id;
                     // A new send begins in silence, so that it does not click.
@@ -384,14 +397,14 @@ impl ArrangementSnapshot {
         }
     }
 
-    /// Plays an event from a MIDI device on the instruments of all armed tracks, right before the
-    /// next block, which will be rendered with the same `transport`.
+    /// Plays an event from a MIDI device on the instruments of all tracks that are armed for it, right
+    /// before the next block, which will be rendered with the same `transport`.
     ///
     /// Runs on the audio thread: it does not allocate, lock, perform I/O or panic.
     pub fn play_live(&mut self, transport: Transport, event: MidiEvent) {
         // Otherwise this would end notes that have just begun.
         self.follow(transport);
-        for track in self.tracks.iter_mut().filter(|track| track.armed) {
+        for track in self.tracks.iter_mut().filter(|track| track.takes_midi) {
             if let Some(instrument) = &mut track.instrument {
                 instrument.play(event);
             }
@@ -431,6 +444,17 @@ impl ArrangementSnapshot {
     ///
     /// Runs on the audio thread: it does not allocate, lock, perform I/O or panic.
     pub fn render(&mut self, transport: Transport, master: &mut [f32]) -> usize {
+        self.render_live(transport, &[], master)
+    }
+
+    /// The same with a block of the audio `input` for the tracks that monitor it. It is mono, and may
+    /// be empty if there is none.
+    pub fn render_live(
+        &mut self,
+        transport: Transport,
+        input: &[f32],
+        master: &mut [f32],
+    ) -> usize {
         self.follow(transport);
         master.fill(0.0);
         let frames = master.len() / 2;
@@ -446,7 +470,7 @@ impl ArrangementSnapshot {
             bus.input.fill(0.0);
         }
         for track in &mut self.tracks {
-            track.render(segments, time, fall, &mut self.buses, master);
+            track.render(segments, time, input, fall, &mut self.buses, master);
         }
         for bus in &mut self.buses {
             bus.render(time, fall, master);
@@ -733,7 +757,11 @@ struct TrackState {
     strip: StripState,
     clips: Vec<ClipState>,
     /// Whether it gets what MIDI devices send.
-    armed: bool,
+    takes_midi: bool,
+    /// Whether the audio input can be heard through it.
+    monitors: bool,
+    /// The factor for the audio input at the end of the last block.
+    monitor_gain: f32,
     instrument: Option<InstrumentState>,
     /// With the IDs of the instrument's parameters.
     instrument_automation: Vec<(u32, AutomationLane)>,
@@ -742,7 +770,7 @@ struct TrackState {
     /// See [`contents`]. Only for tracks with an instrument.
     contents: u64,
     sends: Vec<SendState>,
-    /// The sum of the clips. Mono, [`MAX_BLOCK_FRAMES`] long.
+    /// The sum of the clips and the audio input. Mono, [`MAX_BLOCK_FRAMES`] long.
     input: Vec<f32>,
 }
 
@@ -758,7 +786,10 @@ impl TrackState {
         Self {
             strip: StripState::new(id, track.gain, track.pan, audible, arrangement),
             clips,
-            armed: track.armed,
+            takes_midi: track.takes_midi(),
+            monitors: track.monitors_input(),
+            // The first block fades in.
+            monitor_gain: 0.0,
             instrument: None,
             instrument_automation: Vec::new(),
             notes: Vec::new(),
@@ -769,11 +800,12 @@ impl TrackState {
     }
 
     /// Adds the track's next block to `master`, and to the inputs of the `buses` that it sends
-    /// to.
+    /// to. `live` is the audio input.
     fn render(
         &mut self,
         segments: Segments,
         time: Option<BlockTime>,
+        live: &[f32],
         level_fall: f32,
         buses: &mut [BusState],
         master: &mut [f32],
@@ -791,6 +823,17 @@ impl TrackState {
             for clip in &self.clips {
                 clip.add_to(segment, input);
             }
+        }
+        // A sudden change would be heard as a click.
+        let target = if self.monitors { 1.0 } else { 0.0 };
+        if self.monitor_gain != 0.0 || self.monitors {
+            let step = (target - self.monitor_gain) / frames.max(1) as f32;
+            let mut gain = self.monitor_gain;
+            for (sum, sample) in input.iter_mut().zip(live) {
+                gain += step;
+                *sum += sample * gain;
+            }
+            self.monitor_gain = target;
         }
         let sound = self.instrument.as_mut().and_then(|instrument| {
             instrument.automate(time, &self.instrument_automation);

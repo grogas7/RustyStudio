@@ -431,13 +431,18 @@ impl Control {
             AudioCommand::SetTrackArmed { track_id, armed } => {
                 self.player.arm_track(track_id, armed)
             }
+            AudioCommand::SetTrackInputSource { track_id, source } => {
+                self.player.set_input_source(track_id, source)
+            }
+            AudioCommand::SetTrackMonitor { track_id, monitor } => {
+                self.player
+                    .edit_track(track_id, |track| track.monitor = monitor);
+                Ok(())
+            }
             AudioCommand::SetTrackInstrument {
                 track_id,
                 instrument,
-            } => {
-                self.player.set_instrument(track_id, instrument);
-                Ok(())
-            }
+            } => self.player.set_instrument(track_id, instrument),
             AudioCommand::SetInstrumentParam {
                 track_id,
                 param_id,

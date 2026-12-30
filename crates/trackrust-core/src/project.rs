@@ -35,7 +35,8 @@
 //! Something new does not need another version as long as a file without it still means the same.
 //! That is why the settings of instruments, which version 1 did not have at first, are only
 //! written if they are different from their defaults: without them, an instrument sounds as it
-//! always has.
+//! always has. The sources of tracks for their input are always written, because a file without them
+//! is from a time when armed tracks and those with an instrument listened to MIDI.
 
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
@@ -49,6 +50,7 @@ use serde_derive::{Deserialize, Serialize};
 use crate::arrangement::{Arrangement, Clip, ClipRef, MAX_BPM, MIN_BPM};
 use crate::automation::{MAX_AUTOMATION_LANES, MAX_POINTS_PER_LANE};
 use crate::files::{path_inside, to_ron, unix_time, without_mark, write_atomically};
+use crate::input::InputSource;
 use crate::instrument::SynthParams;
 use crate::midi::{MAX_NOTES_PER_CLIP, MidiNote};
 use crate::mixer::{MAX_BUSES, MAX_SENDS_PER_TRACK, MAX_SENDS_TOTAL, MAX_TRACKS, StripId};
@@ -223,11 +225,51 @@ fn migrate(text: &str, version: u32) -> Result<Project, ProjectError> {
         // this one. The old number gets an arm of its own, which reads the file into a copy of the
         // old structs and converts them.
         FORMAT_VERSION => {
-            ron::from_str(text).map_err(|error| ProjectError::Damaged(error.to_string()))
+            let mut project: Project = from_ron(text)?;
+            add_input_sources(&mut project.arrangement, text)?;
+            Ok(project)
         }
         0 => Err(ProjectError::Damaged("there is no version 0".into())),
         version => Err(ProjectError::TooNew { version }),
     }
+}
+
+fn from_ron<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, ProjectError> {
+    ron::from_str(text).map_err(|error| ProjectError::Damaged(error.to_string()))
+}
+
+/// Gives a source to the tracks of files that do not have any yet. Until version 0.1.1, there was
+/// nothing but MIDI.
+fn add_input_sources(arrangement: &mut Arrangement, text: &str) -> Result<(), ProjectError> {
+    /// All other fields are ignored.
+    #[derive(Deserialize)]
+    struct Sources {
+        arrangement: Tracks,
+    }
+    #[derive(Deserialize)]
+    struct Tracks {
+        tracks: Vec<Source>,
+    }
+    #[derive(Deserialize)]
+    struct Source {
+        #[serde(default, deserialize_with = "is_there")]
+        input_source: bool,
+    }
+    fn is_there<'de, D: serde::Deserializer<'de>>(value: D) -> Result<bool, D::Error> {
+        use serde::Deserialize;
+        InputSource::deserialize(value).map(|_| true)
+    }
+    let sources: Sources = from_ron(text)?;
+    for (track, source) in arrangement
+        .tracks
+        .iter_mut()
+        .zip(sources.arrangement.tracks)
+    {
+        if !source.input_source && (track.armed || track.instrument.is_some()) {
+            track.input_source = InputSource::Midi;
+        }
+    }
+    Ok(())
 }
 
 /// Puts everything in the order that the rest of the program relies on, and keeps values within

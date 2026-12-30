@@ -16,6 +16,7 @@ use trackrust_core::arrangement::{
 };
 use trackrust_core::automation::AutomationTarget;
 use trackrust_core::edit::{Clipboard, EditCommand};
+use trackrust_core::input::InputSource;
 use trackrust_core::instrument::{InstrumentProcessor, InstrumentRef, SynthParams, synth};
 use trackrust_core::master::LIMITER_CEILING;
 use trackrust_core::message::{
@@ -27,7 +28,8 @@ use trackrust_core::plugin::test_plugin::{self, GAIN_ID};
 use trackrust_core::plugin::{PluginProcessor, PluginStateData, vst3_test_plugin};
 use trackrust_core::undo::UndoStack;
 use trackrust_io::audio::{
-    AudioBackend, AudioCallback, AudioError, DeviceInfo, PlaybackEngine, render_converted,
+    AudioBackend, AudioCallback, AudioError, DeviceInfo, PlaybackEngine, input_channel,
+    render_converted,
 };
 
 #[global_allocator]
@@ -571,6 +573,7 @@ fn midi_does_not_allocate() {
         end: samples_to_beats(1_777, DEFAULT_BPM, RATE),
     }));
     mixer.tracks[0].armed = true;
+    mixer.tracks[0].input_source = InputSource::Midi;
     // Chords of 20 notes, more than there are voices, many times per buffer.
     let notes = (0..2_000).map(|index| MidiNote {
         pitch: 30 + index as u8 % 20 * 4,
@@ -718,6 +721,113 @@ fn midi_does_not_allocate() {
     let snapshot = Arc::get_mut(&mut retired).unwrap();
     assert_eq!(snapshot.take_instruments().len(), 1);
     slot.close(snapshot.take_plugins().remove(0).1);
+}
+
+/// An input device that delivers its buffers while two tracks monitor it, one of them through a plugin.
+/// Next to them, there is a track with notes, a bus and the limiter. The input is too fast, too slow,
+/// replaced and taken away, and new snapshots change what the tracks listen to.
+#[test]
+fn monitoring_an_input_does_not_allocate() {
+    let mut input = arrangement();
+    let mixer = &mut input.0;
+    for track_id in 4..=TRACKS {
+        mixer.remove_track(track_id);
+    }
+    mixer.clips.clear();
+    mixer.master.limiter = true;
+    mixer.add_bus(1, "Reverb").unwrap();
+    mixer.add_send(1, 1).unwrap();
+    for track in &mut mixer.tracks[..2] {
+        (track.armed, track.monitor) = (true, true);
+        track.input_source = InputSource::Audio;
+    }
+    mixer.set_instrument(3, Some(InstrumentRef::Synth));
+    let clips = vec![MidiClip {
+        id: mixer.new_clip_id(),
+        track_id: 3,
+        start_beat: 0.0,
+        length_beats: 400.0,
+        name: "Notes".into(),
+        notes: vec![MidiNote {
+            pitch: 60,
+            velocity: 100,
+            start_beat: 0.0,
+            length_beats: 400.0,
+            channel: 0,
+        }],
+    }];
+    EditCommand::AddMidiClips { clips }.apply(mixer).unwrap();
+
+    let (slot, plugin) = test_plugin::slot::<2>(RATE, 1024);
+    let (_, synth) = InstrumentProcessor::new(InstrumentRef::Synth, &SynthParams::default(), RATE);
+    let snapshot = |input: &(Arrangement, ClipSamples), plugin, synth| {
+        let mut snapshot = ArrangementSnapshot::new(&input.0, &input.1, RATE).unwrap();
+        snapshot.set_plugin(StripId::Track(1), 7, plugin);
+        snapshot.set_instrument(3, 8, synth, false);
+        snapshot
+    };
+    let first = snapshot(&input, Some(plugin), Some(synth));
+    let (mut engine, mut callback, mut telemetry) = playing(first);
+    let (mut microphone, receiver) = input_channel(FRAMES as u32, FRAMES as u32);
+    engine.set_input(Some(receiver));
+    // Both channels of the device.
+    let buffer = [0.25_f32; FRAMES * 2];
+    // Longer than a block of the mixer.
+    let mut out = [0.0_f32; 2_500 * 2];
+    let (short, _) = out.split_at_mut(FRAMES * 2);
+    assert_no_alloc(|| {
+        for _ in 0..CALLS {
+            microphone.send(&buffer, 2);
+            callback(short);
+        }
+    });
+    let now = *telemetry.read();
+    assert!(now.input_active && now.input_peak == 0.25);
+    assert_eq!((now.input_underruns, now.input_dropped), (0, 0));
+    for level in [0, 1, 2].map(|track| now.levels.get(track)[0]) {
+        assert!(level > 0.1, "{level}");
+    }
+    assert!(now.bus_levels.get(0)[0] > 0.1);
+
+    let mut inputs = Vec::new();
+    for call in 0..CALLS {
+        let sources = [InputSource::Audio, InputSource::Midi, InputSource::None];
+        for (index, track) in input.0.tracks.iter_mut().enumerate() {
+            track.monitor = (call + index) % 3 != 0;
+            track.armed = (call + index) % 5 != 0;
+            track.input_source = sources[(call / 4 + index) % 3];
+        }
+        engine.set_snapshot(snapshot(&input, None, None));
+        if call % 7 == 3 {
+            let (sender, receiver) = input_channel(64, 64);
+            inputs.push(std::mem::replace(&mut microphone, sender));
+            engine.set_input((call % 2 == 0).then_some(receiver));
+        }
+        assert_no_alloc(|| {
+            // From nothing at all to more than there is room for.
+            for _ in 0..call % 12 {
+                microphone.send(&buffer, 2);
+            }
+            callback(&mut out[..FRAMES * 2]);
+            callback(&mut out);
+        });
+        assert!(out.iter().all(|sample| sample.abs() <= LIMITER_CEILING));
+        // The note goes on through all of this.
+        assert!(telemetry.read().levels.get(2)[0] > 0.05, "{call}");
+        for mut retired in engine.take_retired() {
+            let snapshot = Arc::get_mut(&mut retired).unwrap();
+            assert!(snapshot.take_plugins().is_empty());
+            assert!(snapshot.take_instruments().is_empty());
+        }
+    }
+
+    engine.set_snapshot(ArrangementSnapshot::empty());
+    engine.set_input(None);
+    assert_no_alloc(|| callback(&mut out));
+    assert!(!telemetry.read().input_active);
+    let mut retired = engine.take_retired().remove(0);
+    let last = Arc::get_mut(&mut retired).unwrap();
+    slot.close(last.take_plugins().remove(0).1);
 }
 
 /// The synthesizer with everything that can move at once: notes from a clip, automation of its

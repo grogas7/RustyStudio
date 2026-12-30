@@ -656,13 +656,13 @@ impl EngineCallback {
                 block.fill(0.0);
                 continue;
             };
-            loan.receive_input(input, sample_rate);
+            let input = loan.receive_input(input, sample_rate);
             // The reference is always there, see `swap`.
             let Some(snapshot) = Arc::get_mut(&mut loan.snapshot) else {
                 block.fill(0.0);
                 continue;
             };
-            let position = snapshot.render(state.transport(), master);
+            let position = snapshot.render_live(state.transport(), input, master);
             state.playhead.store(position, Ordering::Relaxed);
             for (frame, sides) in block.chunks_mut(self.channels).zip(master.chunks(2)) {
                 peak = sides.iter().fold(peak, |peak, side| peak.max(side.abs()));

@@ -1,9 +1,10 @@
 use std::sync::Arc;
 
 use super::*;
-use crate::arrangement::{Clip, TimeSelection};
+use crate::arrangement::{Clip, TimeSelection, Track};
 use crate::automation::AutomationTarget;
 use crate::edit::EditCommand;
+use crate::input::InputSource;
 use crate::instrument::synth::{CUTOFF, GAIN, Synth, WAVEFORM};
 use crate::instrument::{InstrumentRef, SynthParams};
 use crate::midi::{MidiClip, MidiNote};
@@ -41,7 +42,7 @@ fn arrangement(clips: Vec<MidiClip>) -> Arrangement {
     let mut arrangement = Arrangement::default();
     arrangement.add_track(1);
     arrangement.add_track(2);
-    arrangement.tracks[0].instrument = Some(InstrumentRef::Synth);
+    arrangement.set_instrument(1, Some(InstrumentRef::Synth));
     arrangement.tracks[0].pan = -1.0;
     arrangement.midi_clips = clips;
     arrangement
@@ -334,7 +335,7 @@ fn two_tracks() -> Arrangement {
             ..clip(3, 0.0, 8.0, &[note(67, 0.0, 6.0)])
         },
     ]);
-    arrangement.tracks[1].instrument = Some(InstrumentRef::Synth);
+    arrangement.set_instrument(2, Some(InstrumentRef::Synth));
     arrangement.clips.push(audio(1, 4.0));
     arrangement.add_bus(1, "").unwrap();
     arrangement.add_send(1, 1).unwrap();
@@ -411,11 +412,17 @@ fn parameter_changes_leave_notes_alone() {
         beat: 0.0,
         value,
     };
-    let silent: [(&str, Change); 9] = [
+    let silent: [(&str, Change); 11] = [
         ("nothing", |_| {}),
         ("gain of an empty track", |a| a.tracks[2].set_gain(0.1)),
         ("mute of an empty track", |a| a.tracks[2].mute = true),
         ("arming another track", |a| a.tracks[2].armed = true),
+        ("source of another track", |a| {
+            a.tracks[2].input_source = InputSource::Audio
+        }),
+        ("monitor of a track with notes", |a| {
+            a.tracks[0].monitor = true
+        }),
         ("new bus", |a| a.add_bus(2, "").unwrap()),
         ("pan of a silent bus", |a| a.buses[1].set_pan(1.0)),
         ("name of a bus", |a| a.buses[0].set_name("Hall")),
@@ -667,21 +674,31 @@ fn live_notes_go_to_armed_tracks() {
     assert_eq!(player.held(), [64]);
 }
 
-/// Nobody would tell the instrument when a key is let go of.
+/// Nobody would tell the instrument when a key is let go of. The notes of clips have nothing to do with
+/// that.
 #[test]
-fn a_track_that_is_disarmed_lets_go_of_its_notes() {
-    let mut arrangement = two_tracks();
-    for track in &mut arrangement.tracks {
-        track.armed = true;
+fn a_track_that_does_not_get_midi_any_more_lets_go_of_the_keys() {
+    let disarm: fn(&mut Track) = |track| track.armed = false;
+    let choose_audio: fn(&mut Track) = |track| track.input_source = InputSource::Audio;
+    for change in [disarm, choose_audio] {
+        let mut arrangement = two_tracks();
+        for track in &mut arrangement.tracks {
+            track.armed = true;
+        }
+        let mut player = playing(&arrangement);
+        player.live(MidiEvent::note_on(0, 40, 100));
+        player.live(MidiEvent::note_on(0, 50, 100));
+        player.live(MidiEvent::note_off(0, 50));
+        // The keys are remembered from one snapshot to the next.
+        player.swap(&arrangement);
+        change(&mut arrangement.tracks[1]);
+        player.swap(&arrangement);
+        assert_eq!(player.held(), [40, 60]);
+        assert_eq!(player.synth_on(2).held(), [67]);
+        player.live(MidiEvent::note_off(0, 40));
+        assert_eq!(player.held(), [60]);
+        assert_eq!(player.synth_on(2).count(), 3);
     }
-    let mut player = playing(&arrangement);
-    player.live(MidiEvent::note_on(0, 40, 100));
-    arrangement.tracks[1].armed = false;
-    player.swap(&arrangement);
-    assert_eq!(player.held(), [40, 60]);
-    assert!(player.synth_on(2).held().is_empty());
-    player.live(MidiEvent::note_off(0, 40));
-    assert_eq!(player.held(), [60]);
 }
 
 /// Like clips with audio, so that everything is as it would have been when the track can be heard

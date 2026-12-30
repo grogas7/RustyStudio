@@ -15,7 +15,7 @@ use trackrust_core::arrangement::{Arrangement, Clip, Track, peaks, samples_to_be
 use trackrust_core::automation::AutomationTarget;
 use trackrust_core::edit::EditCommand;
 use trackrust_core::error::TrackRustError;
-use trackrust_core::input::InputStatus;
+use trackrust_core::input::{InputSource, InputStatus};
 use trackrust_core::instrument::{InstrumentControl, InstrumentProcessor, InstrumentRef};
 use trackrust_core::master::Master;
 use trackrust_core::message::{
@@ -394,12 +394,19 @@ impl Player {
     }
 
     /// Gives a track another instrument, or takes it away. This cannot be undone either, and
-    /// neither can the loss of what the user has set for the previous one, and of its automation.
-    pub fn set_instrument(&mut self, track_id: u64, instrument: Option<InstrumentRef>) {
-        if self.arrangement.set_instrument(track_id, instrument) {
-            self.forget_automation(|target| target.is_of_instrument(track_id));
-            self.changed();
-        }
+    /// neither can the loss of what the user has set for the previous one, and of its automation. It
+    /// may also change the source of the track, see [`Arrangement::set_instrument`].
+    pub fn set_instrument(
+        &mut self,
+        track_id: u64,
+        instrument: Option<InstrumentRef>,
+    ) -> Result<(), AudioError> {
+        self.change_source(track_id, |player| {
+            if player.arrangement.set_instrument(track_id, instrument) {
+                player.forget_automation(|target| target.is_of_instrument(track_id));
+                player.changed();
+            }
+        })
     }
 
     /// Changes a parameter of the instrument of a track, if it has one with such a parameter.
@@ -426,23 +433,54 @@ impl Player {
         }
     }
 
-    /// Whether a track gets what arrives from the MIDI input.
+    /// Whether a track gets what arrives from its source.
     pub fn arm_track(&mut self, track_id: u64, armed: bool) -> Result<(), AudioError> {
+        self.change_source(track_id, |player| {
+            player.edit_track(track_id, |track| track.armed = armed);
+        })
+    }
+
+    /// Changes what arming a track means.
+    pub fn set_input_source(
+        &mut self,
+        track_id: u64,
+        source: InputSource,
+    ) -> Result<(), AudioError> {
+        self.change_source(track_id, |player| {
+            player.edit_track(track_id, |track| track.input_source = source);
+        })
+    }
+
+    /// Makes a change after which a track may not get any MIDI any more. If so, the notes that it is
+    /// recording end here.
+    fn change_source(
+        &mut self,
+        track_id: u64,
+        change: impl FnOnce(&mut Self),
+    ) -> Result<(), AudioError> {
         // What was played before still goes to the tracks that were armed then.
         let result = self.update_recording();
-        if let (false, Some(take)) = (armed, &mut self.take) {
+        let takes_midi = |player: &Self| {
+            let track = player.arrangement.track(track_id);
+            track.is_some_and(Track::takes_midi)
+        };
+        let before = takes_midi(self);
+        change(self);
+        if before && !takes_midi(self) {
             let sample_rate = self.engine.device_info().sample_rate;
             let position = self.engine.position();
             let beat = samples_to_beats(position, self.arrangement.bpm, sample_rate);
-            take.disarm(track_id, beat);
+            if let Some(take) = &mut self.take {
+                take.disarm(track_id, beat);
+            }
         }
-        self.edit_track(track_id, |track| track.armed = armed);
         result
     }
 
-    /// Plays from the playhead and records MIDI to all armed tracks.
+    /// Plays from the playhead and records MIDI to all tracks that are armed for it. Audio is not
+    /// recorded before the second part of milestone M9.
     pub fn start_recording(&mut self) -> Result<(), AudioError> {
-        if !self.arrangement.tracks.iter().any(|track| track.armed) {
+        if !self.arrangement.tracks.iter().any(Track::takes_midi) {
             return Err(AudioError::NothingArmed);
         }
         self.engine.send(RtCommand::Record)
@@ -459,7 +497,9 @@ impl Player {
                 Recorded::Event { beat, event } => {
                     if let Some(take) = &mut self.take {
                         let tracks = self.arrangement.tracks.iter();
-                        let armed = tracks.filter(|track| track.armed).map(|track| track.id);
+                        let armed = tracks
+                            .filter(|track| track.takes_midi())
+                            .map(|track| track.id);
                         take.receive(beat, event, armed);
                     }
                 }
@@ -2150,7 +2190,8 @@ mod tests {
         /// Gives a track the synthesizer, and arms it if that is wanted.
         fn add_synth(&mut self, track_id: u64, armed: bool) {
             self.player
-                .set_instrument(track_id, Some(InstrumentRef::Synth));
+                .set_instrument(track_id, Some(InstrumentRef::Synth))
+                .unwrap();
             self.player.arm_track(track_id, armed).unwrap();
             self.settle();
         }
@@ -2277,7 +2318,17 @@ mod tests {
         let now = fixture.run();
         assert!(!now.recording && !now.playing);
 
-        // Tracks can be armed and disarmed while recording. An instrument is not needed.
+        // Tracks can be armed and disarmed while recording. An instrument is not needed, but the track
+        // has to listen to MIDI.
+        fixture.player.arm_track(1, true).unwrap();
+        assert_eq!(
+            fixture.player.start_recording(),
+            Err(AudioError::NothingArmed)
+        );
+        for track_id in [1, 3] {
+            let midi = InputSource::Midi;
+            fixture.player.set_input_source(track_id, midi).unwrap();
+        }
         fixture.player.arm_track(1, true).unwrap();
         fixture.settle();
         fixture.player.start_recording().unwrap();
@@ -2410,7 +2461,7 @@ mod tests {
         assert!((218..=221).contains(&crossings.count()));
 
         // It fades out, and nothing of it is left. The track comes back with a new one.
-        fixture.player.set_instrument(1, None);
+        fixture.player.set_instrument(1, None).unwrap();
         let mut end = fixture.render();
         end.insert(0, *sound.last().unwrap());
         let step = largest_step(&end);
@@ -2629,8 +2680,11 @@ mod tests {
                 value: 0.5,
             });
         }
-        fixture.player.set_instrument(1, None);
-        fixture.player.set_instrument(1, Some(InstrumentRef::Synth));
+        fixture.player.set_instrument(1, None).unwrap();
+        fixture
+            .player
+            .set_instrument(1, Some(InstrumentRef::Synth))
+            .unwrap();
         assert!(params(&fixture).is_default());
         let targets = |fixture: &Fixture| -> Vec<AutomationTarget> {
             let lanes = fixture.player.arrangement().automation.iter();
@@ -2649,7 +2703,10 @@ mod tests {
         assert!((level(&mut fixture) - 1.0).abs() < 0.01);
         // Choosing the same one again changes nothing.
         fixture.player.set_instrument_param(1, GAIN, 0.4);
-        fixture.player.set_instrument(1, Some(InstrumentRef::Synth));
+        fixture
+            .player
+            .set_instrument(1, Some(InstrumentRef::Synth))
+            .unwrap();
         assert_eq!(params(&fixture).gain, 0.4);
     }
 
@@ -2966,11 +3023,62 @@ mod tests {
         (fixture, input)
     }
 
+    /// Arms a track for the audio input and turns its monitor on.
+    fn monitor(fixture: &mut Fixture, track_id: u64) {
+        let player = &mut fixture.player;
+        player
+            .set_input_source(track_id, InputSource::Audio)
+            .unwrap();
+        player.arm_track(track_id, true).unwrap();
+        player.edit_track(track_id, |track| track.monitor = true);
+        // Fades in.
+        fixture.settle();
+    }
+
+    /// From the callback of the input device to the output, without playback.
+    #[test]
+    fn the_input_is_heard_through_a_track() {
+        let (mut fixture, input) = player_with_inputs();
+        let names: Vec<String> = fixture
+            .player
+            .inputs()
+            .into_iter()
+            .map(|i| i.name)
+            .collect();
+        assert_eq!(names, ["Microphone", "Line"]);
+        assert!(!fixture.run().input_active);
+
+        fixture.player.select_input(Some("Microphone")).unwrap();
+        monitor(&mut fixture, 1);
+        input.deliver(&[0.5; 100]);
+        let now = fixture.run();
+        assert!(now.input_active && !now.playing);
+        assert_eq!(now.input_peak, 0.5);
+        assert_near(now.levels.get(0)[0], centred(0.5));
+        assert_near(now.peak, centred(0.5));
+        assert_eq!((now.levels.get(1), now.input_dropped), ([0.0; 2], 0));
+
+        // The level is known without a monitor as well.
+        fixture.player.edit_track(1, |track| track.monitor = false);
+        fixture.settle();
+        input.deliver(&[0.8; 100]);
+        let now = fixture.run();
+        assert_eq!((now.peak, now.input_peak), (0.0, 0.8));
+
+        // Without an input, everything is silent.
+        fixture.player.select_input(None).unwrap();
+        assert!(!input.is_listening());
+        let now = fixture.run();
+        assert_eq!((now.input_active, now.input_peak), (false, 0.0));
+        assert_eq!(fixture.player.input_status(), None);
+    }
+
     /// The input stays as it is when only the output changes, and otherwise follows it.
     #[test]
     fn the_input_is_only_opened_again_if_it_has_to_be() {
         let (mut fixture, input) = player_with_inputs();
         fixture.player.select_input(Some("Microphone")).unwrap();
+        monitor(&mut fixture, 1);
         let started = |expected: &[(&str, u32)]| {
             let started = input.started.lock().unwrap();
             let started: Vec<_> = started
@@ -2989,11 +3097,13 @@ mod tests {
         input.deliver(&[0.5; 100]);
         let now = fixture.run();
         assert_eq!((now.input_peak, now.input_underruns), (0.5, 0));
+        assert_near(now.peak, centred(0.5));
         assert_eq!(fixture.player.take_input_change(), None);
         // Neither does an output that does not work make a difference.
         fixture.player.set_output(Some("Broken")).unwrap_err();
         started(&[("Microphone", 100)]);
         input.deliver(&[0.25; 100]);
+        assert_near(fixture.run().peak, centred(0.25));
 
         // This one has a sample rate that the input does not support.
         fixture.player.set_output(Some("Interface")).unwrap();
@@ -3012,12 +3122,14 @@ mod tests {
             (100, None)
         );
         input.deliver(&[0.5; 100]);
+        assert_near(fixture.run().peak, centred(0.5));
     }
 
     #[test]
     fn another_input_takes_over_during_playback() {
         let (mut fixture, input) = player_with_inputs();
         fixture.player.select_input(Some("Microphone")).unwrap();
+        monitor(&mut fixture, 1);
         fixture.play();
         fixture.run();
         for name in ["Line", "Microphone", "Line"] {
@@ -3029,7 +3141,7 @@ mod tests {
         fixture.settle();
         input.deliver(&[0.5; 100]);
         let now = fixture.run();
-        assert_eq!(now.input_peak, 0.5);
+        assert_near(now.peak, centred(0.5));
         assert_eq!((now.position, now.playing), (before + 400, true));
         assert_eq!(fixture.player.input_status().unwrap().name, "Line");
         let change = fixture.player.take_input_change().unwrap();
@@ -3070,6 +3182,95 @@ mod tests {
             player.select_input(Some("Microphone")),
             Err(AudioError::DeviceNotFound)
         );
+    }
+
+    /// None of this is worth interrupting a note of a clip for, or loading a plugin again.
+    #[test]
+    fn the_input_of_a_track_can_change_while_it_plays() {
+        let (mut fixture, _input) = player_with_inputs();
+        fixture.add_synth(1, true);
+        fixture.install(OnTrack(1), 8_000);
+        fixture.edit(EditCommand::AddMidiClip {
+            track_id: 1,
+            start_beat: 0.0,
+            length_beats: 8.0,
+            name: "Notes".into(),
+        });
+        fixture.edit(EditCommand::AddNote {
+            clip_id: 1,
+            note: MidiNote {
+                pitch: 60,
+                velocity: 100,
+                start_beat: 0.0,
+                length_beats: 8.0,
+                channel: 0,
+            },
+        });
+        fixture.settle();
+        fixture.play();
+        fixture.settle();
+        let plugin = fixture.player.plugins[&OnTrack(1)].instance;
+        for (source, armed, monitor) in [
+            (InputSource::Audio, true, true),
+            (InputSource::Audio, true, false),
+            (InputSource::Midi, true, true),
+            (InputSource::None, false, true),
+            (InputSource::Midi, false, false),
+        ] {
+            fixture.player.set_input_source(1, source).unwrap();
+            fixture.player.arm_track(1, armed).unwrap();
+            fixture
+                .player
+                .edit_track(1, |track| track.monitor = monitor);
+            for _ in 0..20 {
+                fixture.settle();
+            }
+            // It would have faded out by now.
+            assert!(fixture.run().peak > 0.05, "{source:?} {armed} {monitor}");
+        }
+        assert_eq!(fixture.player.plugins[&OnTrack(1)].instance, plugin);
+        assert!(fixture.player.engine().position() < 8 * 4_000);
+        // The history only has the clip and its note.
+        assert_eq!(fixture.player.undo(), Ok(()));
+        assert_eq!(fixture.player.undo(), Ok(()));
+        assert_eq!(fixture.player.history(), (false, true));
+    }
+
+    /// Only MIDI is recorded so far, and only to the tracks that listen to it.
+    #[test]
+    fn tracks_that_are_armed_for_audio_are_not_recorded() {
+        let (mut fixture, input) = player_with_inputs();
+        fixture.player.select_input(Some("Microphone")).unwrap();
+        monitor(&mut fixture, 1);
+        fixture.player.arm_track(3, true).unwrap();
+        fixture.player.clear_history();
+        assert_eq!(
+            fixture.player.start_recording(),
+            Err(AudioError::NothingArmed)
+        );
+        assert!(!fixture.run().playing);
+
+        fixture
+            .player
+            .set_input_source(2, InputSource::Midi)
+            .unwrap();
+        fixture.player.arm_track(2, true).unwrap();
+        fixture.settle();
+        fixture.player.start_recording().unwrap();
+        fixture.run_to(1.0);
+        input.deliver(&[0.5; 100]);
+        fixture.inject(&[on(60, 100)]);
+        fixture.run_to(2.0);
+        // Ends the note, like disarming the track.
+        fixture
+            .player
+            .set_input_source(2, InputSource::Audio)
+            .unwrap();
+        fixture.run_to(3.0);
+        fixture.send(RtCommand::Stop);
+        assert_eq!(fixture.recorded().2, [(60, 100, 1.0, 1.0)]);
+        assert_eq!(fixture.player.arrangement().midi_clips[0].track_id, 2);
+        assert!(fixture.player.arrangement().clips.is_empty());
     }
 
     #[test]

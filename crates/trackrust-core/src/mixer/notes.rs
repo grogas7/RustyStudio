@@ -3,7 +3,7 @@
 use crate::arrangement::Arrangement;
 use crate::automation::AutomationLane;
 use crate::instrument::InstrumentProcessor;
-use crate::midi::MidiEvent;
+use crate::midi::{MidiEvent, MidiEventKind};
 
 use super::{BlockTime, Exclusive, MAX_BLOCK_FRAMES, Segments};
 
@@ -65,6 +65,8 @@ pub(super) struct InstrumentState {
     processor: Exclusive<Option<Box<InstrumentProcessor>>>,
     /// Whether it has been removed, and fades out within the next block.
     leaving: bool,
+    /// The keys of MIDI devices that are down, one bit for each pitch.
+    live_keys: u128,
     /// Its sound together with that of the clips. Interleaved stereo, [`MAX_BLOCK_FRAMES`] long.
     sound: Vec<f32>,
 }
@@ -75,6 +77,7 @@ impl InstrumentState {
             instance,
             processor: Exclusive(processor),
             leaving,
+            live_keys: 0,
             sound: vec![0.0; MAX_BLOCK_FRAMES * 2],
         }
     }
@@ -84,24 +87,46 @@ impl InstrumentState {
     }
 
     /// Takes the instrument over from the previous snapshot if it is the same one. The notes that
-    /// sound go on, unless they are to be `released`.
-    pub fn take_over(&mut self, old: &mut Self, released: bool) {
+    /// sound go on, unless they are to be `released`, or belong to a MIDI device that is not heard
+    /// any more because the track is `unplugged`.
+    pub fn take_over(&mut self, old: &mut Self, released: bool, unplugged: bool) {
         if self.instance == old.instance && self.processor.get_mut().is_none() {
             std::mem::swap(self.processor.get_mut(), old.processor.get_mut());
+            self.live_keys = old.live_keys;
             if released {
                 self.release();
+            } else if unplugged {
+                self.release_live_keys();
+            }
+        }
+    }
+
+    /// Lets go of the notes that come from a MIDI device. Those of clips go on.
+    fn release_live_keys(&mut self) {
+        let keys = std::mem::take(&mut self.live_keys);
+        if let Some(processor) = self.processor.get_mut() {
+            for pitch in (0..128).filter(|pitch| keys & (1 << pitch) != 0) {
+                processor.note_off(pitch);
             }
         }
     }
 
     /// Lets go of all notes.
     pub fn release(&mut self) {
+        self.live_keys = 0;
         if let Some(processor) = self.processor.get_mut() {
             processor.all_notes_off();
         }
     }
 
+    /// Plays an event from a MIDI device.
     pub fn play(&mut self, event: MidiEvent) {
+        let key = 1_u128.checked_shl(event.pitch.into()).unwrap_or(0);
+        match event.kind {
+            MidiEventKind::NoteOn { .. } => self.live_keys |= key,
+            MidiEventKind::NoteOff => self.live_keys &= !key,
+            MidiEventKind::Other => {}
+        }
         if let Some(processor) = self.processor.get_mut() {
             processor.handle(event);
         }
