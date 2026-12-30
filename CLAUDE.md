@@ -19,7 +19,8 @@ in `trackrust-core/src/message.rs`:
 - The **audio callback** drains its commands first, renders, then writes `Telemetry`
   (`triple_buffer`).
 
-MIDI has two queues of its own (`rtrb`): from the device's thread to the callback, and, while
+The audio input has a queue as well (`rtrb`), from the callback of the input device to that of the output,
+see `trackrust-io/src/audio/input.rs`. MIDI has two queues of its own (`rtrb`): from the device's thread to the callback, and, while
 recording, from the callback to the control thread. If one is full, events are dropped and counted.
 
 The control thread owns the `Arrangement` (`trackrust-core/src/arrangement.rs`) through
@@ -49,6 +50,16 @@ snapshot as after any other change. The audio thread knows nothing of edits or u
 Outputs are found and opened by `Backends` (`trackrust-io/src/audio/backend.rs`), by their names.
 `Player::switch` changes the backend or the output: it closes the old stream first, because only one ASIO
 driver can be loaded, and restores it if the new one does not work.
+
+The audio input is a stream of its own, next to the output. `player/input.rs` keeps it open and opens it again
+only if the output has another sample rate or buffer size.
+
+- **The audio thread gets another input through a queue and gives the old one back**, like a snapshot.
+- **There is no resampling and nothing against drift**, so an input with another sample rate is an error.
+- **What arming means is decided by the source of a track** (`trackrust-core/src/input.rs`). Ask
+  `Track::takes_midi` and the like, never `armed` alone. Source, arming and monitoring are plain values in the
+  snapshot: they must not interrupt the notes of clips. Only the keys that are down are let go of.
+- **Audio is not recorded yet.** That is M9b, and so is any use of `Preferences::input_latency`.
 
 In the UI, `timeline.rs` finds out what the pointer is on, and `editor.rs` turns that into
 commands. The lanes of `automation.rs` do the same for points. One gesture is one command, so
@@ -100,7 +111,8 @@ processor. All that the control thread has of it is the queue for its parameters
 is in `instrument/synth.rs`.
 
 - **All notes are let go of** when playback stops, jumps or loops. With a new snapshot, only the
-  tracks whose clips or instrument have changed do so. Each track has a hash of these, so it does
+  tracks whose clips or instrument have changed do so. A track that does not get MIDI any more only lets go of
+  the keys of the MIDI device. Each track has a hash of these, so it does
   not matter which command it was. Everything else, such as faders, must not interrupt a note.
 - **The parameters of instruments are not a part of the snapshot either.** The values that the user
   has set are in the `Track` as `SynthParams`, and saved with it. `Player` sends changes through the

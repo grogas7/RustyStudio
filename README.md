@@ -102,7 +102,7 @@ and in the other tabs. Entries that are greyed out do not exist yet.
 - Drag in the ruler to select time. The loop button repeats it, or everything if nothing is
   selected.
 - At the right end of each track are its plugin and instrument, pan, gain, levels, mute, solo,
-  automation, and whether it is armed for MIDI. The gain is the green arrow: drag it to the
+  automation, and whether it is armed, for what, and whether its input can be heard. The gain is the green arrow: drag it to the
   right for more. The line in it is at 0 dB, and the levels of both sides are below it.
   Double-click pan or gain to reset it. Right-click the name of a track to remove it.
 
@@ -190,11 +190,23 @@ mixer. Their lanes are below all tracks.
   notes. Splitting divides a note that goes on across the split.
 
 To play and record with a keyboard, choose it in **Settings**, **MIDI Devices**. Then arm a track
-with **R**: it plays what comes from the keyboard. The record button in the transport bar plays
-from the playhead and records to all armed tracks. Press it again, or stop, to end the recording,
+with **R**: it plays what comes from the keyboard. The input of the track, next to **R**, has to be
+**MIDI**, which it is as soon as the track has an instrument. The record button in the transport bar
+plays from the playhead and records to all tracks that are armed like that. Press it again, or stop, to end the recording,
 which becomes a clip on each of them. If something is missing, a message above the button says what.
 The loop is ignored while recording, and moving the playhead or
 changing the tempo ends it.
+
+### Audio input
+
+This is new since 0.1.1, and only the first part: an input can be heard, but not recorded yet.
+
+1. Put on headphones. With loudspeakers, the microphone picks up what they play, and it howls.
+2. Choose the **Input device** in **Settings**, **Audio Devices**. It needs the same sample rate as the
+   output, and is best the same device. The meter below it moves when it hears something.
+3. Click the input of a track, next to **R**, and choose **Audio Input**. Arm the track with **R**. A small
+   meter appears next to these buttons.
+4. Click the loudspeaker above it. Now the input goes through the plugin, gain, pan and sends of this track.
 
 ### Plugins
 
@@ -242,8 +254,8 @@ project itself. After a crash, it offers this copy when it starts. The time can 
 
 The most important ones:
 
-- There is no recording of audio, only of MIDI, and so no choice of an audio input. This is planned for
-  0.2.
+- There is no recording of audio, only of MIDI. It is planned for 0.2. In the current source code, but not in
+  0.1.1, an audio input can be heard through tracks.
 - There is no resampling. Files need the sample rate of the audio device.
 - There are no instrument plugins and no sampler, and only one effect plugin per track.
 - A plugin that crashes takes TrackRust down with it.

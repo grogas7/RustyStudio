@@ -15,7 +15,8 @@ What does not work, or not in the way you may expect. Most of this is planned fo
 
 ## Audio devices
 
-- Only output. There is **no recording of audio**, and so no choice of an input. Both are planned for 0.2.
+- There is **no recording of audio**. Version 0.1.1 has no audio input at all, see
+  [below](#audio-input-after-011) for what comes next.
 - Another output can only be chosen if it has the sample rate of the clips.
 - If the output is unplugged while playing, choose another one, or the same one again when it is back
   (only tested with a simulated device).
@@ -33,6 +34,25 @@ What does not work, or not in the way you may expect. Most of this is planned fo
   both.
 - The libraries for ASIO and for audio devices take two brief locks of their own around every audio
   callback. TrackRust itself takes none.
+
+## Audio input (after 0.1.1)
+
+This is not in 0.1.1, but in the current source code. It is the first part of the work for 0.2.
+
+- **The input can be heard, but not recorded.** Recording comes with the second part.
+- **The input must have the sample rate of the output.** On Windows, both are set in the settings for sound.
+  There is no resampling, so TrackRust refuses other inputs and says why.
+- **Use the same device for input and output if you can.** Different devices have different clocks. As
+  nothing makes up for that, there may be a click every now and then. The meter in the settings tells how many
+  samples were missing or dropped.
+- Inputs always use WASAPI, also while the output is an ASIO driver. The inputs of ASIO drivers cannot be
+  used. A driver such as ASIO4ALL may keep the device to itself, so that its input cannot be opened.
+- There is one input for all tracks. All of its channels are mixed to one, so a microphone on one of two
+  channels is half as loud.
+- What you hear is late by at least one buffer of the input and one of the output, which is about 20 ms with
+  WASAPI. Some microphones and audio interfaces can play their input directly, without that.
+- If the input is unplugged, it is turned off, and has to be chosen again when it is back.
+- The estimate for the latency only counts these two buffers. The devices add some more.
 
 ## Plugins
 
@@ -65,7 +85,7 @@ What does not work, or not in the way you may expect. Most of this is planned fo
 ## Editing and undo
 
 - Undo covers clips, notes, tracks, automation, tempo, loop range and snapping. It does **not** cover
-  gain, pan, mute, solo, arming, buses, sends, the master, plugins and instruments.
+  gain, pan, mute, solo, arming, the input of tracks and its monitor, buses, sends, the master, plugins and instruments.
 - Undoing "Insert new MIDI clip" leaves the instrument on the track.
 - Removing a plugin, an instrument, a bus or a send also removes its automation, and that cannot be
   undone. A track that is restored by undo only gets its sends to buses that still exist.

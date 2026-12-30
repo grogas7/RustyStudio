@@ -2,6 +2,28 @@
 
 What has changed in each version of TrackRust, for its users.
 
+## Unreleased
+
+The first part of the work on audio input for 0.2. Recording it comes with the second part.
+
+### New
+
+- **Choice of an audio input**, in the settings and in the window at the top right, with a meter. It is off
+  until you choose one, and TrackRust remembers it.
+- **Input of each track**, next to the button R: none, audio or MIDI. R arms the track for that.
+- **Monitoring.** The loudspeaker of a track that is armed for audio lets you hear the input through it,
+  with its plugin, gain, pan and sends. Use headphones, or there will be feedback.
+- A small meter shows the level of the input on every track that is armed for audio.
+- A setting for the compensation of the input latency. Nothing uses it yet.
+
+### Changed
+
+- Armed tracks only get MIDI if that is their input. It becomes so by itself when a track gets an
+  instrument, and for all tracks of older projects that were armed or have one.
+- A track that is disarmed only lets go of the keys that are down. The notes of its clips go on.
+- The record button also says what is missing for tracks that are armed for audio.
+- The loudspeaker of a track is dimmed while the track is silent, but is a button now.
+
 ## 0.1.1 (2026-12-30)
 
 Less clicking for plugins, a choice between audio outputs, and clearer controls. The installer for Windows

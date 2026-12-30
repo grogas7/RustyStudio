@@ -370,11 +370,13 @@ The version stays 0.1.1 until M9b is released.
 
 M9a — Audio Input and Monitoring
 
-Status: in progress
+Status: implemented on 2026-12-30, not released yet
 
 Depends on: M5, M6
 
 Goal: Hear a microphone or an instrument through a track.
+
+Acceptance criteria: the input can be heard through a track with a plugin; it goes on when the output is changed; no allocation in either callback.
 
 Scope:
 
@@ -388,7 +390,9 @@ Scope:
 
 - A setting for the compensation of the input latency. It is only an estimate for now, and not applied to anything.
 
-Not in scope: recording audio. The record button still records MIDI only.
+- Hints of the record button for tracks that are armed for audio.
+
+Not in scope: recording audio. The record button still records MIDI only. The panels for big input meters (F12) and for inputs remain disabled placeholders: the meters in Settings and on the tracks are enough for now.
 
 
 
@@ -402,7 +406,7 @@ Scope:
 
 - The record button writes the audio input to WAV files, which become clips on the armed tracks.
 
-- Compensation of the latency: the start of a recorded clip is moved by the amount from Settings.
+- Compensation of the latency: the start of a recorded clip is moved by the amount from Settings (Player::input_latency_ms is there already).
 
 - Recording is one step to undo. Recorded clips are saved with the project and opened again.
 
@@ -538,7 +542,7 @@ As of M5c, in MIDI:
 
 - Quantization and loop or overdub recording are not supported. The loop is bypassed while recording, and moving the playhead or changing the tempo ends the recording.
 
-- Structural edits during playback release the notes that sound, but only on the affected tracks: clips and notes that are added, removed, moved, trimmed or split, and instruments. A change of tempo affects every track with clips, and disarming a track releases its notes as well. Parameter-only snapshot swaps preserve all voices: gain, pan, mute, solo, sends, buses, the master, plugin parameters and automation. Selecting a track does not touch the snapshot at all.
+- Structural edits during playback release the notes that sound, but only on the affected tracks: clips and notes that are added, removed, moved, trimmed or split, and instruments. A change of tempo affects every track with clips. Disarming a track released its notes as well until M9a; since then, only the keys that are down on the MIDI device are let go of. Parameter-only snapshot swaps preserve all voices: gain, pan, mute, solo, sends, buses, the master, plugin parameters and automation. Selecting a track does not touch the snapshot at all.
 
 - A note that begins before the playhead is not heard when playback starts in the middle of it.
 
@@ -607,3 +611,19 @@ As of M7a, in instruments:
 - The parameters of instruments are not undoable, like the settings of tracks and plugins. Removing an instrument also removes its settings and its automation, and that removal is not undoable either.
 
 - There is no preset system yet.
+
+As of M9a, in audio input:
+
+- The input and the output are separate streams. With different devices, their clocks drift apart. Samples that are missing are replaced by silence, those that are too many are dropped, and both are counted. There is no resampling and no compensation for drift in 0.2. The same device for both is recommended.
+
+- The input has to run at the sample rate of the output. Otherwise it is refused, with a message.
+
+- The input is always a WASAPI device in shared mode on Windows, also with ASIO as the output. The inputs of ASIO drivers are not used.
+
+- There is one input for all tracks, and all of its channels are averaged to a single one.
+
+- The latency is only estimated: one buffer of the input and one of the output. The samples that wait between the two callbacks (up to two buffers) and what the devices add are not in it. The setting is saved, but not applied before M9b.
+
+- Input source, arming and monitoring are not undoable, like all settings of a track. They are saved with the project.
+
+- If the input is unplugged, it is turned off and has to be chosen again.
