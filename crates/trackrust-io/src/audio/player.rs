@@ -1,6 +1,7 @@
 //! Owns the arrangement with its audio and plugins, and keeps a [`PlaybackEngine`] playing it
 //! on the chosen device.
 
+mod capture;
 mod input;
 mod leaving;
 mod project;
@@ -21,7 +22,6 @@ use trackrust_core::master::Master;
 use trackrust_core::message::{
     BackendKind, DeviceInfo, Preferences, Recorded, RtCommand, TelemetryWriter, midi_input_channel,
 };
-use trackrust_core::midi::MAX_NOTES_PER_CLIP;
 use trackrust_core::mixer::{
     ArrangementSnapshot, Bus, ClipSamples, MAX_BLOCK_FRAMES, MixerError, SampleRateMismatch,
     StripId, check_sample_rate,
@@ -35,6 +35,7 @@ use super::backend::{Backends, SystemBackends};
 use super::tone::test_tone;
 use super::{AudioBackend, AudioCallback, AudioError, PlaybackEngine, load_wav};
 use crate::midi::MidiInputs;
+use capture::Capture;
 use input::AudioInput;
 use leaving::Leaving;
 use project::{OpenProject, initial_arrangement};
@@ -98,6 +99,10 @@ pub struct Player {
     input: AudioInput,
     /// What has been recorded so far, while recording.
     take: Option<Take>,
+    /// The same for audio.
+    capture: Option<Capture>,
+    /// See [`set_recordings`](Self::set_recordings).
+    recordings: Option<PathBuf>,
     /// See [`take_problem`](Self::take_problem).
     problem: Option<TrackRustError>,
     project: OpenProject,
@@ -178,6 +183,8 @@ impl Player {
             midi: MidiInputs::new(midi_sender),
             input: AudioInput::default(),
             take: None,
+            capture: None,
+            recordings: None,
             problem: None,
             project: OpenProject::default(),
             backends,
@@ -477,17 +484,8 @@ impl Player {
         result
     }
 
-    /// Plays from the playhead and records MIDI to all tracks that are armed for it. Audio is not
-    /// recorded before the second part of milestone M9.
-    pub fn start_recording(&mut self) -> Result<(), AudioError> {
-        if !self.arrangement.tracks.iter().any(Track::takes_midi) {
-            return Err(AudioError::NothingArmed);
-        }
-        self.engine.send(RtCommand::Record { audio: false })
-    }
-
     /// Collects what has been recorded since the last call. When the recording has ended, it
-    /// becomes a clip on every armed track that has got notes, which is an edit like any other.
+    /// becomes a clip on every armed track that has got notes or audio, which is an edit like any other.
     /// To be called regularly.
     pub fn update_recording(&mut self) -> Result<(), AudioError> {
         let mut result = Ok(());
@@ -505,26 +503,12 @@ impl Player {
                 }
                 Recorded::Stopped { beat } => {
                     if let Some(take) = self.take.take() {
-                        result = result.and(self.finish_take(take, beat));
+                        result = result.and(self.finish_recording(take, beat));
                     }
                 }
             }
         }
         result
-    }
-
-    fn finish_take(&mut self, take: Take, stop_beat: f64) -> Result<(), AudioError> {
-        let was_full = take.is_full();
-        let clips = take.finish(stop_beat, &mut self.arrangement);
-        if !clips.is_empty() {
-            self.edit(&EditCommand::AddMidiClips { clips })?;
-        }
-        if was_full {
-            return Err(AudioError::MidiError(format!(
-                "A clip can only have {MAX_NOTES_PER_CLIP} notes, the rest was not recorded"
-            )));
-        }
-        Ok(())
     }
 
     /// The names of all MIDI inputs, and of the one that is open.
@@ -844,7 +828,7 @@ impl Player {
         changed
     }
 
-    /// Something that went wrong although no command has failed. That should never happen.
+    /// Something that went wrong although no command has failed.
     pub fn take_problem(&mut self) -> Option<TrackRustError> {
         self.problem.take()
     }
@@ -1013,6 +997,13 @@ impl Player {
         let old_info = self.engine.device_info();
         let old_rate = old_info.sample_rate;
         let _ = self.engine.stop();
+        if self.capture.is_some() {
+            // The rest would have another sample rate, or be about another time.
+            let _ = self.engine.send(RtCommand::StopRecord);
+            if let Err(error) = self.update_recording() {
+                self.problem = Some(error.into());
+            }
+        }
         let old_position = self.engine.position();
         let old_playing = self.engine.is_playing();
 
@@ -1134,6 +1125,8 @@ impl Drop for Player {
     fn drop(&mut self) {
         // The plugins have to be shut down before the engine drops their audio halves.
         let _ = self.engine.stop();
+        // Completes the file.
+        self.end_capture();
         self.collect_plugins();
         let returned = self.engine.take_plugins();
         self.receive_plugins(returned);
@@ -1189,6 +1182,7 @@ impl AudioBackend for NoDevice {
 #[cfg(test)]
 mod tests {
     mod project_tests;
+    mod recording_tests;
 
     use super::StripId::{Bus as OnBus, Track as OnTrack};
     use super::*;
@@ -3192,14 +3186,14 @@ mod tests {
     fn the_latency_is_estimated_or_set_by_the_user() {
         let (mut fixture, _input) = player_with_inputs();
         // 100 frames at 8 kHz for the output, and the same for the input.
-        assert_eq!(fixture.player.input_latency_ms(), 12.5);
+        assert_eq!(fixture.player.input_latency(), 100);
         fixture.player.select_input(Some("Microphone")).unwrap();
-        assert_eq!(fixture.player.input_latency_ms(), 25.0);
+        assert_eq!(fixture.player.input_latency(), 200);
         fixture.player.set_preferences(Preferences {
             input_latency: LatencyCompensation::Manual(7.5),
             ..Preferences::default()
         });
-        assert_eq!(fixture.player.input_latency_ms(), 7.5);
+        assert_eq!(fixture.player.input_latency(), 60);
     }
 
     /// None of this is worth interrupting a note of a clip for, or loading a plugin again.
@@ -3254,20 +3248,10 @@ mod tests {
         assert_eq!(fixture.player.history(), (false, true));
     }
 
-    /// Only MIDI is recorded so far, and only to the tracks that listen to it.
+    /// Another source ends the notes, like disarming the track.
     #[test]
-    fn tracks_that_are_armed_for_audio_are_not_recorded() {
-        let (mut fixture, input) = player_with_inputs();
-        fixture.player.select_input(Some("Microphone")).unwrap();
-        monitor(&mut fixture, 1);
-        fixture.player.arm_track(3, true).unwrap();
-        fixture.player.clear_history();
-        assert_eq!(
-            fixture.player.start_recording(),
-            Err(AudioError::NothingArmed)
-        );
-        assert!(!fixture.run().playing);
-
+    fn notes_end_when_a_track_does_not_listen_to_midi_any_more() {
+        let mut fixture = player(&[8_000]);
         fixture
             .player
             .set_input_source(2, InputSource::Midi)
@@ -3276,10 +3260,8 @@ mod tests {
         fixture.settle();
         fixture.player.start_recording().unwrap();
         fixture.run_to(1.0);
-        input.deliver(&[0.5; 100]);
         fixture.inject(&[on(60, 100)]);
         fixture.run_to(2.0);
-        // Ends the note, like disarming the track.
         fixture
             .player
             .set_input_source(2, InputSource::Audio)

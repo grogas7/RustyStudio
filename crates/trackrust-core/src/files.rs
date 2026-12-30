@@ -37,6 +37,11 @@ impl AppFolders {
         self.data.join("recovery")
     }
 
+    /// Where audio is recorded to while the project has never been saved.
+    pub fn recordings(&self) -> PathBuf {
+        self.data.join("recordings")
+    }
+
     pub fn settings_file(&self) -> PathBuf {
         self.config.join("settings.ron")
     }

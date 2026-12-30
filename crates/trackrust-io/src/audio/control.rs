@@ -46,6 +46,8 @@ pub struct StartOptions {
     pub preferences: Preferences,
     /// The folder for autosaved copies. Without one, nothing is autosaved.
     pub recovery: Option<PathBuf>,
+    /// The folder for recordings of projects that have never been saved.
+    pub recordings: Option<PathBuf>,
     /// The file with the results of the last plugin scan. If it is not there yet or cannot be
     /// used, there is a scan. Without a name for it, only when the user wants one.
     pub plugin_cache: Option<PathBuf>,
@@ -154,6 +156,9 @@ impl Control {
         self.player.set_preferences(options.preferences);
         if let Some(folder) = &options.recovery {
             self.player.set_recovery(Recovery::new(folder.clone()));
+        }
+        if let Some(folder) = &options.recordings {
+            self.player.set_recordings(folder.clone());
         }
         // The first one was created without the preferences.
         self.player.new_project();
@@ -767,6 +772,7 @@ mod tests {
             audio_input: Some("Nobody's microphone".into()),
             preferences: Preferences::default(),
             recovery: Some(folder.join("recovery")),
+            recordings: Some(folder.join("recordings")),
             plugin_cache: None,
         });
         let events: Vec<AudioEvent> = events.try_iter().collect();

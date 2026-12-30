@@ -4,7 +4,7 @@
 //! here is when the input has to be opened again: whenever the output has another sample rate or buffer
 //! size than before. Any other change of the output does not touch it.
 
-use trackrust_core::input::{InputDeviceInfo, InputStatus, estimated_latency_ms};
+use trackrust_core::input::{InputDeviceInfo, InputStatus};
 
 use super::Player;
 use crate::audio::input::{InputBackend, input_channel};
@@ -129,16 +129,13 @@ impl Player {
         self.input.change.take()
     }
 
-    /// By how many milliseconds a recording of the input would have to be moved: an estimate, or what the
-    /// user has set instead. For the second part of milestone M9.
-    pub fn input_latency_ms(&self) -> f32 {
+    /// How many samples to leave out at the beginning of a recording of the input: as many as the
+    /// estimated latency, or what the user has set instead.
+    pub fn input_latency(&self) -> usize {
         let (sample_rate, output_frames) = self.format();
         let input = self.input.open.as_ref();
         let input_frames = input.map_or(0, |open| open.device.buffer_frames());
-        let estimate = estimated_latency_ms(input_frames, output_frames, sample_rate);
-        self.project
-            .preferences
-            .input_latency
-            .milliseconds(estimate)
+        let setting = self.project.preferences.input_latency;
+        setting.samples(input_frames, output_frames, sample_rate)
     }
 }

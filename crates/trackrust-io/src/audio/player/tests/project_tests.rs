@@ -16,10 +16,10 @@ use super::*;
 const RATE: u32 = 8_000;
 
 /// A new empty folder that is deleted in the end.
-struct TestFolder(PathBuf);
+pub(super) struct TestFolder(PathBuf);
 
 impl TestFolder {
-    fn new(name: &str) -> Self {
+    pub fn new(name: &str) -> Self {
         let name = format!("trackrust-io-{}-{name}", std::process::id());
         let path = std::env::temp_dir().join(name);
         let _ = fs::remove_dir_all(&path);
@@ -27,7 +27,7 @@ impl TestFolder {
         Self(path)
     }
 
-    fn file(&self, name: &str) -> PathBuf {
+    pub fn file(&self, name: &str) -> PathBuf {
         self.0.join(name)
     }
 

@@ -44,10 +44,10 @@ pub enum AudioCommand {
     Pause,
     /// Pauses and returns to the start.
     Stop,
-    /// Records what arrives from the MIDI input to all tracks that are armed for it, from the playhead
-    /// on, and plays if nothing does yet. Fails if there is no such track. Audio is not recorded yet.
+    /// Records what arrives from the MIDI and audio inputs to all tracks that are armed for it, from the
+    /// playhead on, and plays if nothing does yet. Fails if there is no such track.
     StartRecord,
-    /// Ends the recording, which becomes a clip on each armed track that got any notes. Playback
+    /// Ends the recording, which becomes a clip on each armed track that got any notes or audio. Playback
     /// goes on. Pausing, stopping and seeking end a recording as well.
     StopRecord,
     SetLoop(bool),
@@ -394,7 +394,7 @@ pub struct Preferences {
     pub autosave: bool,
     /// How long after a change it is autosaved, in seconds.
     pub autosave_seconds: u32,
-    /// Nothing uses it yet, see [`LatencyCompensation`].
+    /// For the next recording of audio.
     pub input_latency: LatencyCompensation,
 }
 

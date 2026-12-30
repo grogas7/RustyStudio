@@ -129,7 +129,7 @@ pub struct Recorder {
     path: PathBuf,
     /// The thread gets the queue through this, and ends when this is dropped.
     queue: mpsc::Sender<RecordReceiver>,
-    thread: JoinHandle<Option<Recording>>,
+    thread: JoinHandle<Option<(Recording, RecordReceiver)>>,
 }
 
 /// A recording that is complete.
@@ -143,8 +143,6 @@ pub struct Recording {
     pub dropped: u32,
     /// Why the file ends before the recording did, if so.
     pub problem: Option<String>,
-    /// For the next recording.
-    pub queue: RecordReceiver,
 }
 
 impl Recorder {
@@ -214,8 +212,9 @@ impl Recorder {
     }
 
     /// Completes the file. The audio callback must not send anything any more. Waits until everything is
-    /// written. `None` if the thread has panicked, which should never happen.
-    pub fn finish(self) -> Option<Recording> {
+    /// written, and also gives back the queue for the next recording. `None` if the thread has panicked,
+    /// which should never happen.
+    pub fn finish(self) -> Option<(Recording, RecordReceiver)> {
         let Self { queue, thread, .. } = self;
         drop(queue);
         thread.join().ok().flatten()
@@ -234,7 +233,10 @@ struct Output {
 }
 
 impl Output {
-    fn run(mut self, messages: &mpsc::Receiver<RecordReceiver>) -> Option<Recording> {
+    fn run(
+        mut self,
+        messages: &mpsc::Receiver<RecordReceiver>,
+    ) -> Option<(Recording, RecordReceiver)> {
         let mut queue = messages.recv().ok()?;
         let mut block = Vec::new();
         let mut intervals = 0;
@@ -260,14 +262,14 @@ impl Output {
         if let Some(Err(error)) = self.writer.take().map(WavWriter::finalize) {
             self.fail(&error);
         }
-        Some(Recording {
+        let recording = Recording {
             peaks: peaks(&self.samples),
             path: self.path,
             samples: self.samples,
             dropped: queue.take_dropped(),
             problem: self.problem,
-            queue,
-        })
+        };
+        Some((recording, queue))
     }
 
     fn write(&mut self, block: &[f32]) {
@@ -397,7 +399,7 @@ mod tests {
         for block in blocks {
             sender.send(block);
         }
-        recorder.finish().unwrap()
+        recorder.finish().unwrap().0
     }
 
     #[test]
@@ -491,9 +493,9 @@ mod tests {
         for level in [0.1, 0.2] {
             let recorder = Recorder::start(&folder.0, 8_000, 0, &mut queue).unwrap();
             sender.send(&[level; 5]);
-            let recording = recorder.finish().unwrap();
+            let (recording, returned) = recorder.finish().unwrap();
             assert_eq!((recording.samples, recording.dropped), (vec![level; 5], 0));
-            queue = Some(recording.queue);
+            queue = Some(returned);
         }
     }
 

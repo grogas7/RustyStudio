@@ -191,7 +191,13 @@ impl Player {
 
     /// Saves a copy if it is time for that. The time begins with the first change after the last
     /// copy, so nothing happens as long as there are no changes. To be called regularly.
+    ///
+    /// A recording is not interrupted, neither by the work nor by plugins that are silent for a moment.
+    /// The copy is made afterwards.
     pub fn autosave_if_due(&mut self) -> Result<(), AudioError> {
+        if self.is_recording() {
+            return Ok(());
+        }
         let project = &mut self.project;
         let (Some(interval), Some(since)) = (
             project.preferences.autosave_interval(),
@@ -320,6 +326,8 @@ impl Player {
         // A recording that has ended just now belongs to the arrangement that is gone.
         while self.engine.take_recorded().is_some() {}
         self.take = None;
+        // Its file stays, in case that somebody misses it.
+        self.end_capture();
         self.drop_unused_audio();
     }
 

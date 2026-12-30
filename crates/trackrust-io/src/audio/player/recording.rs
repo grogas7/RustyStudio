@@ -39,9 +39,15 @@ impl Take {
         }
     }
 
-    /// Whether notes got lost because a clip cannot hold more.
-    pub fn is_full(&self) -> bool {
-        self.is_full
+    pub fn start_beat(&self) -> f64 {
+        self.start_beat
+    }
+
+    /// What to tell the user if notes got lost because a clip cannot hold more.
+    pub fn problem(&self) -> Option<String> {
+        self.is_full.then(|| {
+            format!("A clip can only have {MAX_NOTES_PER_CLIP} notes, the rest was not recorded")
+        })
     }
 
     /// Records an event to all tracks that are `armed`.
@@ -247,9 +253,9 @@ mod tests {
         for index in 0..MAX_NOTES_PER_CLIP {
             take.receive(index as f64, on(60, 100), [1].into_iter());
         }
-        assert!(!take.is_full());
+        assert!(!take.problem().is_some());
         take.receive(1e4, on(61, 100), [1].into_iter());
-        assert!(take.is_full());
+        assert!(take.problem().is_some());
         let clip = take.finish(1e4, &mut arrangement()).remove(0);
         assert_eq!(clip.notes.len(), MAX_NOTES_PER_CLIP);
         assert!(clip.notes.iter().all(|note| note.pitch == 60));

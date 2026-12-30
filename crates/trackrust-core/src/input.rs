@@ -65,10 +65,8 @@ pub struct InputStatus {
     pub buffer_frames: u32,
 }
 
-/// By how much recordings of the audio input are to be moved, so that they fit to what was heard.
-///
-/// This is only a setting so far. Recording audio is the second part of milestone M9, and nothing
-/// uses this before that.
+/// By how much recordings of the audio input are moved, so that they fit to what was heard. That much is
+/// left out at their beginning.
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 pub enum LatencyCompensation {
     /// By an estimate, see [`estimated_latency_ms`].
@@ -89,6 +87,15 @@ impl LatencyCompensation {
             Self::Manual(ms) if ms >= 0.0 => Self::Manual(ms.min(Self::MAX_MS)),
             Self::Manual(_) => Self::Manual(0.0),
             Self::Auto => Self::Auto,
+        }
+    }
+
+    /// The compensation in samples, given the buffer sizes of both devices.
+    pub fn samples(self, input_frames: u32, output_frames: u32, sample_rate: u32) -> usize {
+        match self {
+            // Without the detour through milliseconds.
+            Self::Auto => input_frames.saturating_add(output_frames) as usize,
+            Self::Manual(ms) => (f64::from(ms) / 1000.0 * f64::from(sample_rate)).round() as usize,
         }
     }
 
@@ -125,6 +132,18 @@ mod tests {
         assert_eq!(estimated_latency_ms(480, 480, 0), 0.0);
         // Does not overflow.
         assert!(estimated_latency_ms(u32::MAX, u32::MAX, 1).is_finite());
+    }
+
+    #[test]
+    fn the_compensation_is_whole_samples() {
+        let auto = LatencyCompensation::Auto;
+        assert_eq!(auto.samples(480, 480, 48_000), 960);
+        assert_eq!(auto.samples(441, 256, 44_100), 697);
+        let manual = |ms, rate| LatencyCompensation::Manual(ms).samples(480, 480, rate);
+        assert_eq!(manual(100.0, 48_000), 4_800);
+        assert_eq!(manual(12.5, 44_100), 551);
+        assert_eq!(manual(0.0, 48_000), 0);
+        assert_eq!(manual(100.0, 0), 0);
     }
 
     #[test]
