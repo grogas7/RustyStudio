@@ -234,7 +234,7 @@ Note: M5 was done in three parts, all of them complete. M5a has the mixer panel,
 
 Note: Automation is only read during playback in 0.1. Curves are drawn and edited by hand. Recording the movements of faders and knobs as automation (write, touch, latch) is out of scope.
 
-Note: M5 covers MIDI recording and the piano roll. Audio input recording (input device selection, monitoring, latency compensation) is not in 0.1; it is planned for 0.2 as M9.
+Note: M5 covers MIDI recording and the piano roll. Audio input recording (input device selection, monitoring, latency compensation) is not in 0.1; it came with 0.2.0 as M9.
 
 
 
@@ -364,13 +364,13 @@ This settles some of the limitations below: the empty plugin tree and the disabl
 
 
 
-0.2 — Audio Input, Sampler and Instrument Plugins
+0.2 — Audio Input and Recording
 
-The version stays 0.1.1 until M9b is released.
+Status: 0.2.0 is ready to be released, with M9a and M9b. Windows installer only; macOS packaging still pending runner availability.
 
 M9a — Audio Input and Monitoring
 
-Status: implemented on 2026-12-30, not released yet
+Status: complete on 2026-12-30, part of 0.2.0
 
 Depends on: M5, M6
 
@@ -388,33 +388,45 @@ Scope:
 
 - Meters for the input, in Settings and on each track that is armed for audio.
 
-- A setting for the compensation of the input latency. It is only an estimate for now, and not applied to anything.
+- A setting for the compensation of the input latency.
 
 - Hints of the record button for tracks that are armed for audio.
 
-Not in scope: recording audio. The record button still records MIDI only. The panels for big input meters (F12) and for inputs remain disabled placeholders: the meters in Settings and on the tracks are enough for now.
+Not in scope: recording audio, which is M9b. The panels for big input meters (F12) and for inputs remain disabled placeholders: the meters in Settings and on the tracks are enough for now.
 
 
 
 M9b — Audio Recording
 
-Status: planned
+Status: complete on 2026-12-30, part of 0.2.0
 
 Depends on: M9a
 
+Goal: Record a microphone or an instrument while the arrangement plays.
+
 Scope:
 
-- The record button writes the audio input to WAV files, which become clips on the armed tracks.
+- The record button writes the audio input to a WAV file (mono, 32-bit float, the sample rate of the engine), which becomes a clip on every track that is armed for audio.
 
-- Compensation of the latency: the start of a recorded clip is moved by the amount from Settings (Player::input_latency_ms is there already).
+- A lock-free queue from the audio callback to a writer thread. If it is full, samples are dropped and counted.
 
-- Recording is one step to undo. Recorded clips are saved with the project and opened again.
+- Audio and MIDI are recorded at the same time, and are a single step to undo.
+
+- Compensation of the latency from Settings: as much is left out at the beginning of the file.
+
+- Files go to the folder Recordings next to the project, or to the data folder of the program if it has never been saved. They are saved with the project like all clips.
+
+- The time of the recording and the tracks that are recorded are visible, and hints say what is missing.
+
+Acceptance criteria: a recording is in time with the entered latency (measured: 1.6 ms); undo removes all of its clips; no allocation in the audio callback.
+
+Not in scope: punch-in, overdubbing, several takes, the inputs of ASIO drivers, compensation for drift, resampling.
 
 
 
 M7b — Sampler and Instrument Plugins
 
-Status: planned for 0.2
+Status: planned, next after 0.2.0
 
 Depends on: M7a
 
@@ -422,7 +434,7 @@ Scope: a sampler (load WAV, pitch-shift by MIDI note), and hosting of CLAP and V
 
 
 
-Also planned for 0.2
+Also planned next
 
 - The macOS package (scripts/package-macos.sh) and testing it on real hardware, as soon as GitHub has macOS runners available.
 
@@ -622,8 +634,28 @@ As of M9a, in audio input:
 
 - There is one input for all tracks, and all of its channels are averaged to a single one.
 
-- The latency is only estimated: one buffer of the input and one of the output. The samples that wait between the two callbacks (up to two buffers) and what the devices add are not in it. The setting is saved, but not applied before M9b.
+- The latency is only estimated: one buffer of the input and one of the output. The buffer that always waits between the two callbacks and what the devices add are not in it.
 
 - Input source, arming and monitoring are not undoable, like all settings of a track. They are saved with the project.
 
 - If the input is unplugged, it is turned off and has to be chosen again.
+
+As of M9b, in audio recording:
+
+- The automatic compensation is too small. On the development machine, with USB headphones and a wireless microphone, the latency was 98 ms, but the estimate is 20 ms. The value can be entered by hand. A better estimate could use the time stamps of the streams, or a measurement that the program does itself.
+
+- No punch-in or overdubbing, no several takes, and no loop recording: the loop is bypassed.
+
+- The tracks for audio are fixed when the recording begins, unlike those for MIDI. A recording begins with an audio block.
+
+- Undo and deleting clips leave the WAV files on the disk. Nothing cleans them up.
+
+- Recordings of a project that was never saved stay in the data folder of the program, with an absolute path. Files are not copied on Save As. A future "collect files" could do that.
+
+- Recordings have the sample rate of the engine. With another device, their clips are silent by the same rule as for all clips.
+
+- Recordings are kept in memory as a whole, like imported files.
+
+- If the program crashes while recording, the file can be played up to the last second or so, but nothing refers to it.
+
+- Choosing another output ends the recording. There are no autosaved copies while recording.

@@ -1,4 +1,4 @@
-# Known issues and limitations of 0.1.1
+# Known issues and limitations of 0.2.0
 
 What does not work, or not in the way you may expect. Most of this is planned for later, see
 "Post-0.1" in the [roadmap](ROADMAP.md). Please report anything else as an
@@ -15,8 +15,6 @@ What does not work, or not in the way you may expect. Most of this is planned fo
 
 ## Audio devices
 
-- There is **no recording of audio**. Version 0.1.1 has no audio input at all, see
-  [below](#audio-input-after-011) for what comes next.
 - Another output can only be chosen if it has the sample rate of the clips.
 - If the output is unplugged while playing, choose another one, or the same one again when it is back
   (only tested with a simulated device).
@@ -35,24 +33,46 @@ What does not work, or not in the way you may expect. Most of this is planned fo
 - The libraries for ASIO and for audio devices take two brief locks of their own around every audio
   callback. TrackRust itself takes none.
 
-## Audio input (after 0.1.1)
+## Audio input
 
-This is not in 0.1.1, but in the current source code. It is the first part of the work for 0.2.
-
-- **The input can be heard, but not recorded.** Recording comes with the second part.
 - **The input must have the sample rate of the output.** On Windows, both are set in the settings for sound.
   There is no resampling, so TrackRust refuses other inputs and says why.
 - **Use the same device for input and output if you can.** Different devices have different clocks. As
-  nothing makes up for that, there may be a click every now and then. The meter in the settings tells how many
-  samples were missing or dropped.
-- Inputs always use WASAPI, also while the output is an ASIO driver. The inputs of ASIO drivers cannot be
+  nothing makes up for that, there may be a click every now and then, also in recordings. The meter in the
+  settings tells how many samples were missing or dropped.
+- **Inputs always use WASAPI**, also while the output is an ASIO driver. The inputs of ASIO drivers cannot be
   used. A driver such as ASIO4ALL may keep the device to itself, so that its input cannot be opened.
 - There is one input for all tracks. All of its channels are mixed to one, so a microphone on one of two
   channels is half as loud.
-- What you hear is late by at least one buffer of the input and one of the output, which is about 20 ms with
+- What you hear is late by at least two buffers of the input and one of the output, which is about 30 ms with
   WASAPI. Some microphones and audio interfaces can play their input directly, without that.
 - If the input is unplugged, it is turned off, and has to be chosen again when it is back.
-- The estimate for the latency only counts these two buffers. The devices add some more.
+
+## Recording audio
+
+- **The automatic compensation of the latency is too small.** It only counts one buffer of the input and one of
+  the output, because the devices do not say what they add. On our computer, with USB headphones and a wireless
+  microphone, it took 98 ms instead of 20. Measure it once and enter it, see the
+  [README](../README.md#recording-audio).
+- The compensation leaves out the beginning of the recording. If that is all there is, there is no clip.
+- A recording begins with an audio buffer, not exactly where the button was pressed.
+- **There is no punch-in, no overdubbing, no loop recording and there are no takes.** The loop is ignored while
+  recording. Clips that overlap are all heard.
+- The tracks that get the audio are those that are armed when the recording begins. For MIDI, tracks can be
+  armed and disarmed at any time.
+- **Undo leaves the WAV file on the disk**, and so does deleting the clip. Nothing ever cleans up the folders
+  with recordings.
+- **Recordings of a project that was never saved stay in a folder of TrackRust**
+  (`%APPDATA%\TrackRust\recordings`), also when the project is saved later. They are not copied, and neither are
+  others when a project is saved somewhere else.
+- Files have the sample rate that the device had. With a device that has another one, their clips are silent,
+  like all others.
+- A recording is kept in memory as well, which takes about 11 MB per minute at 48 kHz. A single file can be up to
+  4 GB, which is six hours.
+- If TrackRust crashes while recording, the file is there up to the last second or so, but no clip refers to it.
+- Choosing another output ends the recording.
+- Two inputs or devices at the same time, and unplugging a microphone while recording, were only tested with
+  simulated devices.
 
 ## Plugins
 

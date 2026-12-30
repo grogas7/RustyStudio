@@ -4,13 +4,15 @@
 
 TrackRust is a free digital audio workstation (DAW) for Windows, written from scratch in Rust. A
 package for macOS follows later. It arranges audio and MIDI clips on a timeline, mixes them with
-effect plugins, buses and automation, and has a synthesizer of its own.
+effect plugins, buses and automation, records microphones and keyboards, and has a synthesizer of its own.
 
 ![The edit with audio and MIDI clips, automation, the mixer and the plugins panel](docs/images/edit.png)
 
 - **Timeline**: move, trim, split, copy and duplicate clips on a grid, with undo
 - **Audio and MIDI clips**: WAV files, and notes that are drawn in a piano roll or recorded from a
   keyboard
+- **Recording** of audio and MIDI at the same time, with monitoring through the plugins of a track, and
+  compensation of the latency
 - **Mixer**: gain, pan, mute and solo for every track, buses, sends, meters, and a limiter on the
   master
 - **Automation** of gain, pan and sends, and of the parameters of plugins and instruments
@@ -19,7 +21,7 @@ effect plugins, buses and automation, and has a synthesizer of its own.
 - **Low latency**: ASIO and WASAPI, with a choice of outputs
 - **Projects** with all settings, a copy that is saved in the background, and recovery after a crash
 
-This is version 0.1.1, an early one. Please read [what it cannot do yet](#known-limitations).
+This is version 0.2.0, an early one. Please read [what it cannot do yet](#known-limitations).
 
 ## Install
 
@@ -31,7 +33,7 @@ those cost money every year, so Windows warns you about it once. `SHA256SUMS.txt
 
 Windows 10 or 11, 64 bit.
 
-1. Open `TrackRust-0.1.1-windows-x64.msi`. If "Windows protected your PC" appears, click **More info**
+1. Open `TrackRust-0.2.0-windows-x64.msi`. If "Windows protected your PC" appears, click **More info**
    and then **Run anyway**.
 2. Follow the installer. It asks for the permission of an administrator, because TrackRust is
    installed for all users.
@@ -197,16 +199,30 @@ which becomes a clip on each of them. If something is missing, a message above t
 The loop is ignored while recording, and moving the playhead or
 changing the tempo ends it.
 
-### Audio input
+### Recording audio
 
-This is new since 0.1.1, and only the first part: an input can be heard, but not recorded yet.
-
-1. Put on headphones. With loudspeakers, the microphone picks up what they play, and it howls.
+1. **Put on headphones.** With loudspeakers, the microphone picks up what they play, and it howls when you
+   listen to it.
 2. Choose the **Input device** in **Settings**, **Audio Devices**. It needs the same sample rate as the
    output, and is best the same device. The meter below it moves when it hears something.
 3. Click the input of a track, next to **R**, and choose **Audio Input**. Arm the track with **R**. A small
    meter appears next to these buttons.
-4. Click the loudspeaker above it. Now the input goes through the plugin, gain, pan and sends of this track.
+4. To hear yourself through the plugin and the fader of the track, click the loudspeaker above it. The
+   recording is the same with and without it: always what comes from the device.
+5. Press the **record button**. Playback begins at the playhead, and the track is red while it is recorded.
+   Press it again to end the recording. Stopping, moving the playhead and changing the tempo end it as well.
+
+The recording becomes a clip on every track that was armed for audio when it began, together with one for
+every track that has recorded notes. Ctrl+Z removes all of them at once. The WAV file stays: in the folder
+`Recordings` next to the project, or in `%APPDATA%\TrackRust\recordings` if the project has never been
+saved. So save it first to have everything in one place.
+
+**If recordings are late.** What you play arrives later than it was meant to. TrackRust leaves out as much at
+the beginning of a recording as **Input latency compensation** says in **Settings**, **Audio Devices**. *Auto*
+is one buffer of the input and one of the output, and is always too little, because Windows and the devices
+do not say what they add. With a wireless microphone, that can be much. To measure it, play a clip with a
+short click, hold the microphone to the headphones, and record it with *Manual* and 0 ms. The distance between
+the two clicks is the value to enter.
 
 ### Plugins
 
@@ -254,8 +270,8 @@ project itself. After a crash, it offers this copy when it starts. The time can 
 
 The most important ones:
 
-- There is no recording of audio, only of MIDI. It is planned for 0.2. In the current source code, but not in
-  0.1.1, an audio input can be heard through tracks.
+- Audio is recorded in mono, from one input for all tracks, and not from ASIO drivers. There is no recording
+  in a loop, over a part of a clip, or in several takes.
 - There is no resampling. Files need the sample rate of the audio device.
 - There are no instrument plugins and no sampler, and only one effect plugin per track.
 - A plugin that crashes takes TrackRust down with it.

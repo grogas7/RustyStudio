@@ -2,9 +2,10 @@
 
 What has changed in each version of TrackRust, for its users.
 
-## Unreleased
+## 0.2.0 (2026-12-30)
 
-The first part of the work on audio input for 0.2. Recording it comes with the second part.
+TrackRust listens: microphones and instruments can be heard through tracks and recorded. The installer for
+Windows is available now, and the package for macOS follows later.
 
 ### New
 
@@ -12,16 +13,27 @@ The first part of the work on audio input for 0.2. Recording it comes with the s
   until you choose one, and TrackRust remembers it.
 - **Input of each track**, next to the button R: none, audio or MIDI. R arms the track for that.
 - **Monitoring.** The loudspeaker of a track that is armed for audio lets you hear the input through it,
-  with its plugin, gain, pan and sends. Use headphones, or there will be feedback.
-- A small meter shows the level of the input on every track that is armed for audio.
-- A setting for the compensation of the input latency. Nothing uses it yet.
+  with its plugin, gain, pan and sends. Use headphones, or there will be feedback. A small meter shows the
+  level of the input on every track that is armed for audio.
+- **Recording audio.** The record button records the input to a WAV file, which becomes a clip on every track
+  that is armed for audio. The file goes to the folder `Recordings` next to the project, or to a folder of
+  TrackRust if the project has never been saved.
+- **Audio and MIDI at the same time**, in one go. If one of them is not possible, the other one is recorded,
+  and a message says what is missing.
+- **Latency compensation.** Recordings are moved to where they were meant to be. TrackRust estimates by how
+  much, and you can enter a value that you have measured.
+- A recording is **one step to undo**, however many clips it has made, and is saved with the project like any
+  other clip.
+- The time of the recording is shown next to the buttons at the bottom, and the tracks that are recorded are
+  red.
 
 ### Changed
 
 - Armed tracks only get MIDI if that is their input. It becomes so by itself when a track gets an
   instrument, and for all tracks of older projects that were armed or have one.
 - A track that is disarmed only lets go of the keys that are down. The notes of its clips go on.
-- The record button also says what is missing for tracks that are armed for audio.
+- The record button says what is missing for audio as well.
+- No copy is saved in the background while recording. That happens right afterwards.
 - The loudspeaker of a track is dimmed while the track is silent, but is a button now.
 
 ## 0.1.1 (2026-12-30)

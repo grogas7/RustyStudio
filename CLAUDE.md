@@ -59,7 +59,17 @@ only if the output has another sample rate or buffer size.
 - **What arming means is decided by the source of a track** (`trackrust-core/src/input.rs`). Ask
   `Track::takes_midi` and the like, never `armed` alone. Source, arming and monitoring are plain values in the
   snapshot: they must not interrupt the notes of clips. Only the keys that are down are let go of.
-- **Audio is not recorded yet.** That is M9b, and so is any use of `Preferences::input_latency`.
+- **One buffer always waits in the queue** as a reserve (`InputReceiver::keep`). Without it, recordings have gaps.
+
+While audio is recorded, the callback puts what it takes from the input into another queue, for a writer thread
+(`trackrust-io/src/audio/recorder.rs`). That thread owns the WAV file, leaves out the latency at its beginning, and
+keeps the samples. `player/capture.rs` makes clips of them.
+
+- **The samples of a recording are exactly the blocks that the playhead moved on by.** Whatever is missing is
+  silence, never left out.
+- **The control thread ends the writer only after `Recorded::Stopped`**, because everything is in the queue then. It
+  has to give the queue back to the engine (`PlaybackEngine::audio_recorded`).
+- **A recording is one edit**, with its audio and MIDI clips. Its file is never deleted, unless it is empty.
 
 In the UI, `timeline.rs` finds out what the pointer is on, and `editor.rs` turns that into
 commands. The lanes of `automation.rs` do the same for points. One gesture is one command, so
