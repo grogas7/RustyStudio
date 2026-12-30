@@ -340,21 +340,25 @@ Note: 0.1.0 was released with the Windows installer only. macOS packaging pendin
 
 0.1.1 — Plugin Workflow and Output Devices
 
-Status: complete, not released yet
+Status: released on 2026-12-30 with the tag v0.1.1, see https://github.com/grogas7/TrackRust/releases/tag/v0.1.1. Windows installer only; macOS packaging still pending runner availability.
 
 Depends on: M8
 
 Goal: Fixes and changes to the window after the first release.
 
-- The results of the plugin scan are kept in plugins.ron. The first start scans by itself.
+Released:
 
-- The output device can be chosen, for WASAPI and ASIO. The choice is saved.
+- Plugin scan cache: the results of the scan are kept in plugins.ron. The first start scans by itself.
 
-- The record button says what is missing for recording MIDI.
+- Output device selector, for WASAPI and ASIO. The choice is saved.
 
-- The window "Plugin on Track" is replaced by the plugin's own window and the panel "Plugins", which also shows the delay of plugins.
+- Record hints: the record button says what is missing for recording MIDI.
 
-- The gain of tracks in the timeline is a horizontal arrow.
+- Direct editor: a click on the name of a plugin opens the plugin's own window. The window "Plugin on Track" is gone.
+
+- Plugins panel, with the parameters and the delay of all plugins in use.
+
+- Horizontal gain slider for tracks in the timeline, in the shape of an arrow.
 
 This settles some of the limitations below: the empty plugin tree and the disabled panel for plugins (M4c). The latency of plugins (M3a) is displayed now, but still not compensated (M5a).
 
