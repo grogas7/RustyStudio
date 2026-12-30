@@ -234,7 +234,7 @@ Note: M5 was done in three parts, all of them complete. M5a has the mixer panel,
 
 Note: Automation is only read during playback in 0.1. Curves are drawn and edited by hand. Recording the movements of faders and knobs as automation (write, touch, latch) is out of scope.
 
-Note: M5 covers MIDI recording and the piano roll. Audio input recording (input device selection, monitoring, latency compensation) is not in 0.1; it is planned for post-0.1 (0.2) as a future milestone.
+Note: M5 covers MIDI recording and the piano roll. Audio input recording (input device selection, monitoring, latency compensation) is not in 0.1; it is planned for 0.2 as M9.
 
 
 
@@ -364,19 +364,75 @@ This settles some of the limitations below: the empty plugin tree and the disabl
 
 
 
+0.2 — Audio Input, Sampler and Instrument Plugins
+
+The version stays 0.1.1 until M9b is released.
+
+M9a — Audio Input and Monitoring
+
+Status: in progress
+
+Depends on: M5, M6
+
+Goal: Hear a microphone or an instrument through a track.
+
+Scope:
+
+- Selection of the input device in Settings, next to the output device. The choice is saved.
+
+- Input source of each track (none, audio or MIDI), and what arming a track means for each of them.
+
+- Monitoring: the input goes through the plugin, gain, pan and sends of a track, like its clips.
+
+- Meters for the input, in Settings and on each track that is armed for audio.
+
+- A setting for the compensation of the input latency. It is only an estimate for now, and not applied to anything.
+
+Not in scope: recording audio. The record button still records MIDI only.
+
+
+
+M9b — Audio Recording
+
+Status: planned
+
+Depends on: M9a
+
+Scope:
+
+- The record button writes the audio input to WAV files, which become clips on the armed tracks.
+
+- Compensation of the latency: the start of a recorded clip is moved by the amount from Settings.
+
+- Recording is one step to undo. Recorded clips are saved with the project and opened again.
+
+
+
+M7b — Sampler and Instrument Plugins
+
+Status: planned for 0.2
+
+Depends on: M7a
+
+Scope: a sampler (load WAV, pitch-shift by MIDI note), and hosting of CLAP and VST3 instrument plugins.
+
+
+
+Also planned for 0.2
+
+- The macOS package (scripts/package-macos.sh) and testing it on real hardware, as soon as GitHub has macOS runners available.
+
+- Other items from the list below, as far as there is time for them.
+
+
+
 Post-0.1
 
-What is planned, in no particular order. Each item becomes a milestone of its own, with its own scope and acceptance criteria.
-
-- M7b: a sampler (load WAV, pitch-shift by MIDI note), and hosting of CLAP and VST3 instrument plugins.
-
-- Audio input recording (0.2): selection of the input device, monitoring, and compensation of the latency, including that of plugins.
+What else is planned, in no particular order. Each item becomes a milestone of its own, with its own scope and acceptance criteria.
 
 - Automation write, touch and latch: recording the movements of faders and knobs.
 
 - Sub-block (sample-accurate) events for the parameters of plugins.
-
-- The macOS package (scripts/package-macos.sh), and testing it on real hardware.
 
 - Linux packaging.
 
