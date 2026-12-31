@@ -367,14 +367,11 @@ pub(crate) fn plugin_chip(
     action
 }
 
-/// Lists the installed plugins. Returns one if the user chooses it.
+/// Lists the installed effects. Returns one if the user chooses it.
 fn choose_plugin(ui: &mut Ui, view: &ViewState) -> Option<PluginDescriptor> {
     ui.set_min_width(190.0);
-    let found = view
-        .plugins
-        .as_ref()
-        .map_or(&[][..], |found| &found.plugins);
-    if found.is_empty() {
+    let mut plugins = view.plugins_of_kind(false);
+    if plugins.is_empty() {
         ui.weak(match view.scan {
             Some(_) => "Still scanning for plugins",
             None => "No plugins found",
@@ -385,7 +382,6 @@ fn choose_plugin(ui: &mut Ui, view: &ViewState) -> Option<PluginDescriptor> {
         ui.weak("Plugins need an audio device");
         return None;
     }
-    let mut plugins: Vec<&PluginDescriptor> = found.iter().collect();
     plugins.sort_by_key(|plugin| plugin.name.to_lowercase());
     let mut chosen = None;
     ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
@@ -448,7 +444,7 @@ pub(crate) fn instrument_chip(
     track: &Track,
     commands: &mut Vec<AudioCommand>,
 ) -> bool {
-    let name = track.instrument.map_or("None", InstrumentKind::name);
+    let name = track.instrument_name().unwrap_or("None");
     let response = ui.interact(rect, id, Sense::click());
     response.widget_info(|| {
         let label = format!("Instrument of {}: {name}", track.name);
@@ -477,7 +473,10 @@ pub(crate) fn instrument_chip(
     let left = rect.left_center() + vec2(6.0, 0.0);
     painter.text(left, Align2::LEFT_CENTER, icon::NOTE, font.clone(), text);
     let left = left + vec2(12.0, 0.0);
-    let name = track.instrument.map_or("None", InstrumentKind::short_name);
+    let name = match (track.instrument, &track.instrument_plugin) {
+        (_, Some(plugin)) => &plugin.name,
+        (kind, None) => kind.map_or("None", InstrumentKind::short_name),
+    };
     painter.text(left, Align2::LEFT_CENTER, name, font, text);
     if view.has_automated_instrument(track.id) {
         mark_automated(ui, rect);
@@ -495,7 +494,7 @@ pub(crate) fn instrument_chip(
         .style(theme::menu_style)
         .show(|ui| {
             ui.set_min_width(100.0);
-            commands.extend(choose_instrument(ui, track));
+            commands.extend(choose_instrument(ui, view, track));
         });
     response.on_hover_text("Choose what plays the MIDI clips of this track");
     false

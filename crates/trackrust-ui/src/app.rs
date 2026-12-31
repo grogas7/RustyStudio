@@ -874,6 +874,14 @@ impl ViewState {
         samples_to_beats(position, self.arrangement.bpm, sample_rate)
     }
 
+    /// The plugins that the last scan has found: either the instruments or the effects.
+    pub fn plugins_of_kind(&self, is_instrument: bool) -> Vec<&PluginDescriptor> {
+        let found = self.plugins.iter().flat_map(|found| &found.plugins);
+        found
+            .filter(|plugin| plugin.is_instrument == is_instrument)
+            .collect()
+    }
+
     /// Whether something is being recorded to a track right now.
     pub fn is_recorded(&self, track: &Track) -> bool {
         let midi = track.takes_midi() && self.open_midi_port.is_some();

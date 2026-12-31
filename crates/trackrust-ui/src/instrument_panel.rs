@@ -9,17 +9,21 @@
 use std::collections::BTreeSet;
 
 use egui::{
-    Align, Button, ComboBox, Grid, Id, Label, LayerId, Layout, Order, Slider, Ui, Window, vec2,
+    Align, Button, ComboBox, Grid, Id, Label, LayerId, Layout, Order, RichText, ScrollArea, Slider,
+    Ui, Window, vec2,
 };
 use trackrust_core::arrangement::Track;
 use trackrust_core::automation::AutomationTarget;
-use trackrust_core::instrument::{InstrumentKind, InstrumentParamInfo, Sample};
+use trackrust_core::instrument::{InstrumentKind, InstrumentParamInfo, Sample, plugin_param_id};
 use trackrust_core::message::AudioCommand;
+use trackrust_core::mixer::StripId;
+use trackrust_core::plugin::PluginDescriptor;
 
 use crate::action::Action;
 use crate::app::ViewState;
 use crate::automation::automation_button;
 use crate::piano_roll::{pitch_name, pitch_of};
+use crate::plugin_rack::{editor_button, format_value, parse_value};
 use crate::theme::colors;
 
 /// Where the first window opens: above the panel on the left, so that the clips and the automation
@@ -28,6 +32,13 @@ const PLACE: [f32; 2] = [6.0, 190.0];
 /// How far the window of the next track is from it, so that both can be seen.
 const NEXT: [f32; 2] = [28.0, 28.0];
 const SLIDER_WIDTH: f32 = 190.0;
+
+/// For plugins, whose parameters have longer names.
+const PLUGIN_WIDTH: f32 = 380.0;
+const PLUGIN_NAME_WIDTH: f32 = 150.0;
+const PLUGIN_SLIDER_WIDTH: f32 = 110.0;
+/// How many parameters are visible at once.
+const PLUGIN_ROWS: f32 = 12.0;
 
 /// Which windows are open.
 #[derive(Default)]
@@ -60,24 +71,34 @@ impl InstrumentPanels {
             let index = view.arrangement.track_index(*track_id);
             let track = index.and_then(|index| view.arrangement.tracks.get(index));
             let instrument = track.and_then(|track| track.instrument);
-            let (Some(index), Some(track), Some(instrument)) = (index, track, instrument) else {
+            let name = track.and_then(Track::instrument_name);
+            let (Some(index), Some(track), Some(instrument), Some(name)) =
+                (index, track, instrument, name)
+            else {
                 return false;
             };
             let mut open = true;
             // Begins again at some point, so that no window is out of sight.
             let shift = (index % 8) as f32;
-            Window::new(format!("{} — {}", track.name, instrument.name()))
+            Window::new(format!("{} — {name}", track.name))
                 .id(window_id(*track_id))
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(false)
                 .default_pos([PLACE[0] + shift * NEXT[0], PLACE[1] + shift * NEXT[1]])
                 .show(ui.ctx(), |ui| {
-                    show_header(ui, track, instrument, commands);
+                    show_header(ui, view, track, instrument, commands);
                     ui.separator();
-                    if instrument == InstrumentKind::Sampler {
-                        show_sample(ui, track, actions, commands);
-                        ui.separator();
+                    match instrument {
+                        InstrumentKind::Sampler => {
+                            show_sample(ui, track, actions, commands);
+                            ui.separator();
+                        }
+                        InstrumentKind::Plugin => {
+                            show_plugin(ui, view, track, actions, commands);
+                            return;
+                        }
+                        InstrumentKind::Synth => {}
                     }
                     Grid::new("parameters").num_columns(3).show(ui, |ui| {
                         for info in instrument.params() {
@@ -97,19 +118,32 @@ fn window_id(track_id: u64) -> Id {
 
 fn show_header(
     ui: &mut Ui,
+    view: &ViewState,
     track: &Track,
     instrument: InstrumentKind,
     commands: &mut Vec<AudioCommand>,
 ) {
     ui.horizontal(|ui| {
         ComboBox::from_id_salt("instrument")
-            .selected_text(instrument.name())
+            .selected_text(track.instrument_name().unwrap_or_default())
             .width(150.0)
+            .truncate()
             .show_ui(ui, |ui| {
-                commands.extend(choose_instrument(ui, track));
+                commands.extend(choose_instrument(ui, view, track));
             })
             .response
             .accessible_name("Instrument");
+        if instrument == InstrumentKind::Plugin {
+            // Only the plugin knows its defaults, so there is no button for these.
+            let hint = "Unloads the plugin with its automation. Cannot be undone";
+            if ui.button("Remove instrument").on_hover_text(hint).clicked() {
+                commands.push(AudioCommand::SetTrackInstrument {
+                    track_id: track.id,
+                    instrument: None,
+                });
+            }
+            return;
+        }
         let changed = instrument.params().iter();
         let changed = changed.filter(|info| track.instrument_param(info.id) != Some(info.default));
         let button = Button::new("Reset to defaults");
@@ -178,8 +212,107 @@ fn show_sample(
     }
 }
 
-/// Lists all instruments. Returns a command if the user chooses another one.
-pub(crate) fn choose_instrument(ui: &mut Ui, track: &Track) -> Option<AudioCommand> {
+/// What there is to know about a plugin, a button for its own window, and its parameters.
+fn show_plugin(
+    ui: &mut Ui,
+    view: &ViewState,
+    track: &Track,
+    actions: &mut Vec<Action>,
+    commands: &mut Vec<AudioCommand>,
+) {
+    let strip = StripId::Instrument(track.id);
+    let Some(plugin) = view.loaded_plugins.get(&strip) else {
+        ui.weak("Loading…");
+        return;
+    };
+    let PluginDescriptor {
+        format,
+        name,
+        vendor,
+        version,
+        ..
+    } = &plugin.descriptor;
+    ui.horizontal(|ui| {
+        ui.set_min_width(PLUGIN_WIDTH);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 1.0;
+            ui.strong(name);
+            let about = format!("{}, {vendor}, {version}", format.label());
+            ui.weak(RichText::new(about).size(11.0));
+        });
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            commands.extend(editor_button(ui, plugin.editor, strip));
+        });
+    });
+    ui.separator();
+    if plugin.params.is_empty() {
+        ui.weak("This plugin has no parameters.");
+        return;
+    }
+    // Some plugins have hundreds, so only the visible ones are laid out.
+    let height = ui.spacing().interact_size.y;
+    let list = ScrollArea::vertical()
+        .max_height(PLUGIN_ROWS * (height + ui.spacing().item_spacing.y))
+        .auto_shrink([false, true]);
+    list.show_rows(ui, height, plugin.params.len(), |ui, places| {
+        for place in places {
+            // Names may repeat.
+            ui.push_id(place, |ui| {
+                ui.horizontal(|ui| {
+                    show_plugin_param(ui, view, track.id, place, actions, commands);
+                });
+            });
+        }
+    });
+}
+
+/// The same as [`show_param`] for a parameter of a plugin, which is given by its place.
+fn show_plugin_param(
+    ui: &mut Ui,
+    view: &ViewState,
+    track_id: u64,
+    place: usize,
+    actions: &mut Vec<Action>,
+    commands: &mut Vec<AudioCommand>,
+) {
+    let strip = StripId::Instrument(track_id);
+    let plugin = view.loaded_plugins.get(&strip);
+    let param = plugin.and_then(|plugin| plugin.params.get(place));
+    let (Some(param), Some(param_id)) = (param, plugin_param_id(place)) else {
+        return;
+    };
+    let target = AutomationTarget::InstrumentParam { track_id, param_id };
+    automation_button(ui, view, target, &param.name, actions);
+    let size = vec2(PLUGIN_NAME_WIDTH, ui.spacing().interact_size.y);
+    let layout = Layout::left_to_right(Align::Center);
+    ui.allocate_ui_with_layout(size, layout, |ui| {
+        ui.set_min_size(size);
+        ui.add(Label::new(&param.name).truncate());
+    });
+    // What automation does is only shown. The value set by hand returns.
+    let mut value = view.automated_value(target).unwrap_or(param.current);
+    ui.spacing_mut().slider_width = PLUGIN_SLIDER_WIDTH;
+    ui.spacing_mut().interact_size = vec2(60.0, size.y);
+    let slider = Slider::new(&mut value, param.min..=param.max)
+        .step_by(if param.stepped { 1.0 } else { 0.0 })
+        .custom_formatter(|value, _| format_value(param, value))
+        .custom_parser(|text| parse_value(param, text));
+    if ui.add(slider).accessible_name(&param.name).changed() {
+        commands.push(AudioCommand::SetPluginParam {
+            strip,
+            param_id: param.id,
+            value,
+        });
+    }
+}
+
+/// Lists all instruments: those of the program, and then all plugins. Returns a command if the user
+/// chooses another one.
+pub(crate) fn choose_instrument(
+    ui: &mut Ui,
+    view: &ViewState,
+    track: &Track,
+) -> Option<AudioCommand> {
     let mut chosen = None;
     let instruments = InstrumentKind::BUILT_IN.into_iter().map(Some);
     for option in [None].into_iter().chain(instruments) {
@@ -189,10 +322,39 @@ pub(crate) fn choose_instrument(ui: &mut Ui, track: &Track) -> Option<AudioComma
             chosen = Some(option);
         }
     }
-    chosen.map(|instrument| AudioCommand::SetTrackInstrument {
-        track_id: track.id,
+    let track_id = track.id;
+    let mut command = chosen.map(|instrument| AudioCommand::SetTrackInstrument {
+        track_id,
         instrument,
-    })
+    });
+    let mut plugins = view.plugins_of_kind(true);
+    // They cannot be loaded without knowing the sample rate.
+    if plugins.is_empty() || view.device.is_none() {
+        return command;
+    }
+    plugins.sort_by_key(|plugin| plugin.name.to_lowercase());
+    ui.separator();
+    let list = ScrollArea::vertical().max_height(260.0);
+    list.show(ui, |ui| {
+        for plugin in plugins {
+            let current = track.instrument_plugin.as_ref();
+            let is_it = |current: &PluginDescriptor| {
+                (current.format, &current.id) == (plugin.format, &plugin.id)
+            };
+            // Some are there in both formats.
+            let button = Button::new(&plugin.name)
+                .shortcut_text(plugin.format.label())
+                .selected(current.is_some_and(is_it));
+            let hint = format!("{} {}", plugin.vendor, plugin.version);
+            if ui.add(button).on_hover_text(hint).clicked() && !current.is_some_and(is_it) {
+                command = Some(AudioCommand::SetInstrumentPlugin {
+                    track_id,
+                    plugin: plugin.clone(),
+                });
+            }
+        }
+    });
+    command
 }
 
 fn show_param(

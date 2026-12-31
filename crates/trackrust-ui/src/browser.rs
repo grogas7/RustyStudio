@@ -219,7 +219,9 @@ impl Browser {
                 ui.spacing_mut().icon_spacing = 3.0;
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                 ui.checkbox(&mut self.show_folders, "Show Folders")
-                    .on_hover_text("Groups plugins by format and vendor");
+                    .on_hover_text(
+                        "Groups plugins by format and vendor, and instruments apart from effects",
+                    );
             });
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             Row::new("Favourites:")
@@ -318,22 +320,42 @@ impl Browser {
             }
             return;
         }
-        let tree = plugin_tree(plugins, &self.query);
-        if tree.is_empty() {
+        let instruments = plugin_tree(plugins, &self.query, true);
+        let effects = plugin_tree(plugins, &self.query, false);
+        if instruments.is_empty() && effects.is_empty() {
             note(ui, "No plugins found");
         }
+        const INSTRUMENTS: &str = "Instruments";
+        if !instruments.is_empty() && self.show_folder(ui, INSTRUMENTS, INSTRUMENTS, 0.0) {
+            self.show_tree(ui, instruments, INSTRUMENTS, INDENT, actions);
+        }
+        self.show_tree(ui, effects, "", 0.0, actions);
+    }
+
+    /// Shows the folders for formats, and in these the ones for vendors. `parent` is the folder that all
+    /// of them are in, if any.
+    fn show_tree(
+        &mut self,
+        ui: &mut Ui,
+        tree: Vec<FormatFolder>,
+        parent: &str,
+        indent: f32,
+        actions: &mut Vec<Action>,
+    ) {
         for format in tree {
             let name = format.format.label();
-            if !self.show_folder(ui, name, name, 0.0) {
+            let path = format!("{parent}/{name}");
+            if !self.show_folder(ui, name, &path, indent) {
                 continue;
             }
             for vendor in format.vendors {
-                let path = format!("{name}/{}", vendor.name);
-                if !self.show_folder(ui, &vendor.name, &path, INDENT) {
+                let path = format!("{path}/{}", vendor.name);
+                if !self.show_folder(ui, &vendor.name, &path, indent + INDENT) {
                     continue;
                 }
                 for plugin in vendor.plugins {
-                    self.show_plugin(ui, plugin.clone(), 2.0 * INDENT + 6.0, actions);
+                    let indent = indent + 2.0 * INDENT + 6.0;
+                    self.show_plugin(ui, plugin.clone(), indent, actions);
                 }
             }
         }
@@ -364,17 +386,18 @@ impl Browser {
         actions: &mut Vec<Action>,
     ) {
         let name = plugin.name.clone();
+        let (icon, use_it) = match plugin.is_instrument {
+            true => (icon::NOTE, "as the instrument of the selected track"),
+            false => (icon::PLUGIN, "on the selected track or bus"),
+        };
         let hint = format!(
-            "{} {}\n{}, {}\nDouble-click to load it on the selected track or bus",
+            "{} {}\n{}, {}\nDouble-click to load it {use_it}",
             plugin.name,
             plugin.version,
             plugin.format.label(),
             plugin.vendor
         );
-        let row = Row::new(&name)
-            .icon(icon::PLUGIN)
-            .indent(indent)
-            .hint(&hint);
+        let row = Row::new(&name).icon(icon).indent(indent).hint(&hint);
         self.show_item(ui, row, Item::Plugin(plugin), actions);
     }
 
@@ -635,13 +658,17 @@ struct VendorFolder<'a> {
     plugins: Vec<&'a PluginDescriptor>,
 }
 
-/// Groups the plugins that match by format and vendor, all in alphabetical order. Leaves out
-/// what would be empty.
-fn plugin_tree<'a>(plugins: &'a [PluginDescriptor], query: &str) -> Vec<FormatFolder<'a>> {
+/// Groups the plugins that match by format and vendor, all in alphabetical order: either the
+/// instruments or the effects. Leaves out what would be empty.
+fn plugin_tree<'a>(
+    plugins: &'a [PluginDescriptor],
+    query: &str,
+    instruments: bool,
+) -> Vec<FormatFolder<'a>> {
     let mut tree = Vec::new();
     for format in [PluginFormat::Vst3, PluginFormat::Clap] {
         let mut found: Vec<&PluginDescriptor> = matching_plugins(plugins, query)
-            .filter(|plugin| plugin.format == format)
+            .filter(|plugin| plugin.format == format && plugin.is_instrument == instruments)
             .collect();
         found.sort_by_key(|plugin| (vendor(plugin).to_lowercase(), plugin.name.to_lowercase()));
         let mut vendors: Vec<VendorFolder> = Vec::new();
@@ -728,7 +755,7 @@ mod tests {
     #[test]
     fn groups_plugins_by_format_and_vendor() {
         assert_eq!(
-            outline(&plugin_tree(&installed(), "")),
+            outline(&plugin_tree(&installed(), "", false)),
             [
                 "VST3 > IK Multimedia > AmpliTube 5, TONEX",
                 "VST3 > Native Instruments > Guitar Rig 7",
@@ -736,12 +763,12 @@ mod tests {
                 "CLAP > Airwindows > Airwindows Consolidated",
             ]
         );
-        assert!(plugin_tree(&[], "").is_empty());
+        assert!(plugin_tree(&[], "", false).is_empty());
     }
 
     #[test]
     fn searching_leaves_only_what_matches() {
-        let search = |query| outline(&plugin_tree(&installed(), query));
+        let search = |query| outline(&plugin_tree(&installed(), query, false));
         assert_eq!(search("AMPLI"), ["VST3 > IK Multimedia > AmpliTube 5"]);
         // By vendor, and with spaces around.
         assert_eq!(

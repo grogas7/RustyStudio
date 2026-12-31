@@ -937,6 +937,7 @@ fn is_purple(color: Color32) -> bool {
 
 mod automation_tests;
 mod input_tests;
+mod instrument_plugin_tests;
 mod instrument_tests;
 mod midi_tests;
 mod mixer_tests;
