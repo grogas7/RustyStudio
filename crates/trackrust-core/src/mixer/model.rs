@@ -25,6 +25,8 @@ pub const MAX_TRACKS: usize = 64;
 pub const MAX_BUSES: usize = 16;
 pub const MAX_SENDS_PER_TRACK: usize = 4;
 pub const MAX_SENDS_TOTAL: usize = 64;
+/// On a track or a bus.
+pub const MAX_EFFECTS_PER_STRIP: usize = 8;
 
 /// The lowest gain in decibels, which stands for silence.
 pub const SILENCE_DB: f32 = -60.0;
@@ -34,10 +36,10 @@ pub const MAX_DB: f32 = 6.020_6;
 /// The longest name of a bus, in characters.
 const MAX_NAME_LENGTH: usize = 64;
 
-/// A place for a plugin. Tracks and buses, which have a strip in the mixer, count their IDs
+/// Something with plugins. Tracks and buses, which have a strip in the mixer, count their IDs
 /// separately.
 ///
-/// The instrument of a track is a place of its own, next to that of its effect. It has no strip: as
+/// The instrument of a track is something of its own, next to the effects. It has no strip: as
 /// far as the mixer is concerned, it stands for its track.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum StripId {
@@ -45,6 +47,48 @@ pub enum StripId {
     Bus(u64),
     /// The instrument of the track with this ID.
     Instrument(u64),
+}
+
+/// Where a plugin is. It stays the same as long as the plugin is loaded, whatever happens to the others.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PluginPlace {
+    pub strip: StripId,
+    /// The [`Effect::slot`]. Always 0 for an instrument.
+    pub slot: u32,
+}
+
+impl PluginPlace {
+    pub fn new(strip: StripId, slot: u32) -> Self {
+        Self { strip, slot }
+    }
+
+    /// The track whose instrument it is, if it is one.
+    pub fn instrument_of(self) -> Option<u64> {
+        match self.strip {
+            StripId::Instrument(track_id) => Some(track_id),
+            StripId::Track(_) | StripId::Bus(_) => None,
+        }
+    }
+}
+
+/// The place of an instrument, or of the effect that comes to an empty track or bus.
+impl From<StripId> for PluginPlace {
+    fn from(strip: StripId) -> Self {
+        Self::new(strip, 0)
+    }
+}
+
+/// A plugin on a track or bus. The sound goes through all of them, one after the other.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Effect {
+    /// Tells it apart from the others on the same track or bus, and says nothing about their order: it
+    /// stays the same when they are moved. Only files have them in order, see
+    /// [`project`](crate::project).
+    pub slot: u32,
+    pub plugin: PluginRef,
+    /// Whether the sound goes past it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bypass: bool,
 }
 
 /// Adds up what tracks send to it, and goes to the master. Also known as a return.
@@ -59,8 +103,9 @@ pub struct Bus {
     pub pan: f32,
     pub mute: bool,
     pub solo: bool,
-    /// A single one for now, as on a track.
-    pub plugin: Option<PluginRef>,
+    /// In the order that the sound goes through them. At most [`MAX_EFFECTS_PER_STRIP`].
+    #[serde(default)]
+    pub effects: Vec<Effect>,
 }
 
 impl Bus {
@@ -72,7 +117,7 @@ impl Bus {
             pan: 0.0,
             mute: false,
             solo: false,
-            plugin: None,
+            effects: Vec::new(),
         }
     }
 
@@ -160,6 +205,8 @@ pub enum MixerError {
     SendExists,
     TrackNotFound,
     BusNotFound,
+    /// On a single track or bus.
+    TooManyEffects,
 }
 
 impl fmt::Display for MixerError {
@@ -177,6 +224,11 @@ impl fmt::Display for MixerError {
             Self::SendExists => write!(f, "the track already sends to this bus"),
             Self::TrackNotFound => write!(f, "the track does not exist"),
             Self::BusNotFound => write!(f, "the bus does not exist"),
+            Self::TooManyEffects => write!(
+                f,
+                "a track or bus can have at most {MAX_EFFECTS_PER_STRIP} effects. Unload one of them \
+                 first"
+            ),
         }
     }
 }
@@ -309,15 +361,142 @@ impl Arrangement {
         }
     }
 
-    /// The place for the plugin of a track or bus, or for that of an instrument. Use
-    /// [`set_instrument_plugin`](Arrangement::set_instrument_plugin) to change the latter.
-    pub fn strip_plugin_mut(&mut self, strip: StripId) -> Option<&mut Option<PluginRef>> {
+    /// The effects of a track or bus, in the order that the sound goes through them. Instruments have none
+    /// of their own.
+    pub fn effects(&self, strip: StripId) -> &[Effect] {
+        let effects = match strip {
+            StripId::Track(id) => self.track(id).map(|track| &track.effects),
+            StripId::Bus(id) => self.bus(id).map(|bus| &bus.effects),
+            StripId::Instrument(_) => None,
+        };
+        effects.map_or(&[], Vec::as_slice)
+    }
+
+    fn effects_mut(&mut self, strip: StripId) -> Option<&mut Vec<Effect>> {
         match strip {
-            StripId::Track(id) => self.track_mut(id).map(|track| &mut track.plugin),
-            StripId::Bus(id) => self.bus_mut(id).map(|bus| &mut bus.plugin),
-            StripId::Instrument(id) => self.track_mut(id).map(|track| &mut track.instrument_plugin),
+            StripId::Track(id) => self.track_mut(id).map(|track| &mut track.effects),
+            StripId::Bus(id) => self.bus_mut(id).map(|bus| &mut bus.effects),
+            StripId::Instrument(_) => None,
         }
     }
+
+    pub fn effect(&self, place: PluginPlace) -> Option<&Effect> {
+        let mut effects = self.effects(place.strip).iter();
+        effects.find(|effect| effect.slot == place.slot)
+    }
+
+    fn effect_mut(&mut self, place: PluginPlace) -> Option<&mut Effect> {
+        let mut effects = self.effects_mut(place.strip)?.iter_mut();
+        effects.find(|effect| effect.slot == place.slot)
+    }
+
+    /// Checks that there is a track or bus with room for one more effect.
+    pub fn check_new_effect(&self, strip: StripId) -> Result<(), MixerError> {
+        if self.strip_name(strip).is_none() {
+            return Err(match strip {
+                StripId::Track(_) | StripId::Instrument(_) => MixerError::TrackNotFound,
+                StripId::Bus(_) => MixerError::BusNotFound,
+            });
+        }
+        if self.effects(strip).len() >= MAX_EFFECTS_PER_STRIP {
+            return Err(MixerError::TooManyEffects);
+        }
+        Ok(())
+    }
+
+    /// Adds an effect after all others, and returns its place.
+    pub fn add_effect(
+        &mut self,
+        strip: StripId,
+        plugin: PluginRef,
+    ) -> Result<PluginPlace, MixerError> {
+        self.check_new_effect(strip)?;
+        let highest = self.effects(strip).iter().map(|effect| effect.slot).max();
+        let slot = highest.map_or(0, |slot| slot + 1);
+        if let Some(effects) = self.effects_mut(strip) {
+            effects.push(Effect {
+                slot,
+                plugin,
+                bypass: false,
+            });
+        }
+        Ok(PluginPlace::new(strip, slot))
+    }
+
+    /// Removes an effect together with the automation of its parameters.
+    pub fn remove_effect(&mut self, place: PluginPlace) -> Option<Effect> {
+        let effects = self.effects_mut(place.strip)?;
+        let index = effects
+            .iter()
+            .position(|effect| effect.slot == place.slot)?;
+        let effect = effects.remove(index);
+        self.remove_automation(|target| target.is_param_of(place));
+        Some(effect)
+    }
+
+    /// Moves an effect to another index among those of the same track or bus, or to the last one. Returns
+    /// whether that changes anything.
+    pub fn move_effect(&mut self, place: PluginPlace, index: usize) -> bool {
+        let Some(effects) = self.effects_mut(place.strip) else {
+            return false;
+        };
+        let old = effects.iter().position(|effect| effect.slot == place.slot);
+        let index = index.min(effects.len().saturating_sub(1));
+        let Some(old) = old.filter(|old| *old != index) else {
+            return false;
+        };
+        let effect = effects.remove(old);
+        effects.insert(index, effect);
+        true
+    }
+
+    /// Returns whether that changes anything.
+    pub fn set_bypass(&mut self, place: PluginPlace, bypass: bool) -> bool {
+        match self.effect_mut(place) {
+            Some(effect) => std::mem::replace(&mut effect.bypass, bypass) != bypass,
+            None => false,
+        }
+    }
+
+    /// The plugin at a place, whether it is an effect or an instrument.
+    pub fn plugin_at(&self, place: PluginPlace) -> Option<&PluginRef> {
+        match place.instrument_of() {
+            Some(track_id) => self.track(track_id)?.instrument_plugin.as_ref(),
+            None => self.effect(place).map(|effect| &effect.plugin),
+        }
+    }
+
+    /// Replaces what is known about the plugin at a place, if there is one.
+    pub fn update_plugin(&mut self, place: PluginPlace, plugin: PluginRef) {
+        let old = match place.instrument_of() {
+            Some(track_id) => self
+                .track_mut(track_id)
+                .and_then(|track| track.instrument_plugin.as_mut()),
+            None => self.effect_mut(place).map(|effect| &mut effect.plugin),
+        };
+        if let Some(old) = old {
+            *old = plugin;
+        }
+    }
+
+    /// The places of all plugins: for each track its instrument and its effects, and then those of the
+    /// buses, in the order that the sound goes through them.
+    pub fn plugin_places(&self) -> impl Iterator<Item = PluginPlace> {
+        let tracks = self.tracks.iter().flat_map(|track| {
+            let instrument = StripId::Instrument(track.id).into();
+            let instrument = track.instrument_plugin.is_some().then_some(instrument);
+            instrument
+                .into_iter()
+                .chain(places(StripId::Track(track.id), &track.effects))
+        });
+        let buses = self.buses.iter();
+        tracks.chain(buses.flat_map(|bus| places(StripId::Bus(bus.id), &bus.effects)))
+    }
+}
+
+fn places(strip: StripId, effects: &[Effect]) -> impl Iterator<Item = PluginPlace> {
+    let slots = effects.iter().map(|effect| effect.slot);
+    slots.map(move |slot| PluginPlace::new(strip, slot))
 }
 
 #[cfg(test)]
@@ -541,5 +720,76 @@ mod tests {
             audible(&arrangement),
             (vec![true, false], vec![false, false, true])
         );
+    }
+
+    fn plugin(name: &str) -> PluginRef {
+        PluginRef {
+            format: crate::plugin::PluginFormat::Clap,
+            id: name.into(),
+            name: name.into(),
+            vendor: String::new(),
+            version: String::new(),
+            path: "p".into(),
+            is_instrument: false,
+        }
+    }
+
+    #[test]
+    fn effects_are_limited_and_keep_their_slots() {
+        for strip in [StripId::Track(1), StripId::Bus(1)] {
+            let mut arrangement = arrangement(1, 1);
+            let names = |arrangement: &Arrangement| -> String {
+                let effects = arrangement.effects(strip).iter();
+                effects.map(|effect| &*effect.plugin.name).collect()
+            };
+            for (slot, name) in (0..).zip(["a", "b", "c"]) {
+                let place = arrangement.add_effect(strip, plugin(name)).unwrap();
+                assert_eq!(place, PluginPlace::new(strip, slot));
+            }
+            assert_eq!(names(&arrangement), "abc");
+            let place = |slot| PluginPlace::new(strip, slot);
+            // To a place among the others, and not beyond the last one.
+            for (slot, index, moved, expected) in [
+                (2, 0, true, "cab"),
+                (0, 1, false, "cab"),
+                (2, 99, true, "abc"),
+                (9, 0, false, "abc"),
+                (1, 0, true, "bac"),
+            ] {
+                assert_eq!(arrangement.move_effect(place(slot), index), moved);
+                assert_eq!(names(&arrangement), expected);
+            }
+            assert_eq!(arrangement.plugin_at(place(1)), Some(&plugin("b")));
+            assert_eq!(
+                arrangement.remove_effect(place(0)).unwrap().plugin.name,
+                "a"
+            );
+            assert!(arrangement.remove_effect(place(0)).is_none());
+            // The new one is no other that is still there.
+            assert_eq!(arrangement.add_effect(strip, plugin("d")), Ok(place(3)));
+            assert_eq!(names(&arrangement), "bcd");
+            assert_eq!(arrangement.plugin_places().count(), 3);
+
+            while arrangement.effects(strip).len() < MAX_EFFECTS_PER_STRIP {
+                arrangement.add_effect(strip, plugin("x")).unwrap();
+            }
+            let full = arrangement.clone();
+            let refused = arrangement.add_effect(strip, plugin("y"));
+            assert_eq!(refused, Err(MixerError::TooManyEffects));
+            assert!(
+                refused
+                    .unwrap_err()
+                    .to_string()
+                    .contains("at most 8 effects")
+            );
+            assert_eq!(arrangement, full);
+        }
+        let mut arrangement = arrangement(1, 1);
+        for (strip, error) in [
+            (StripId::Track(9), MixerError::TrackNotFound),
+            (StripId::Bus(9), MixerError::BusNotFound),
+        ] {
+            assert_eq!(arrangement.add_effect(strip, plugin("a")), Err(error));
+        }
     }
 }

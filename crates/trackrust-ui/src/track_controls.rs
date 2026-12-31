@@ -1,12 +1,10 @@
 //! The controls of a track in its row. At the right end: plugin, instrument, pan, gain, level, mute, solo
 //! and automation. Below its name: whether it is armed, and for what. The [mixer](crate::mixer) consists
-//! of the same controls.
+//! of the same controls. The chips with the effects are in [`effect_chips`](crate::effect_chips).
 
-use egui::text::LayoutJob;
 use egui::{
-    Align2, Button, Color32, CursorIcon, DragValue, FontId, Id, Popup, Rangef, Rect, Response,
-    Role, ScrollArea, Sense, Shape, Stroke, StrokeKind, Ui, UiBuilder, WidgetInfo, accesskit, pos2,
-    vec2,
+    Align2, Color32, CursorIcon, DragValue, FontId, Id, Popup, Rangef, Rect, Response, Role, Sense,
+    Shape, Stroke, StrokeKind, Ui, UiBuilder, WidgetInfo, accesskit, pos2, vec2,
 };
 use trackrust_core::arrangement::{MAX_GAIN, MIN_TRACK_HEIGHT, Track};
 use trackrust_core::automation::AutomationTarget;
@@ -14,10 +12,10 @@ use trackrust_core::input::InputSource;
 use trackrust_core::instrument::{InstrumentKind, Sample};
 use trackrust_core::message::AudioCommand;
 use trackrust_core::mixer::{MAX_DB, SILENCE_DB, StripId, db_to_gain, gain_to_db};
-use trackrust_core::plugin::{EditorState, PluginDescriptor};
 
 use crate::action::Action;
 use crate::app::ViewState;
+use crate::effect_chips;
 use crate::icons;
 use crate::instrument_panel::choose_instrument;
 use crate::theme::{self, colors};
@@ -109,14 +107,18 @@ pub(crate) fn show(
         more_toggles,
     } = Columns::new(rect.with_max_y(rect.bottom().min(rect.top() + MAX_HEIGHT)));
     let id = Id::unique("track controls").with(track.id);
-    let (plugin, instrument) = plugin.split_top_bottom_at_fraction(0.5);
-    let plugin = plugin.with_max_y(plugin.bottom() - 1.0);
-    let instrument = instrument.with_min_y(instrument.top() + 1.0);
+    // Unlike the rest, the chips make use of all the room there is, because there can be many of them.
+    let chips = plugin.with_max_y(rect.bottom() - MARGIN);
+    let (effects, instrument) = effect_chips::split(chips, plugin.height(), track.effects.len());
+    let (instrument, add) = effect_chips::with_add_button(instrument, &track.effects);
 
-    let name = track.plugin.as_ref().map(|plugin| &*plugin.name);
-    let chip = id.with("plugin");
-    let mut request =
-        plugin_chip(ui, plugin, chip, view, strip, &track.name, name).map(Request::Do);
+    let chip = id.with("effects");
+    let action = effect_chips::show(ui, effects, chip, view, strip, &track.name);
+    let mut request = action.map(Request::Do);
+    if let Some(add) = add {
+        let action = effect_chips::add_button(ui, add, id.with("add effect"), view, strip);
+        request = action.map(Request::Do).or(request);
+    }
     let id_of_chip = id.with("instrument");
     if instrument_chip(ui, instrument, id_of_chip, view, track, commands) {
         request = Some(Request::ShowInstrument);
@@ -176,6 +178,11 @@ pub(crate) fn show(
         speaker(ui, loudspeaker, id, "track", audible, track.mute);
     }
     request
+}
+
+/// How high a row has to be for all effects of a track.
+pub(crate) fn height_for_effects(track: &Track) -> f32 {
+    effect_chips::height(track.effects.len()) + 2.0 * MARGIN
 }
 
 /// The buttons of [`show_name_and_input`].
@@ -305,127 +312,6 @@ pub(crate) fn speaker(ui: &Ui, rect: Rect, id: Id, kind: &str, audible: bool, mu
         (false, false) => format!("Silent because another {kind} is soloed"),
     };
     ui.interact(rect, id, Sense::hover()).on_hover_text(hint);
-}
-
-/// Shows the name of the plugin of the track or bus with the name `owner`, if there is one. A click
-/// opens its window, and a right click a menu with the rest. Without a plugin, a click opens a menu
-/// to choose one.
-pub(crate) fn plugin_chip(
-    ui: &Ui,
-    rect: Rect,
-    id: Id,
-    view: &ViewState,
-    strip: StripId,
-    owner: &str,
-    plugin: Option<&str>,
-) -> Option<Action> {
-    let response = paint_plugin_chip(ui, rect, id, owner, plugin);
-    if view.has_automated_params(strip) {
-        mark_automated(ui, rect);
-    }
-    if plugin.is_none() {
-        let mut action = response.clicked().then_some(Action::Select(strip));
-        Popup::menu(&response)
-            .id(id.with("menu"))
-            .style(theme::menu_style)
-            .show(|ui| {
-                if let Some(plugin) = choose_plugin(ui, view) {
-                    action = Some(Action::LoadPluginOn(strip, plugin));
-                }
-            });
-        response.on_hover_text("Choose a plugin");
-        return action;
-    }
-
-    let mut action = response.clicked().then_some(Action::OpenPlugin(strip));
-    let loaded = view.loaded_plugins.get(&strip);
-    let has_editor = loaded.is_some_and(|plugin| plugin.editor != EditorState::Unavailable);
-    response.context_menu(|ui| {
-        let open = Button::new("Open Editor");
-        if ui.add_enabled(has_editor, open).clicked() {
-            action = Some(Action::OpenPlugin(strip));
-        }
-        if ui.button("Show Parameters").clicked() {
-            action = Some(Action::ShowPluginParams(strip));
-        }
-        ui.separator();
-        if ui.button("Unload Plugin").clicked() {
-            action = Some(Action::UnloadPlugin(strip));
-        }
-    });
-    response.on_hover_text(if has_editor {
-        "Open the window of this plugin. Right-click for more."
-    } else {
-        "Show the parameters of this plugin. Right-click for more."
-    });
-    action
-}
-
-/// Lists the installed effects. Returns one if the user chooses it.
-fn choose_plugin(ui: &mut Ui, view: &ViewState) -> Option<PluginDescriptor> {
-    ui.set_min_width(190.0);
-    let mut plugins = view.plugins_of_kind(false);
-    if plugins.is_empty() {
-        ui.weak(match view.scan {
-            Some(_) => "Still scanning for plugins",
-            None => "No plugins found",
-        });
-        return None;
-    }
-    if view.device.is_none() {
-        ui.weak("Plugins need an audio device");
-        return None;
-    }
-    plugins.sort_by_key(|plugin| plugin.name.to_lowercase());
-    let mut chosen = None;
-    ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-        for plugin in plugins {
-            // Some plugins are there in both formats.
-            let button = Button::new(&plugin.name).shortcut_text(plugin.format.label());
-            if ui
-                .add(button)
-                .on_hover_text(format!("{} {}", plugin.vendor, plugin.version))
-                .clicked()
-            {
-                chosen = Some(plugin.clone());
-            }
-        }
-    });
-    if chosen.is_some() {
-        ui.close();
-    }
-    chosen
-}
-
-fn paint_plugin_chip(ui: &Ui, rect: Rect, id: Id, owner: &str, plugin: Option<&str>) -> Response {
-    let response = ui.interact(rect, id, Sense::click());
-    response.widget_info(|| {
-        let label = format!("Plugin of {owner}: {}", plugin.unwrap_or("None"));
-        WidgetInfo::labeled(Role::Button, true, label)
-    });
-    let (fill, text) = match plugin {
-        Some(_) => (colors().raised, colors().strong_text),
-        None => (colors().lane, colors().weak_text),
-    };
-    let stroke = if response.hovered() || response.has_focus() {
-        Stroke::new(1.0, colors().accent)
-    } else {
-        Stroke::new(1.0, colors().raised)
-    };
-    let painter = ui.painter();
-    painter.rect(rect, 6.0, fill, stroke, StrokeKind::Inside);
-    let name = plugin.unwrap_or("None").to_owned();
-    let font = FontId::proportional(11.5_f32.min(rect.height() * 0.9));
-    let mut job = LayoutJob::simple(name, font, text, rect.width() - 10.0);
-    // Ends with dots if there is not enough room, such as in the mixer.
-    job.wrap.max_rows = (rect.height() / 15.0).max(1.0) as usize;
-    job.wrap.break_anywhere = job.wrap.max_rows == 1;
-    let galley = painter.layout_job(job);
-    let position = Align2::CENTER_CENTER.anchor_size(rect.center(), galley.size());
-    painter
-        .with_clip_rect(rect.intersect(painter.clip_rect()))
-        .galley(position.min, galley, text);
-    response
 }
 
 /// Shows the instrument of a track. Without one, a click opens a menu to choose one. Otherwise this

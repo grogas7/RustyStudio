@@ -77,7 +77,7 @@ impl Window {
 /// The only edit that was sent. Selecting a track does not count.
 #[track_caller]
 pub(super) fn edit(mut commands: Vec<AudioCommand>) -> EditCommand {
-    commands.retain(|command| !matches!(command, AudioCommand::SelectStrip { .. }));
+    commands.retain(|command| !matches!(command, AudioCommand::SelectPlugin { .. }));
     match &commands[..] {
         [AudioCommand::Edit(edit)] => edit.clone(),
         _ => panic!("{commands:?}"),
@@ -115,7 +115,8 @@ fn the_a_button_shows_and_hides_the_lane() {
     window.click("Hide Automation");
     assert!(!window.shows(HINT));
     // All of this only matters to the UI, apart from the selected track.
-    let is_selection = |command: &AudioCommand| matches!(command, AudioCommand::SelectStrip { .. });
+    let is_selection =
+        |command: &AudioCommand| matches!(command, AudioCommand::SelectPlugin { .. });
     assert!(window.carry_out().iter().all(is_selection));
 }
 
@@ -348,7 +349,9 @@ fn every_parameter_can_be_chosen() {
     let arrangement = &mut window.arrangement;
     arrangement.add_bus(1, "Reverb").unwrap();
     arrangement.add_send(1, 1).unwrap();
-    arrangement.tracks[0].plugin = Some(plugins[0].clone());
+    arrangement
+        .add_effect(StripId::Track(1), plugins[0].clone())
+        .unwrap();
     window.report();
     let param = |id, name: &str, max, stepped| ParamInfo {
         id,
@@ -362,7 +365,7 @@ fn every_parameter_can_be_chosen() {
     window
         .events
         .send(AudioEvent::PluginLoaded {
-            strip: StripId::Track(1),
+            place: StripId::Track(1).into(),
             descriptor: plugins[0].clone(),
             params: vec![
                 param(7, "Drive", 1.0, false),
@@ -415,7 +418,7 @@ fn every_parameter_can_be_chosen() {
 
     // The window of the plugin leads to the lane as well.
     window.press_a(1);
-    window.app.show_plugin_params(StripId::Track(1));
+    window.app.show_plugin_params(StripId::Track(1).into());
     window.frame(Vec::new());
     window.frame(Vec::new());
     let drive_row = window.find("Drive").y;

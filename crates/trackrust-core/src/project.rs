@@ -6,12 +6,12 @@
 //!
 //! ```text
 //! (
-//!     format_version: 1,
+//!     format_version: 2,
 //!     app_version: "0.1.0",
 //!     saved_at: 1767000000,
 //!     midi_input: None,
 //!     arrangement: (bpm: 120.0, time_sig: (4, 4), tracks: [...], clips: [...], ...),
-//!     plugin_states: [(strip: Track(1), state_method: NativeState, state: "...", params: [])],
+//!     plugin_states: [(strip: Track(1), slot: 0, state_method: NativeState, state: "...", params: [])],
 //! )
 //! ```
 //!
@@ -32,6 +32,13 @@
 //!
 //! `format_version` goes up whenever the meaning of a file changes. Older versions of the program
 //! refuse to open it then. Newer versions convert older files, see `migrate`.
+//!
+//! Version 2 came with several effects on a track or bus. Until then, each had a single `plugin`, which
+//! becomes the first of its `effects`. Older versions of the program would have ignored all of them.
+//!
+//! While the program runs, an effect keeps its slot whatever happens to the others. In a file, the slots
+//! are 0, 1, 2 and so on, in the order of the effects. The states of plugins and the targets of automation
+//! refer to them.
 //!
 //! Plugins that are instruments have their states in the same list as effects, with the place
 //! `Instrument(1)` for the first track.
@@ -64,17 +71,21 @@ use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
 use serde_derive::{Deserialize, Serialize};
 
+use crate::arrangement::PluginRef;
 use crate::arrangement::{Arrangement, Clip, ClipRef, MAX_BPM, MIN_BPM};
-use crate::automation::{MAX_AUTOMATION_LANES, MAX_POINTS_PER_LANE};
+use crate::automation::{AutomationTarget, MAX_AUTOMATION_LANES, MAX_POINTS_PER_LANE};
 use crate::files::{path_inside, to_ron, unix_time, without_mark, write_atomically};
 use crate::input::InputSource;
 use crate::instrument::{InstrumentKind, SamplerSettings, SynthParams};
 use crate::midi::{MAX_NOTES_PER_CLIP, MidiNote};
-use crate::mixer::{MAX_BUSES, MAX_SENDS_PER_TRACK, MAX_SENDS_TOTAL, MAX_TRACKS, StripId};
+use crate::mixer::{
+    Effect, MAX_BUSES, MAX_EFFECTS_PER_STRIP, MAX_SENDS_PER_TRACK, MAX_SENDS_TOTAL, MAX_TRACKS,
+    PluginPlace, StripId,
+};
 use crate::plugin::{ParamInfo, PluginState, PluginStateData};
 
 /// The version of the format that this program writes.
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: u32 = 2;
 
 /// How the names of project files end, without the dot.
 pub const PROJECT_EXTENSION: &str = "trackrust";
@@ -98,10 +109,13 @@ pub struct Project {
     pub plugin_states: Vec<SavedPluginState>,
 }
 
-/// The state of the plugin on a track or bus, or of one that is an instrument.
+/// The state of an effect, or of a plugin that is an instrument.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SavedPluginState {
     pub strip: StripId,
+    /// See [`Effect::slot`]. Always 0 for an instrument.
+    #[serde(default)]
+    pub slot: u32,
     pub state_method: StateMethod,
     /// What the plugin itself has saved, as Base64. Empty for [`StateMethod::ParameterSnapshot`].
     pub state: String,
@@ -181,6 +195,7 @@ impl Project {
             let next = sources.len() as u64 + 1;
             clip.source_id = *sources.entry(clip.source_id).or_insert(next);
         }
+        project.number_effects();
         if let Some(folder) = path.parent() {
             for path in audio_paths(&mut project.arrangement) {
                 if let Some(inside) = path_inside(path, folder) {
@@ -215,8 +230,40 @@ impl Project {
         Ok(project)
     }
 
-    pub fn plugin_state(&self, strip: StripId) -> Option<&SavedPluginState> {
-        self.plugin_states.iter().find(|saved| saved.strip == strip)
+    pub fn plugin_state(&self, place: impl Into<PluginPlace>) -> Option<&SavedPluginState> {
+        let place = place.into();
+        self.plugin_states
+            .iter()
+            .find(|saved| saved.place() == place)
+    }
+
+    /// Gives all effects slots that are their indices, together with everything that refers to them.
+    fn number_effects(&mut self) {
+        let arrangement = &mut self.arrangement;
+        let tracks = arrangement.tracks.iter_mut();
+        let tracks = tracks.map(|track| (StripId::Track(track.id), &mut track.effects));
+        let buses = arrangement.buses.iter_mut();
+        let buses = buses.map(|bus| (StripId::Bus(bus.id), &mut bus.effects));
+        let mut numbers = BTreeMap::new();
+        for (strip, effects) in tracks.chain(buses) {
+            for (index, effect) in (0..).zip(effects) {
+                numbers.insert(PluginPlace::new(strip, effect.slot), index);
+                effect.slot = index;
+            }
+        }
+        let number = |place: PluginPlace| {
+            let slot = numbers.get(&place).copied().unwrap_or(place.slot);
+            PluginPlace { slot, ..place }
+        };
+        for saved in &mut self.plugin_states {
+            saved.slot = number(saved.place()).slot;
+        }
+        arrangement.change_automation_targets(|target| {
+            Some(match target.plugin_param() {
+                Some((place, param_id)) => AutomationTarget::param(number(place), param_id),
+                None => target,
+            })
+        });
     }
 }
 
@@ -253,15 +300,17 @@ fn version_of(text: &str) -> Result<u32, ProjectError> {
 /// Reads a file of any known version as if it had the current one.
 fn migrate(text: &str, version: u32) -> Result<Project, ProjectError> {
     match version {
-        // When the format changes, `FORMAT_VERSION` goes up and the new number takes the place of
-        // this one. The old number gets an arm of its own, which reads the file into a copy of the
-        // old structs and converts them.
-        FORMAT_VERSION => {
+        // When the format changes, `FORMAT_VERSION` goes up. The old number gets an arm of its own, which
+        // reads what is different from a copy of the old structs and converts it.
+        FORMAT_VERSION => from_ron(text),
+        1 => {
             let mut project: Project = from_ron(text)?;
             add_input_sources(&mut project.arrangement, text)?;
             if is_older(&project.app_version, (0, 4)) {
                 replace_missing_sources(&mut project.arrangement);
             }
+            add_effects(&mut project.arrangement, text)?;
+            project.format_version = FORMAT_VERSION;
             Ok(project)
         }
         0 => Err(ProjectError::Damaged("there is no version 0".into())),
@@ -271,6 +320,43 @@ fn migrate(text: &str, version: u32) -> Result<Project, ProjectError> {
 
 fn from_ron<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, ProjectError> {
     ron::from_str(text).map_err(|error| ProjectError::Damaged(error.to_string()))
+}
+
+/// Makes an effect of the only plugin that a track or bus could have in version 1. What refers to it has no
+/// slot, which stands for the first one.
+fn add_effects(arrangement: &mut Arrangement, text: &str) -> Result<(), ProjectError> {
+    /// All other fields are ignored.
+    #[derive(Deserialize)]
+    struct Plugins {
+        arrangement: Strips,
+    }
+    #[derive(Deserialize)]
+    struct Strips {
+        tracks: Vec<Strip>,
+        buses: Vec<Strip>,
+    }
+    #[derive(Deserialize)]
+    struct Strip {
+        plugin: Option<PluginRef>,
+    }
+    let effects = |strip: Strip| {
+        let effect = strip.plugin.map(|plugin| Effect {
+            slot: 0,
+            plugin,
+            bypass: false,
+        });
+        effect.into_iter().collect()
+    };
+    let Plugins {
+        arrangement: Strips { tracks, buses },
+    } = from_ron(text)?;
+    for (track, strip) in arrangement.tracks.iter_mut().zip(tracks) {
+        track.effects = effects(strip);
+    }
+    for (bus, strip) in arrangement.buses.iter_mut().zip(buses) {
+        bus.effects = effects(strip);
+    }
+    Ok(())
 }
 
 /// Gives a source to the tracks of files that do not have any yet. Until version 0.1.1, there was
@@ -432,6 +518,13 @@ fn check_mixer(arrangement: &Arrangement) -> Result<(), String> {
             && sends().all(|bus_id| arrangement.bus(bus_id).is_some());
         check(is_valid, "a send")?;
     }
+    let tracks = tracks.iter().map(|track| &track.effects);
+    for effects in tracks.chain(buses.iter().map(|bus| &bus.effects)) {
+        let is_valid = effects.len() <= MAX_EFFECTS_PER_STRIP
+            && all_different(effects.iter().map(|effect| effect.slot))
+            && effects.iter().all(|effect| effect.slot < u32::MAX / 2);
+        check(is_valid, "an effect")?;
+    }
     Ok(())
 }
 
@@ -477,7 +570,8 @@ fn check_automation(arrangement: &Arrangement) -> Result<(), String> {
 }
 
 impl SavedPluginState {
-    pub fn new(strip: StripId, state: &PluginState) -> Self {
+    pub fn new(place: impl Into<PluginPlace>, state: &PluginState) -> Self {
+        let place = place.into();
         let (state_method, text, params) = match &state.data {
             PluginStateData::Native(data) => (
                 StateMethod::NativeState,
@@ -495,12 +589,17 @@ impl SavedPluginState {
             }
         };
         Self {
-            strip,
+            strip: place.strip,
+            slot: place.slot,
             state_method,
             state: text,
             params,
             param_ids: Vec::new(),
         }
+    }
+
+    pub fn place(&self) -> PluginPlace {
+        PluginPlace::new(self.strip, self.slot)
     }
 
     /// Adds the IDs of the parameters that are saved, and of those at the places that are `automated`.

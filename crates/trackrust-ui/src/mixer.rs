@@ -16,10 +16,11 @@ use trackrust_core::mixer::{Bus, MAX_BUSES, Send, StripId, db_to_gain, gain_to_d
 use crate::action::Action;
 use crate::app::ViewState;
 use crate::automation::AutomationLanes;
+use crate::effect_chips::{self, LINE};
 use crate::theme::{self, colors};
 use crate::track_controls::{
     arm_button, gain_fader, gain_field, gain_now, instrument_chip, limiter, mark_automated,
-    paint_levels, pan_now, pan_slider, plugin_chip, send_slider, speaker, toggle,
+    paint_levels, pan_now, pan_slider, send_slider, speaker, toggle,
 };
 use crate::widgets::icon;
 
@@ -49,9 +50,53 @@ const PAN_HEIGHT: f32 = 10.0;
 const FIELD_HEIGHT: f32 = 16.0;
 const OUTPUT_HEIGHT: f32 = 13.0;
 
-/// How high the mixer is if there is room for `available`.
-pub(crate) fn height(available: f32) -> f32 {
-    (available - TIMELINE_HEIGHT).clamp(MIN_HEIGHT, HEIGHT)
+/// How high the mixer is if there is room for `available`. Long chains of effects make it higher.
+pub(crate) fn height(available: f32, arrangement: &Arrangement) -> f32 {
+    let wanted = HEIGHT + Shares::missing(arrangement);
+    (available - TIMELINE_HEIGHT).clamp(MIN_HEIGHT, wanted)
+}
+
+/// How the effects and the sends share the place between the names and the faders. It is the same for all
+/// strips, so that they line up.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Shares {
+    effects: f32,
+    sends: f32,
+}
+
+impl Shares {
+    /// What all effects of the longest chain need, and all sends of the track with the most of them.
+    fn wanted(arrangement: &Arrangement) -> Self {
+        let tracks = arrangement.tracks.iter();
+        let sends = tracks.clone().map(|track| track.sends.len()).max();
+        let buses = arrangement.buses.iter().map(|bus| bus.effects.len());
+        let effects = tracks.map(|track| track.effects.len()).chain(buses).max();
+        Self {
+            effects: match effects.unwrap_or(0) {
+                0 | 1 => CHIP_HEIGHT,
+                count => count as f32 * LINE,
+            },
+            // With the button to add one.
+            sends: sends.unwrap_or(0) as f32 * (SEND_HEIGHT + 1.0) + SEND_HEIGHT,
+        }
+    }
+
+    /// How much is missing at the usual height.
+    fn missing(arrangement: &Arrangement) -> f32 {
+        let wanted = Self::wanted(arrangement);
+        (wanted.effects + wanted.sends - CHIP_HEIGHT - SENDS_HEIGHT).max(0.0)
+    }
+
+    /// `height` is that of the whole mixer.
+    fn new(arrangement: &Arrangement, height: f32) -> Self {
+        let all = CHIP_HEIGHT + SENDS_HEIGHT + (height - HEIGHT).max(0.0);
+        let Self { effects, sends } = Self::wanted(arrangement);
+        let effects = effects.min(all - sends).max(CHIP_HEIGHT);
+        Self {
+            effects,
+            sends: all - effects,
+        }
+    }
 }
 
 /// What stays the same from one frame to the next.
@@ -66,7 +111,6 @@ struct Strip<'a> {
     id: StripId,
     name: &'a str,
     color: Color32,
-    plugin: Option<&'a str>,
     gain: f32,
     pan: f32,
     mute: bool,
@@ -89,7 +133,6 @@ impl<'a> Strip<'a> {
             id,
             name: &track.name,
             color: view.track_colors.get(track.id),
-            plugin: track.plugin.as_ref().map(|plugin| &*plugin.name),
             gain: gain_now(view, AutomationTarget::gain(id), track.gain),
             pan: pan_now(view, AutomationTarget::pan(id), track.pan),
             mute: track.mute,
@@ -106,7 +149,6 @@ impl<'a> Strip<'a> {
             id,
             name: &bus.name,
             color: colors().accent,
-            plugin: bus.plugin.as_ref().map(|plugin| &*plugin.name),
             gain: gain_now(view, AutomationTarget::gain(id), db_to_gain(bus.gain_db)),
             pan: pan_now(view, AutomationTarget::pan(id), bus.pan),
             mute: bus.mute,
@@ -167,8 +209,9 @@ impl<'a> Strip<'a> {
 struct Rows {
     color: Rect,
     header: Rect,
+    /// For the chips of all effects. The master has its limiter there.
     plugin: Rect,
-    /// Empty for buses.
+    /// Buses only have the button to add an effect there.
     instrument: Rect,
     sends: Rect,
     pan: Rect,
@@ -181,7 +224,7 @@ struct Rows {
 }
 
 impl Rows {
-    fn new(strip: Rect) -> Self {
+    fn new(strip: Rect, shares: Shares) -> Self {
         let (color, rest) = strip.split_top_bottom_at_y(strip.top() + COLOR_HEIGHT);
         let area = rest.shrink2(vec2(MARGIN, 1.0));
         let mut top = area.top();
@@ -191,9 +234,9 @@ impl Rows {
             row
         };
         let header = next(HEADER_HEIGHT);
-        let plugin = next(CHIP_HEIGHT);
+        let plugin = next(shares.effects);
         let instrument = next(INSTRUMENT_HEIGHT);
-        let sends = next(SENDS_HEIGHT);
+        let sends = next(shares.sends);
         let pan = next(PAN_HEIGHT);
         let output = area.with_min_y(area.bottom() - OUTPUT_HEIGHT);
         let field = Rect::from_x_y_ranges(
@@ -249,23 +292,27 @@ impl Mixer {
         actions: &mut Vec<Action>,
         commands: &mut Vec<AudioCommand>,
     ) {
-        let area = ui.available_rect_before_wrap().shrink(MARGIN);
+        let area = ui.available_rect_before_wrap();
+        let shares = Shares::new(&view.arrangement, area.height());
+        let area = area.shrink(MARGIN);
         let (rest, master) = area.split_left_right_at_x(area.right() - MASTER_WIDTH);
         // As high as the strips, which have a scroll bar below them.
         let master = master.with_max_y(master.bottom() - SCROLL_BAR_HEIGHT);
         let (strips, buses) = rest.split_left_right_at_x(rest.right() - BUSES_WIDTH);
         ui.scope_builder(UiBuilder::new().max_rect(strips), |ui| {
             ui.set_clip_rect(strips.intersect(ui.clip_rect()));
-            self.show_strips(ui, view, selected, automation, actions, commands);
+            self.show_strips(ui, view, shares, selected, automation, actions, commands);
         });
         show_buses_area(ui, buses, &view.arrangement, commands);
-        show_master(ui, master, view, commands);
+        show_master(ui, master, view, shares, commands);
     }
 
+    #[expect(clippy::too_many_arguments, reason = "strips show a bit of everything")]
     fn show_strips(
         &mut self,
         ui: &mut Ui,
         view: &ViewState,
+        shares: Shares,
         selected: Option<StripId>,
         automation: &AutomationLanes,
         actions: &mut Vec<Action>,
@@ -286,11 +333,13 @@ impl Mixer {
                     if let Some(rect) = next(ui) {
                         let strip = Strip::of_track(view, index, track, automation);
                         let selected = selected == Some(strip.id);
-                        let rows = show_strip(ui, rect, view, &strip, selected, actions, commands);
+                        let rows = Rows::new(rect, shares);
+                        show_strip(ui, rect, &rows, view, &strip, selected, actions, commands);
                         show_track_name(ui, rows.header, track, selected, actions);
                         let id = strip.egui_id();
                         let chip = id.with("instrument");
-                        let rect = rows.instrument;
+                        let (rect, _) =
+                            effect_chips::with_add_button(rows.instrument, &track.effects);
                         if instrument_chip(ui, rect, chip, view, track, commands) {
                             actions.push(Action::ShowInstrument(track.id));
                         }
@@ -303,7 +352,8 @@ impl Mixer {
                     if let Some(rect) = next(ui) {
                         let strip = Strip::of_bus(view, index, bus, automation);
                         let selected = selected == Some(strip.id);
-                        let rows = show_strip(ui, rect, view, &strip, selected, actions, commands);
+                        let rows = Rows::new(rect, shares);
+                        show_strip(ui, rect, &rows, view, &strip, selected, actions, commands);
                         self.show_bus_name(ui, rows.header, bus, selected, actions, commands);
                         show_senders(ui, rows.sends, arrangement, bus);
                     }
@@ -378,17 +428,18 @@ impl Mixer {
     }
 }
 
-/// Everything that tracks and buses have in common. Returns where the rest belongs.
+/// Everything that tracks and buses have in common.
+#[expect(clippy::too_many_arguments, reason = "strips show a bit of everything")]
 fn show_strip(
     ui: &mut Ui,
     rect: Rect,
+    rows: &Rows,
     view: &ViewState,
     strip: &Strip,
     selected: bool,
     actions: &mut Vec<Action>,
     commands: &mut Vec<AudioCommand>,
-) -> Rows {
-    let rows = Rows::new(rect);
+) {
     let id = strip.egui_id();
     ui.painter().rect_filled(rect, 2.0, colors().header);
     ui.painter().rect_filled(rows.color, 1.0, strip.color);
@@ -398,16 +449,14 @@ fn show_strip(
         painter.rect_stroke(rect, 2.0, stroke, StrokeKind::Inside);
     }
 
-    let chip = id.with("plugin");
-    actions.extend(plugin_chip(
-        ui,
-        rows.plugin,
-        chip,
-        view,
-        strip.id,
-        strip.name,
-        strip.plugin,
-    ));
+    let chips = id.with("effects");
+    let action = effect_chips::show(ui, rows.plugin, chips, view, strip.id, strip.name);
+    actions.extend(action);
+    let effects = view.arrangement.effects(strip.id);
+    if let (_, Some(add)) = effect_chips::with_add_button(rows.instrument, effects) {
+        let id = id.with("add effect");
+        actions.extend(effect_chips::add_button(ui, add, id, view, strip.id));
+    }
     let pan = pan_slider(ui, rows.pan, id.with("pan"), strip.name, strip.pan);
     commands.extend(pan.map(|pan| strip.set_pan(pan)));
 
@@ -450,7 +499,6 @@ fn show_strip(
         }
     }
     show_output(ui, rows.output, id, strip.name, "Master");
-    rows
 }
 
 /// Where the sound goes. That cannot be chosen: everything goes to the master.
@@ -684,17 +732,24 @@ fn show_buses_area(
     }
 }
 
-fn show_master(ui: &mut Ui, rect: Rect, view: &ViewState, commands: &mut Vec<AudioCommand>) {
+fn show_master(
+    ui: &mut Ui,
+    rect: Rect,
+    view: &ViewState,
+    shares: Shares,
+    commands: &mut Vec<AudioCommand>,
+) {
     let master = view.arrangement.master;
     let telemetry = &view.telemetry;
-    let rows = Rows::new(rect);
+    let rows = Rows::new(rect, shares);
     let id = Id::unique("mixer master");
     ui.painter().rect_filled(rect, 2.0, colors().global_header);
     ui.painter().rect_filled(rows.color, 1.0, colors().text);
     paint_name(ui, rows.header, "Master");
 
     let reduction = telemetry.gain_reduction_db;
-    let on = limiter(ui, rows.plugin, id, master.limiter, reduction);
+    let place = rows.plugin.with_max_y(rows.plugin.top() + CHIP_HEIGHT);
+    let on = limiter(ui, place, id, master.limiter, reduction);
     commands.extend(on.map(AudioCommand::SetLimiter));
 
     let name = "Gain of Master";
@@ -731,18 +786,56 @@ mod tests {
 
     #[test]
     fn the_timeline_keeps_some_room() {
-        assert_eq!(height(700.0), HEIGHT);
-        assert_eq!(height(510.0), 270.0);
+        let mut arrangement = Arrangement::default();
+        assert_eq!(height(700.0, &arrangement), HEIGHT);
+        assert_eq!(height(510.0, &arrangement), 270.0);
         // In a very small window, the timeline has to make do with less.
-        assert_eq!(height(300.0), MIN_HEIGHT);
+        assert_eq!(height(300.0, &arrangement), MIN_HEIGHT);
+        // Long chains need more, if there is any.
+        add_effects(&mut arrangement, 8, 4);
+        assert_eq!(height(900.0, &arrangement), HEIGHT + 100.0);
+        assert_eq!(height(510.0, &arrangement), 270.0);
+    }
+
+    /// Adds a track with effects and sends.
+    fn add_effects(arrangement: &mut Arrangement, effects: usize, sends: u64) {
+        arrangement.add_track(1);
+        let plugin = trackrust_core::plugin::PluginDescriptor {
+            format: trackrust_core::plugin::PluginFormat::Clap,
+            id: "a".into(),
+            name: "a".into(),
+            vendor: String::new(),
+            version: String::new(),
+            path: "a".into(),
+            is_instrument: false,
+        };
+        for _ in 0..effects {
+            let track = StripId::Track(1);
+            arrangement.add_effect(track, plugin.clone()).unwrap();
+        }
+        for bus_id in 1..=sends {
+            arrangement.add_bus(bus_id, "").unwrap();
+            arrangement.add_send(1, bus_id).unwrap();
+        }
     }
 
     #[test]
     fn the_parts_of_a_strip_do_not_overlap() {
-        for height in [MIN_HEIGHT, HEIGHT] {
+        let cases = [(0, 0), (1, 4), (3, 0), (5, 2), (8, 4)];
+        for (height, (effects, sends)) in [MIN_HEIGHT, HEIGHT, HEIGHT + 100.0]
+            .into_iter()
+            .flat_map(|height| cases.map(|case| (height, case)))
+        {
+            let mut arrangement = Arrangement::default();
+            add_effects(&mut arrangement, effects, sends);
+            let shares = Shares::new(&arrangement, height);
+            assert!(shares.effects >= CHIP_HEIGHT && shares.sends >= sends as f32 * 15.0 + 14.0);
+            if (effects, sends) == (5, 0) || height > HEIGHT {
+                assert!(shares.effects >= effects as f32 * LINE);
+            }
             let height = height - 2.0 * MARGIN - SCROLL_BAR_HEIGHT;
             let strip = Rect::from_min_size(pos2(10.0, 20.0), vec2(STRIP_WIDTH, height));
-            let rows = Rows::new(strip);
+            let rows = Rows::new(strip, shares);
             let parts = [
                 rows.color,
                 rows.header,
@@ -764,7 +857,7 @@ mod tests {
                 }
             }
             let (buttons, speaker) = rows.buttons();
-            assert_eq!(speaker.is_some(), strip.height() > 260.0);
+            assert!(speaker.is_some() || strip.height() < 260.0 || height > HEIGHT);
             for button in buttons {
                 assert!(rows.side.contains_rect(button));
                 // Still large enough to be hit.

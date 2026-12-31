@@ -66,8 +66,8 @@ fn there_is_always_a_selected_track() {
     app.receive();
     assert_eq!(app.selected_track, None);
     let sent: Vec<_> = receiver.try_iter().collect();
-    let select = |track_id| AudioCommand::SelectStrip {
-        strip: StripId::Track(track_id),
+    let select = |track_id| AudioCommand::SelectPlugin {
+        place: StripId::Track(track_id).into(),
     };
     assert_eq!(sent, [select(1), select(3), select(2)]);
 }
@@ -171,7 +171,7 @@ fn parameters_follow_the_audio_thread() {
     let strips = [StripId::Track(1), StripId::Bus(1)];
     for strip in strips {
         view.apply(AudioEvent::PluginLoaded {
-            strip,
+            place: strip.into(),
             descriptor: descriptor.clone(),
             params: vec![param(1, 0.1), param(2, 0.2)],
             editor: EditorState::Closed,
@@ -179,16 +179,18 @@ fn parameters_follow_the_audio_thread() {
         });
     }
     view.telemetry.params = ParamSnapshot::new([0.7]);
-    view.telemetry.plugin_strip = Some(StripId::Bus(1));
+    view.telemetry.plugin_place = Some(StripId::Bus(1).into());
     view.update_params();
-    let current = |view: &ViewState, strip| {
-        let params = &view.loaded_plugins[&strip].params;
+    let current = |view: &ViewState, place: PluginPlace| {
+        let params = &view.loaded_plugins[&place].params;
         (params[0].current, params[1].current)
     };
-    assert_eq!(current(&view, strips[0]), (0.1, 0.2));
-    assert_eq!(current(&view, strips[1]), (0.7, 0.2));
+    assert_eq!(current(&view, strips[0].into()), (0.1, 0.2));
+    assert_eq!(current(&view, strips[1].into()), (0.7, 0.2));
 
-    view.apply(AudioEvent::PluginUnloaded { strip: strips[1] });
+    view.apply(AudioEvent::PluginUnloaded {
+        place: strips[1].into(),
+    });
     assert_eq!(view.loaded_plugins.len(), 1);
 }
 

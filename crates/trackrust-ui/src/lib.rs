@@ -25,6 +25,7 @@ mod browser;
 mod clip;
 mod device_panel;
 mod editor;
+mod effect_chips;
 mod icons;
 mod instrument_panel;
 mod left_panel;

@@ -10,7 +10,7 @@ use trackrust_core::message::{
     AudioCommand, AudioEvent, BackendKind, CommandReceiver, EventSender, Preferences,
     ProjectStatus, TelemetryWriter,
 };
-use trackrust_core::mixer::StripId;
+use trackrust_core::mixer::{PluginPlace, StripId};
 use trackrust_core::plugin::{
     self, CachedPlugins, EditorState, PluginDescriptor, PluginError, PluginScan, ScanReport,
     load_plugin_cache, save_plugin_cache,
@@ -286,8 +286,8 @@ impl Control {
         #[cfg(windows)]
         handle_window_messages();
         plugin::arrange_editors(self.editors_in_front);
-        for strip in self.player.update() {
-            self.announce_plugin(strip);
+        for place in self.player.update() {
+            self.announce_plugin(place);
         }
         if self.scan.as_mut().is_some_and(PluginScan::poll) {
             self.announce_scan();
@@ -385,7 +385,7 @@ impl Control {
             AudioCommand::SetBackend(backend) => {
                 let result = self.player.set_backend(backend);
                 self.announce_device();
-                // Plugins that do not support the new sample rate are removed.
+                // Plugins that do not support the new sample rate are removed, which `update` reports.
                 self.announce_all_plugins();
                 result
             }
@@ -458,7 +458,7 @@ impl Control {
             } => {
                 let result = self.player.set_instrument(track_id, instrument);
                 // It may have been a plugin.
-                self.announce_plugin(StripId::Instrument(track_id));
+                self.announce_plugin(StripId::Instrument(track_id).into());
                 result
             }
             AudioCommand::SetInstrumentPlugin { track_id, plugin } => {
@@ -494,7 +494,6 @@ impl Control {
             AudioCommand::AddBus { name } => self.player.add_bus(&name).map(|_| ()),
             AudioCommand::RemoveBus { bus_id } => {
                 self.player.remove_bus(bus_id);
-                self.announce_plugin(StripId::Bus(bus_id));
                 Ok(())
             }
             AudioCommand::RenameBus { bus_id, name } => {
@@ -532,38 +531,38 @@ impl Control {
                 Ok(())
             }
             AudioCommand::ScanPlugins => self.scan_plugins(),
-            AudioCommand::SetTrackPlugin { track_id, plugin } => {
-                self.load_plugin(StripId::Track(track_id), &plugin)
-            }
-            AudioCommand::SetBusPlugin { bus_id, plugin } => {
-                self.load_plugin(StripId::Bus(bus_id), &plugin)
-            }
-            AudioCommand::ClearTrackPlugin { track_id } => {
-                self.unload_plugin(StripId::Track(track_id));
+            AudioCommand::AddEffect { strip, plugin } => self.load_plugin(strip, &plugin),
+            AudioCommand::RemoveEffect { place } => {
+                self.player.unload_plugin(place);
+                self.announce_plugin(place);
                 Ok(())
             }
-            AudioCommand::ClearBusPlugin { bus_id } => {
-                self.unload_plugin(StripId::Bus(bus_id));
+            AudioCommand::BypassEffect { place, bypass } => {
+                self.player.bypass_effect(place, bypass);
+                Ok(())
+            }
+            AudioCommand::MoveEffect { place, index } => {
+                self.player.move_effect(place, index);
                 Ok(())
             }
             AudioCommand::SetPluginParam {
-                strip,
+                place,
                 param_id,
                 value,
-            } => self.player.set_plugin_param(strip, param_id, value),
-            AudioCommand::OpenPluginEditor { strip } => {
-                let result = self.player.open_plugin_editor(strip);
-                self.announce_plugin(strip);
-                let status = self.player.plugin_status(strip);
+            } => self.player.set_plugin_param(place, param_id, value),
+            AudioCommand::OpenPluginEditor { place } => {
+                let result = self.player.open_plugin_editor(place);
+                self.announce_plugin(place);
+                let status = self.player.plugin_status(place);
                 match status.map(|status| status.editor) {
                     // Nothing went wrong. The UI shows the parameters instead.
                     Some(EditorState::Unavailable) => Ok(()),
                     _ => result,
                 }
             }
-            AudioCommand::ClosePluginEditor { strip } => {
-                self.player.close_plugin_editor(strip);
-                self.announce_plugin(strip);
+            AudioCommand::ClosePluginEditor { place } => {
+                self.player.close_plugin_editor(place);
+                self.announce_plugin(place);
                 Ok(())
             }
             AudioCommand::KeepEditorsInFront(in_front) => {
@@ -635,14 +634,9 @@ impl Control {
         strip: StripId,
         descriptor: &PluginDescriptor,
     ) -> Result<(), AudioError> {
-        let result = self.player.load_plugin(strip, descriptor);
-        self.announce_plugin(strip);
-        result
-    }
-
-    fn unload_plugin(&mut self, strip: StripId) {
-        self.player.unload_plugin(strip);
-        self.announce_plugin(strip);
+        let place = self.player.load_plugin(strip, descriptor)?;
+        self.announce_plugin(place);
+        Ok(())
     }
 
     fn announce_device(&self) {
@@ -681,33 +675,29 @@ impl Control {
         }
     }
 
-    fn announce_plugin(&mut self, strip: StripId) {
-        let event = match self.player.plugin_status(strip) {
+    fn announce_plugin(&mut self, place: PluginPlace) {
+        let event = match self.player.plugin_status(place) {
             Some(PluginStatus {
                 descriptor,
                 params,
                 editor,
                 latency,
             }) => AudioEvent::PluginLoaded {
-                strip,
+                place,
                 descriptor,
                 params,
                 editor,
                 latency,
             },
-            None => AudioEvent::PluginUnloaded { strip },
+            None => AudioEvent::PluginUnloaded { place },
         };
         self.emit(event);
     }
 
     fn announce_all_plugins(&mut self) {
-        let arrangement = self.player.arrangement();
-        let tracks = arrangement.tracks.iter().map(|t| StripId::Track(t.id));
-        let buses = arrangement.buses.iter().map(|bus| StripId::Bus(bus.id));
-        let instruments = arrangement.tracks.iter().map(|t| StripId::Instrument(t.id));
-        let strips: Vec<StripId> = tracks.chain(buses).chain(instruments).collect();
-        for strip in strips {
-            self.announce_plugin(strip);
+        let places: Vec<PluginPlace> = self.player.arrangement().plugin_places().collect();
+        for place in places {
+            self.announce_plugin(place);
         }
     }
 
@@ -1044,23 +1034,26 @@ mod tests {
                 track_id: 1,
                 bus_id: NOBODY,
             },
-            AudioCommand::SetTrackPlugin {
-                track_id: NOBODY,
+            AudioCommand::AddEffect {
+                strip: StripId::Track(NOBODY),
                 plugin: plugin.clone(),
             },
-            AudioCommand::SetTrackPlugin {
-                track_id: 1,
-                plugin: plugin.clone(),
-            },
-            AudioCommand::SetInstrumentPlugin {
-                track_id: NOBODY,
+            AudioCommand::AddEffect {
+                strip: StripId::Track(1),
                 plugin: plugin.clone(),
             },
             AudioCommand::SetInstrumentPlugin {
+                track_id: NOBODY,
+                plugin: plugin.clone(),
+            },
+            AudioCommand::SetInstrumentPlugin {
                 track_id: 1,
                 plugin: plugin.clone(),
             },
-            AudioCommand::SetBusPlugin { bus_id: 1, plugin },
+            AudioCommand::AddEffect {
+                strip: StripId::Bus(1),
+                plugin,
+            },
             AudioCommand::SetBufferSize(0),
             AudioCommand::SetMidiInputPort {
                 port: Some("Nobody's keyboard".into()),
@@ -1144,19 +1137,29 @@ mod tests {
             },
             AudioCommand::SetMasterGain(f32::NAN),
             AudioCommand::SetPluginParam {
-                strip: StripId::Track(1),
+                place: StripId::Track(1).into(),
                 param_id: 1,
                 value: f64::NAN,
             },
             AudioCommand::OpenPluginEditor {
-                strip: StripId::Bus(NOBODY),
+                place: StripId::Bus(NOBODY).into(),
             },
             AudioCommand::ClosePluginEditor {
-                strip: StripId::Bus(1),
+                place: StripId::Bus(1).into(),
             },
-            AudioCommand::ClearTrackPlugin { track_id: NOBODY },
-            AudioCommand::SelectStrip {
-                strip: StripId::Track(NOBODY),
+            AudioCommand::RemoveEffect {
+                place: StripId::Track(NOBODY).into(),
+            },
+            AudioCommand::BypassEffect {
+                place: PluginPlace::new(StripId::Track(1), 7),
+                bypass: true,
+            },
+            AudioCommand::MoveEffect {
+                place: PluginPlace::new(StripId::Bus(1), 7),
+                index: usize::MAX,
+            },
+            AudioCommand::SelectPlugin {
+                place: StripId::Track(NOBODY).into(),
             },
             AudioCommand::Seek(u64::MAX),
             AudioCommand::StopRecord,
@@ -1263,9 +1266,10 @@ mod tests {
         let (mut control, events) = control();
         let (slot, processor) = trackrust_core::plugin::test_plugin::slot::<2>(48_000, 512);
         let strip = StripId::Track(1);
-        control.player.install_plugin(strip, slot, processor);
+        let place = control.player.install_effect(strip, slot, processor);
+        let place = place.unwrap();
         events.try_iter().for_each(drop);
-        control.handle(AudioCommand::OpenPluginEditor { strip });
+        control.handle(AudioCommand::OpenPluginEditor { place });
         let events: Vec<AudioEvent> = events.try_iter().collect();
         assert!(events.iter().any(|event| matches!(
             event,

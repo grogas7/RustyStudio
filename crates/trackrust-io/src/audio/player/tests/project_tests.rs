@@ -272,8 +272,7 @@ fn what_is_missing_does_not_stop_the_rest() {
     fs::remove_file(&audio).unwrap();
     let mut project = Project::load(&path).unwrap();
     project.midi_input = Some("A keyboard that nobody has".into());
-    let plugin = project.arrangement.tracks[0].plugin.as_mut();
-    plugin.unwrap().path = "gone".into();
+    project.arrangement.tracks[0].effects[0].plugin.path = "gone".into();
     project.save(&path).unwrap();
 
     let mut new = player_with_plugins(&[RATE]);
@@ -284,7 +283,7 @@ fn what_is_missing_does_not_stop_the_rest() {
     }
     let arrangement = new.player.arrangement();
     assert!(arrangement.clips[0].missing && !arrangement.clips[1].missing);
-    assert_eq!(arrangement.tracks[0].plugin, None);
+    assert_eq!(arrangement.tracks[0].effects, []);
     // Without the plugin, nothing is left of its automation.
     let targets: Vec<_> = arrangement
         .automation
@@ -324,10 +323,11 @@ fn a_plugin_with_another_name_is_still_loaded() {
     let path = folder.file("song.trackrust");
     let mut arrangement = Arrangement::default();
     arrangement.add_track(1);
-    arrangement.tracks[0].plugin = Some(PluginDescriptor {
+    let descriptor = PluginDescriptor {
         name: "Old Gain".into(),
         ..test_plugin::descriptor::<2>()
-    });
+    };
+    arrangement.add_effect(OnTrack(1), descriptor).unwrap();
     Project::new(arrangement).save(&path).unwrap();
     let mut fixture = player_with_plugins(&[RATE]);
     let warnings = fixture
@@ -336,8 +336,8 @@ fn a_plugin_with_another_name_is_still_loaded() {
     // The other one is about the state, which is not there at all.
     assert_eq!(warnings.len(), 2);
     assert!(warnings[0].contains("Old Gain") && warnings[0].contains("Test Gain"));
-    let plugin = fixture.player.arrangement().tracks[0].plugin.clone();
-    assert_eq!(plugin.unwrap().name, "Test Gain");
+    let effect = &fixture.player.arrangement().tracks[0].effects[0];
+    assert_eq!(effect.plugin.name, "Test Gain");
 }
 
 #[test]

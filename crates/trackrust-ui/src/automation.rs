@@ -19,7 +19,7 @@ use trackrust_core::automation::{AutomationLane, AutomationPoint, AutomationTarg
 use trackrust_core::edit::EditCommand;
 use trackrust_core::instrument::{InstrumentKind, plugin_param_id};
 use trackrust_core::message::AudioCommand;
-use trackrust_core::mixer::{StripId, gain_to_db};
+use trackrust_core::mixer::{PluginPlace, StripId, gain_to_db};
 use trackrust_core::plugin::ParamInfo;
 
 use crate::action::Action;
@@ -486,13 +486,10 @@ impl ViewState {
         lane.is_some_and(AutomationLane::is_active)
     }
 
-    /// Whether any parameter of the plugin of a track or bus does.
-    pub fn has_automated_params(&self, strip: StripId) -> bool {
+    /// Whether any parameter of an effect does.
+    pub fn has_automated_params(&self, place: PluginPlace) -> bool {
         let mut lanes = self.arrangement.automation.iter();
-        lanes.any(|lane| {
-            let owner = lane.target.plugin_param().map(|(owner, _)| owner);
-            owner == Some(strip) && lane.is_active()
-        })
+        lanes.any(|lane| lane.target.is_param_of(place) && lane.is_active())
     }
 
     /// Whether any parameter of the instrument of a track does.
@@ -542,11 +539,13 @@ impl ViewState {
     /// What a plugin says about a parameter, whether it is an effect or an instrument.
     fn param_info(&self, target: AutomationTarget) -> Option<&ParamInfo> {
         if let Some((track_id, place)) = target.instrument_plugin_param() {
-            let plugin = self.loaded_plugins.get(&StripId::Instrument(track_id))?;
+            let plugin = self
+                .loaded_plugins
+                .get(&StripId::Instrument(track_id).into())?;
             return plugin.params.get(place);
         }
-        let (strip, param_id) = target.plugin_param()?;
-        let params = &self.loaded_plugins.get(&strip)?.params;
+        let (place, param_id) = target.plugin_param()?;
+        let params = &self.loaded_plugins.get(&place)?.params;
         params.iter().find(|param| param.id == param_id)
     }
 
@@ -583,9 +582,16 @@ impl ViewState {
             }
             AutomationTarget::TrackPluginParam { param_id, .. }
             | AutomationTarget::BusPluginParam { param_id, .. } => {
-                match self.param_info(target).map(|info| info.name.trim()) {
+                let name = match self.param_info(target).map(|info| info.name.trim()) {
                     Some(name) if !name.is_empty() => name.to_owned(),
                     _ => format!("Parameter {param_id}"),
+                };
+                match target
+                    .plugin_param()
+                    .and_then(|(place, _)| self.which_effect(place))
+                {
+                    Some(effect) => format!("{name} ({effect})"),
+                    None => name,
                 }
             }
             // Tracks have a gain as well.
@@ -604,6 +610,17 @@ impl ViewState {
                 }
             }
         }
+    }
+
+    /// Tells an effect apart from the others on its track or bus, which can be the same plugin. `None` if
+    /// there are no others.
+    fn which_effect(&self, place: PluginPlace) -> Option<String> {
+        let effects = self.arrangement.effects(place.strip);
+        let index = effects
+            .iter()
+            .position(|effect| effect.slot == place.slot)?;
+        let name = &effects[index].plugin.name;
+        (effects.len() > 1).then(|| format!("{}. {name}", index + 1))
     }
 
     fn format_value(&self, target: AutomationTarget, value: f64) -> String {
@@ -694,7 +711,10 @@ pub(crate) fn show_parameters(
     {
         ui.separator();
         ui.weak(track.instrument_name().unwrap_or_default());
-        if let Some(plugin) = view.loaded_plugins.get(&StripId::Instrument(track_id)) {
+        if let Some(plugin) = view
+            .loaded_plugins
+            .get(&StripId::Instrument(track_id).into())
+        {
             list_params(ui, plugin.params.len(), |ui, place| {
                 if let Some(param_id) = plugin_param_id(place) {
                     entry(ui, AutomationTarget::InstrumentParam { track_id, param_id });
@@ -706,14 +726,17 @@ pub(crate) fn show_parameters(
             entry(ui, AutomationTarget::InstrumentParam { track_id, param_id });
         }
     }
-    if let Some(plugin) = view.loaded_plugins.get(&strip) {
-        ui.separator();
-        ui.weak(&plugin.descriptor.name);
-        list_params(ui, plugin.params.len(), |ui, place| {
-            if let Some(param) = plugin.params.get(place) {
-                entry(ui, AutomationTarget::param(strip, param.id));
-            }
-        });
+    for effect in view.arrangement.effects(strip) {
+        let place = PluginPlace::new(strip, effect.slot);
+        if let Some(plugin) = view.loaded_plugins.get(&place) {
+            ui.separator();
+            ui.weak(&plugin.descriptor.name);
+            list_params(ui, plugin.params.len(), |ui, index| {
+                if let Some(param) = plugin.params.get(index) {
+                    entry(ui, AutomationTarget::param(place, param.id));
+                }
+            });
+        }
     }
     chosen
 }

@@ -287,7 +287,7 @@ fn another_project_starts_afresh() {
     let descriptor = window.scan().remove(0);
     window.sent_commands();
     window.tell(AudioEvent::PluginLoaded {
-        strip: StripId::Track(1),
+        place: StripId::Track(1).into(),
         descriptor,
         params: Vec::new(),
         editor: EditorState::Closed,
@@ -323,7 +323,9 @@ fn another_project_starts_afresh() {
     let strip = StripId::Track(1);
     assert_eq!(
         window.sent_commands(),
-        [AudioCommand::SelectStrip { strip }]
+        [AudioCommand::SelectPlugin {
+            place: StripId::into(strip),
+        }]
     );
     window.key(CTRL, Key::V);
     let pasted = window.sent_commands();

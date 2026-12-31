@@ -48,7 +48,7 @@ use trackrust_core::message::{
     recording_channel, rt_command_channel,
 };
 use trackrust_core::midi::MidiEvent;
-use trackrust_core::mixer::{ArrangementSnapshot, MAX_BLOCK_FRAMES, StripId, Transport};
+use trackrust_core::mixer::{ArrangementSnapshot, MAX_BLOCK_FRAMES, PluginPlace, Transport};
 use trackrust_core::plugin::PluginProcessor;
 
 use super::recorder::{RecordReceiver, RecordSender, record_channel};
@@ -114,7 +114,7 @@ struct Loan {
     audio_recorded: RecordSender,
     /// The track or bus whose plugin is part of the telemetry. Not a part of the snapshot, so
     /// that choosing another one does not take a new one.
-    selected: Option<StripId>,
+    selected: Option<PluginPlace>,
 }
 
 impl Loan {
@@ -143,7 +143,7 @@ impl Loan {
             _ => {}
         }
         match command {
-            RtCommand::SelectStrip(strip) => self.selected = Some(strip),
+            RtCommand::SelectPlugin(place) => self.selected = Some(place),
             RtCommand::ReleaseNotes => {
                 if let Some(snapshot) = Arc::get_mut(&mut self.snapshot) {
                     snapshot.release_notes();
@@ -269,7 +269,7 @@ impl State {
                 self.end_recording();
                 self.playhead.store(sample, Ordering::Relaxed);
             }
-            RtCommand::ReleaseNotes | RtCommand::SelectStrip(_) => {}
+            RtCommand::ReleaseNotes | RtCommand::SelectPlugin(_) => {}
         }
     }
 
@@ -301,14 +301,14 @@ impl State {
         &self,
         peak: f32,
         snapshot: &mut ArrangementSnapshot,
-        selected: Option<StripId>,
+        selected: Option<PluginPlace>,
     ) -> Telemetry {
         let (bpm, track_count) = (snapshot.bpm(), snapshot.track_count());
         let bus_count = snapshot.bus_count();
         let levels = TrackLevels::new(snapshot.levels());
         let bus_levels = BusLevels::new(snapshot.bus_levels());
         let master = *snapshot.master();
-        let plugin = selected.and_then(|strip| Some((strip, snapshot.plugin(strip)?)));
+        let plugin = selected.and_then(|place| Some((place, snapshot.plugin(place)?)));
         Telemetry {
             position: self.playhead.load(Ordering::Relaxed),
             latency_ms: f32::from_bits(self.latency_ms.load(Ordering::Relaxed)),
@@ -327,7 +327,7 @@ impl State {
             bus_levels,
             master_levels: master.levels(),
             gain_reduction_db: master.gain_reduction_db(),
-            plugin_strip: plugin.map(|(strip, _)| strip),
+            plugin_place: plugin.map(|(place, _)| place),
             loaded_plugin: plugin.map(|(_, plugin)| plugin.name()),
             params: plugin
                 .map(|(_, plugin)| plugin.params())
@@ -816,6 +816,7 @@ mod tests {
     use trackrust_core::arrangement::{Arrangement, Clip, samples_to_beats};
     use trackrust_core::message::{TelemetryReader, midi_input_channel, telemetry_channel};
     use trackrust_core::mixer::ClipSamples;
+    use trackrust_core::mixer::StripId;
     use trackrust_core::plugin::test_plugin::{self, GAIN_ID};
 
     const RATE: u32 = 48_000;
@@ -899,7 +900,7 @@ mod tests {
         let snapshot = snapshot(source);
         let mut engine = PlaybackEngine::new(Box::new(device.clone()), snapshot, writer, midi);
         engine
-            .send(RtCommand::SelectStrip(StripId::Track(1)))
+            .send(RtCommand::SelectPlugin(StripId::Track(1).into()))
             .unwrap();
         engine.start().unwrap();
         (engine, device, reader)
@@ -1047,7 +1048,7 @@ mod tests {
         slot.set_param(GAIN_ID, 2.0).unwrap();
         assert_eq!(device.run(), [0.2]);
         let now = *telemetry.read();
-        assert_eq!(now.plugin_strip, Some(StripId::Track(1)));
+        assert_eq!(now.plugin_place, Some(StripId::Track(1).into()));
         assert_eq!(now.loaded_plugin.unwrap().as_str(), "Test Gain");
         assert_eq!(now.params.values(), [2.0]);
 

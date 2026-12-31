@@ -90,7 +90,12 @@ later. Please report anything else as an
   sliders for their parameters.
 - Only effects with one mono or stereo input and output, and instruments with one such output. All others
   are in the list of skipped plugins, in **Settings**, **Plugins**.
-- There is one effect for each track and bus, not several in a row.
+- At most 8 effects on each track and bus, and all of them one after the other: there are no parallel chains.
+- **A bypassed effect keeps running.** It needs as much of the processor as before. If it delays the sound, that
+  delay is gone while it is bypassed.
+- Adding, moving, bypassing and unloading effects cannot be undone. Moving one while playing can be heard as a
+  small click.
+- An effect cannot be moved to another track or bus.
 - **The latency of plugins is shown, but not compensated.** A track or bus with a plugin that delays the
   sound is heard later than others. What is shown is what the plugin says. Some do not say anything, and
   some only change it after a restart, which TrackRust does not do.
@@ -105,8 +110,8 @@ later. Please report anything else as an
 - New plugins only appear after **Rescan**. So do plugins that were updated, if they contain others now.
 - Whether a VST3 plugin has a window of its own only turns out when it is to be opened. Without one, its
   parameters are shown instead.
-- Only the values of the plugin on the selected track or bus follow automation in the panel. Its card is
-  the only one that is open.
+- Only the values of the selected effect follow automation in the panel. Its card is the only one that is
+  open.
 - Plugins are found by their full path. If one is missing, the project opens without it and says so.
   Saving it like that loses the settings of the plugin and the automation of its parameters.
 - Plugins are silent for a moment, with a short fade, while their settings are saved. That includes
@@ -191,6 +196,8 @@ later. Please report anything else as an
 
 ## Projects
 
+- **TrackRust 0.3.0 and older cannot open projects that were saved with 0.4.0**, and say so. The other way round
+  works.
 - Audio files are not copied into the project, which only refers to them. A missing file cannot be
   replaced: its clips stay, silent and with a red outline, until the file is back and the project is
   opened again.

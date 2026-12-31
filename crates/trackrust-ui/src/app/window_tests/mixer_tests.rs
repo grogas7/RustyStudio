@@ -536,12 +536,14 @@ fn plugins_can_be_put_on_buses() {
     window.click_in_strip("Bus 1", "None");
     assert_eq!(window.places("AmpliTube 5").len(), before + 1);
     // From now on, the parameters of its plugin are reported.
-    let select = |strip| AudioCommand::SelectStrip { strip };
+    let select = |strip| AudioCommand::SelectPlugin {
+        place: StripId::into(strip),
+    };
     assert_eq!(window.carry_out(), [select(StripId::Bus(1))]);
     assert_eq!(window.app.selected_track, selected);
     window.click_in_strip("Bus 1", "AmpliTube 5");
-    let load = AudioCommand::SetBusPlugin {
-        bus_id: 1,
+    let load = AudioCommand::AddEffect {
+        strip: StripId::Bus(1),
         plugin: plugins[0].clone(),
     };
     assert_eq!(window.carry_out(), std::slice::from_ref(&load));
@@ -552,7 +554,7 @@ fn plugins_can_be_put_on_buses() {
     window.load_plugin(StripId::Bus(1), Vec::new(), EditorState::Closed);
     window.click_in_strip("Bus 1", "AmpliTube 5");
     let open = AudioCommand::OpenPluginEditor {
-        strip: StripId::Bus(1),
+        place: StripId::Bus(1).into(),
     };
     assert_eq!(window.carry_out(), [open]);
     window.click_in_strip("Track 3", "Track 3");

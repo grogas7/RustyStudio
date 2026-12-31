@@ -37,7 +37,7 @@ use trackrust_core::arrangement::{Arrangement, peaks};
 use trackrust_core::automation::AutomationTarget;
 use trackrust_core::instrument::{SampleAudio, plugin_param_id};
 use trackrust_core::message::{Preferences, ProjectStatus, RtCommand};
-use trackrust_core::mixer::{MAX_BLOCK_FRAMES, StripId};
+use trackrust_core::mixer::{MAX_BLOCK_FRAMES, PluginPlace, StripId};
 use trackrust_core::plugin::{ParamInfo, PluginDescriptor, PluginError, PluginState};
 use trackrust_core::project::{Project, ProjectError, SavedPluginState};
 use trackrust_core::recovery::{Recoverable, Recovery, RecoveryEntry};
@@ -238,30 +238,30 @@ impl Player {
     /// The states of all plugins. The audio thread leaves each of them alone while it saves, and
     /// is not waited for again if it does not react.
     fn capture_plugins(&mut self) -> Vec<SavedPluginState> {
-        let strips: Vec<StripId> = self.plugins.keys().copied().collect();
+        let places: Vec<PluginPlace> = self.plugins.keys().copied().collect();
         let mut is_responding = true;
         let mut states = Vec::new();
-        for strip in strips {
+        for place in places {
             // The audio thread can only have the plugin while a stream is open.
             let is_in_use = self.engine.is_open()
                 && self
                     .plugins
-                    .get(&strip)
+                    .get(&place)
                     .is_some_and(|plugin| plugin.processor.is_none());
             if is_in_use && is_responding {
-                if let Some(plugin) = self.plugins.get(&strip) {
+                if let Some(plugin) = self.plugins.get(&place) {
                     plugin.slot.suspend();
                 }
                 is_responding = self.wait_for_audio(|player| {
-                    let plugin = player.plugins.get(&strip);
+                    let plugin = player.plugins.get(&place);
                     plugin.is_none_or(|plugin| plugin.slot.is_suspended())
                 });
             }
-            let automated = self.automated_places(strip);
-            if let Some(plugin) = self.plugins.get_mut(&strip) {
+            let automated = self.automated_places(place);
+            if let Some(plugin) = self.plugins.get_mut(&place) {
                 let state = plugin.slot.save_state(!is_in_use || is_responding);
                 plugin.slot.resume();
-                let saved = SavedPluginState::new(strip, &state);
+                let saved = SavedPluginState::new(place, &state);
                 states.push(saved.with_param_ids(&plugin.slot.params(), &automated));
             }
         }
@@ -270,8 +270,8 @@ impl Player {
 
     /// The places of the parameters that lanes refer to, if a plugin is the instrument of a track. The
     /// lanes of effects have their IDs.
-    fn automated_places(&self, strip: StripId) -> Vec<usize> {
-        let StripId::Instrument(instrument) = strip else {
+    fn automated_places(&self, place: PluginPlace) -> Vec<usize> {
+        let Some(instrument) = place.instrument_of() else {
             return Vec::new();
         };
         let lanes = self.arrangement.automation.iter();
@@ -431,38 +431,30 @@ impl Player {
     /// Loads the plugins of the arrangement and restores their states. Removes those that are not
     /// there any more.
     fn load_plugins(&mut self, project: &Project, warnings: &mut Vec<String>) {
-        let tracks = self.arrangement.tracks.iter();
-        let tracks = tracks.map(|track| StripId::Track(track.id));
-        let buses = self.arrangement.buses.iter();
-        let buses = buses.map(|bus| StripId::Bus(bus.id));
-        let instruments = self.arrangement.tracks.iter();
-        let instruments = instruments.map(|track| StripId::Instrument(track.id));
-        let strips: Vec<StripId> = tracks.chain(buses).chain(instruments).collect();
-        for strip in strips {
-            let place = self.arrangement.strip_plugin_mut(strip);
-            let Some(wanted) = place.and_then(|place| place.clone()) else {
+        let places: Vec<PluginPlace> = self.arrangement.plugin_places().collect();
+        for place in places {
+            let Some(wanted) = self.arrangement.plugin_at(place).cloned() else {
                 continue;
             };
-            let on = self.arrangement.strip_name(strip).unwrap_or_default();
+            let on = self.arrangement.strip_name(place.strip).unwrap_or_default();
             let about = format!("{} on {on}", wanted.name);
-            let saved = project.plugin_state(strip);
+            let saved = project.plugin_state(place);
             match self.load_with_state(&wanted, saved, &about, warnings) {
                 Ok(mut plugin) => {
-                    if let Some(place) = self.arrangement.strip_plugin_mut(strip) {
-                        *place = Some(plugin.slot.descriptor().clone());
-                    }
-                    if let StripId::Instrument(track_id) = strip {
+                    let descriptor = plugin.slot.descriptor().clone();
+                    self.arrangement.update_plugin(place, descriptor);
+                    if let Some(track_id) = place.instrument_of() {
                         let params = plugin.slot.params();
                         self.find_automated(track_id, saved, &params, &about, warnings);
                     }
-                    self.plugins.insert(strip, plugin);
+                    self.plugins.insert(place, plugin);
                 }
                 Err(error) => {
                     warnings.push(format!(
                         "{about} is missing: {error}. The project has been opened without it. If \
                          you save it like this, the settings of the plugin are lost"
                     ));
-                    self.clear_place(strip);
+                    self.clear_place(place);
                 }
             }
         }
@@ -482,7 +474,7 @@ impl Player {
             return;
         };
         let (mut lost, mut guessed) = (0, 0);
-        for place in self.automated_places(StripId::Instrument(track_id)) {
+        for place in self.automated_places(StripId::Instrument(track_id).into()) {
             match saved.find_place(place, params) {
                 Some((_, true)) => {}
                 Some((_, false)) => guessed += 1,

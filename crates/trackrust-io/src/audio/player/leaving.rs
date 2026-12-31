@@ -7,15 +7,15 @@
 use std::borrow::Cow;
 
 use trackrust_core::arrangement::Arrangement;
-use trackrust_core::mixer::{Bus, Send, StripId};
+use trackrust_core::mixer::{Bus, PluginPlace, Send};
 
 use super::LoadedPlugin;
 
 #[derive(Default)]
 pub(super) struct Leaving {
     buses: Vec<Bus>,
-    /// Those of `buses` that have one.
-    plugins: Vec<(StripId, LoadedPlugin)>,
+    /// Those of `buses`.
+    plugins: Vec<(PluginPlace, LoadedPlugin)>,
     /// With the IDs of their tracks.
     sends: Vec<(u64, Send)>,
     /// The tracks and the instance numbers of instruments.
@@ -24,9 +24,13 @@ pub(super) struct Leaving {
 
 impl Leaving {
     /// `sends` are those that lead to the bus, with the IDs of their tracks.
-    pub fn add_bus(&mut self, bus: Bus, sends: Vec<(u64, Send)>, plugin: Option<LoadedPlugin>) {
-        let strip = StripId::Bus(bus.id);
-        self.plugins.extend(plugin.map(|plugin| (strip, plugin)));
+    pub fn add_bus(
+        &mut self,
+        bus: Bus,
+        sends: Vec<(u64, Send)>,
+        plugins: impl IntoIterator<Item = (PluginPlace, LoadedPlugin)>,
+    ) {
+        self.plugins.extend(plugins);
         self.buses.push(bus);
         self.sends.extend(sends);
     }
@@ -48,10 +52,10 @@ impl Leaving {
         self.buses.is_empty() && self.sends.is_empty() && self.instruments.is_empty()
     }
 
-    pub fn plugins_mut(&mut self) -> impl Iterator<Item = (&StripId, &mut LoadedPlugin)> {
+    pub fn plugins_mut(&mut self) -> impl Iterator<Item = (&PluginPlace, &mut LoadedPlugin)> {
         self.plugins
             .iter_mut()
-            .map(|(strip, plugin)| (&*strip, plugin))
+            .map(|(place, plugin)| (&*place, plugin))
     }
 
     /// Forgets everything, and returns the plugins, which have to be closed.

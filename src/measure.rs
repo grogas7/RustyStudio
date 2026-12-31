@@ -412,8 +412,8 @@ impl Rig {
         self.send([
             AudioCommand::SetMasterGain(1.5),
             AudioCommand::SetLimiter(true),
-            AudioCommand::SelectStrip {
-                strip: StripId::Track(self.track(WITH_PLUGIN[0])),
+            AudioCommand::SelectPlugin {
+                place: StripId::Track(self.track(WITH_PLUGIN[0])).into(),
             },
             AudioCommand::SetLoop(true),
             AudioCommand::Play,
@@ -423,8 +423,8 @@ impl Rig {
 
     fn load_plugins(&mut self, plugins: &[PluginDescriptor]) -> Result<(), TrackRustError> {
         for (index, plugin) in WITH_PLUGIN.iter().zip(plugins) {
-            self.send([AudioCommand::SetTrackPlugin {
-                track_id: self.track(*index),
+            self.send([AudioCommand::AddEffect {
+                strip: StripId::Track(self.track(*index)),
                 plugin: plugin.clone(),
             }]);
         }
@@ -757,7 +757,7 @@ const STEPS: [Step; 14] = [
         let params = rig.params.iter().take(4);
         rig.send(
             params.map(|(param_id, value)| AudioCommand::SetPluginParam {
-                strip: plugin,
+                place: plugin.into(),
                 param_id: *param_id,
                 value: *value,
             }),
@@ -804,8 +804,8 @@ const STEPS: [Step; 14] = [
         rig.sync()?;
         let bus_id = rig.bus(BUSES);
         rig.send([AudioCommand::AddSend { track_id, bus_id }]);
-        rig.send(plugins.first().map(|plugin| AudioCommand::SetBusPlugin {
-            bus_id,
+        rig.send(plugins.first().map(|plugin| AudioCommand::AddEffect {
+            strip: StripId::Bus(bus_id),
             plugin: plugin.clone(),
         }));
         rig.sync()?;
@@ -821,8 +821,8 @@ const STEPS: [Step; 14] = [
         rig.send([AudioCommand::AddTrack]);
         rig.sync()?;
         let track_id = rig.track(TRACKS);
-        rig.send(plugins.last().map(|plugin| AudioCommand::SetTrackPlugin {
-            track_id,
+        rig.send(plugins.last().map(|plugin| AudioCommand::AddEffect {
+            strip: StripId::Track(track_id),
             plugin: plugin.clone(),
         }));
         rig.edit([EditCommand::RemoveTrack { track_id }]);
@@ -831,7 +831,9 @@ const STEPS: [Step; 14] = [
         std::thread::sleep(PAUSE);
         // Otherwise there would be one more plugin after each round, up to the end of the history.
         rig.send([AudioCommand::Undo]);
-        rig.send([AudioCommand::ClearTrackPlugin { track_id }]);
+        rig.send([AudioCommand::RemoveEffect {
+            place: StripId::Track(track_id).into(),
+        }]);
         rig.edit([EditCommand::RemoveTrack { track_id }]);
         Ok(())
     },
@@ -853,7 +855,9 @@ const STEPS: [Step; 14] = [
     |rig, _, plugins, _| {
         for index in WITH_PLUGIN {
             let track_id = rig.track(index);
-            rig.send([AudioCommand::ClearTrackPlugin { track_id }]);
+            rig.send([AudioCommand::RemoveEffect {
+                place: StripId::Track(track_id).into(),
+            }]);
         }
         rig.sync()?;
         std::thread::sleep(PAUSE);
@@ -863,8 +867,8 @@ const STEPS: [Step; 14] = [
     |rig, round, _, _| {
         rig.send([
             AudioCommand::Seek(round % 7 * 48_000),
-            AudioCommand::SelectStrip {
-                strip: StripId::Track(rig.track((round % 8) as usize)),
+            AudioCommand::SelectPlugin {
+                place: StripId::Track(rig.track((round % 8) as usize)).into(),
             },
             AudioCommand::Pause,
             AudioCommand::Play,

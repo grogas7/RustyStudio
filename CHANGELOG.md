@@ -4,21 +4,27 @@ What has changed in each version of TrackRust, for its users.
 
 ## 0.4.0 (2026-12-31)
 
-A timeline that is easier to get around in, and fewer clicks to record. There is an installer for Windows,
-but no package for macOS yet.
+Several effects on a track, a timeline that is easier to get around in, and fewer clicks to record. There is
+an installer for Windows, but no package for macOS yet.
 
 ### New
 
+- **Several effects on a track or bus**, up to 8. The sound goes through them from the top to the bottom. A
+  double click in the browser adds one after the others, and so does the **+** next to the instrument. A right
+  click on an effect bypasses, moves or unloads it. Each has its own window, parameters and automation.
 - **Move the view with the middle mouse button.** Drag anywhere over the clips or the ruler, in time and
   through the tracks. It never selects or changes anything.
 - **Height of tracks.** Drag the lower edge of a track, from 30 to 300 points. Clips, waveforms, automation
   and controls follow at once. A double click brings the usual height back. Heights are saved with the
   project.
 - **List of open plugins.** A bar above the transport shows every plugin whose own window is open. A click on
-  an entry brings the window to the front, and its X closes it. The plugin stays loaded.
+  an entry brings the window to the front, and its X closes it. The plugin stays loaded. The X on an effect
+  in the timeline and in the mixer does the same.
 
 ### Changed
 
+- **Loading an effect does not replace the one that is there.** Unload that with a right click, if you do not
+  want both.
 - **The mouse wheel scrolls in time if all tracks are in view.** Otherwise, it goes through the tracks as
   before, now over the ruler as well. Shift and Ctrl with the wheel still scroll in time and zoom.
 - **One button to play and to pause**, instead of two, like the space key. The playhead stays where it is.
@@ -30,6 +36,7 @@ but no package for macOS yet.
 - **The windows of several plugins stay visible.** They no longer disappear behind TrackRust when you click
   there to open the next one.
 - **Editor** in the panel with the plugins brings a window that is open to the front, instead of closing it.
+  The cross there, which has always unloaded the plugin, is a button that says so.
 - **R and the input of a track are below its name**, no longer at the right end.
 - **New tracks listen to audio.** With its first instrument, a track listens to MIDI, also if its input was
   audio before, and to audio again when the instrument is removed.
@@ -38,6 +45,10 @@ but no package for macOS yet.
 
 ### What to know before you start
 
+- **TrackRust 0.3.0 and older cannot open projects that were saved with 0.4.0.** They say that a newer version
+  is needed. Projects of older versions open as before, and each plugin becomes the first effect of its track
+  or bus.
+- An effect that is bypassed keeps running, so it needs as much of the processor as before.
 - Opening a project never turns monitoring on by itself. If a track was armed for audio without it, disarm
   and arm the track to hear the input.
 - To record without hearing the input, mute the track. It is recorded all the same.

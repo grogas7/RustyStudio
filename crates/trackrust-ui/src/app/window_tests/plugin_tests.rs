@@ -6,7 +6,12 @@ use trackrust_core::message::{ParamSnapshot, PluginName};
 use super::*;
 
 const TRACK: StripId = StripId::Track(2);
-const OPEN: AudioCommand = AudioCommand::OpenPluginEditor { strip: TRACK };
+const OPEN: AudioCommand = AudioCommand::OpenPluginEditor {
+    place: PluginPlace {
+        strip: TRACK,
+        slot: 0,
+    },
+};
 
 fn param(id: u32, name: &str) -> ParamInfo {
     ParamInfo {
@@ -35,7 +40,7 @@ impl Window {
         let descriptor = self.scan().remove(0);
         self.events
             .send(AudioEvent::PluginLoaded {
-                strip: TRACK,
+                place: TRACK.into(),
                 descriptor,
                 params: vec![param(1, "Drive"), param(2, "Tone")],
                 editor,
@@ -82,7 +87,9 @@ fn a_click_on_the_chip_opens_the_window_of_the_plugin() {
     };
     let chip = window.chip();
     window.click_at(chip);
-    let select = AudioCommand::SelectStrip { strip: TRACK };
+    let select = AudioCommand::SelectPlugin {
+        place: TRACK.into(),
+    };
     let commands = window.carry_out();
     assert!(commands.contains(&OPEN) && commands.contains(&select));
     assert_eq!(commands.len(), 2);
@@ -138,7 +145,9 @@ fn a_right_click_on_the_chip_offers_the_rest() {
     window.key(Modifiers::NONE, Key::V);
     assert_eq!(
         choose(&mut window, "Unload Plugin"),
-        [AudioCommand::ClearTrackPlugin { track_id: 2 }]
+        [AudioCommand::RemoveEffect {
+            place: StripId::Track(2).into()
+        }]
     );
 }
 
@@ -154,7 +163,7 @@ fn the_panel_shows_a_card_for_every_plugin() {
     assert!(!window.shows("Drive") && !window.shows("Size"));
     window.click("Reverb");
     assert_eq!(window.app.selected_strip(), Some(bus));
-    let select = AudioCommand::SelectStrip { strip: bus };
+    let select = AudioCommand::SelectPlugin { place: bus.into() };
     assert_eq!(window.carry_out(), [select]);
     assert!(window.shows("AmpliTube 5: 1 parameter") && window.shows("Size"));
     // The card of the track is the first one, and its owner is above its name.
@@ -171,18 +180,22 @@ fn the_panel_shows_a_card_for_every_plugin() {
     let editors = window.places("Editor");
     assert_eq!(editors.len(), 2);
     window.click_at(editors[1]);
-    let open = AudioCommand::OpenPluginEditor { strip: bus };
+    let open = AudioCommand::OpenPluginEditor { place: bus.into() };
     assert_eq!(window.carry_out(), [open]);
     assert_eq!(window.app.selected_strip(), Some(TRACK));
     let unload = egui::pos2(editors[0].x + 34.0, editors[0].y);
     window.click_at(unload);
     assert_eq!(
         window.carry_out(),
-        [AudioCommand::ClearTrackPlugin { track_id: 2 }]
+        [AudioCommand::RemoveEffect {
+            place: StripId::Track(2).into()
+        }]
     );
     window
         .events
-        .send(AudioEvent::PluginUnloaded { strip: TRACK })
+        .send(AudioEvent::PluginUnloaded {
+            place: TRACK.into(),
+        })
         .unwrap();
     window.frame(Vec::new());
     window.frame(Vec::new());
@@ -220,7 +233,10 @@ fn parameters_can_be_changed_and_automated() {
     window.click_at(end);
     let commands = window.carry_out();
     let Some(AudioCommand::SetPluginParam {
-        strip: TRACK,
+        place: PluginPlace {
+            strip: TRACK,
+            slot: 0,
+        },
         param_id: 2,
         value,
     }) = commands.last()
@@ -236,7 +252,7 @@ fn parameters_can_be_changed_and_automated() {
     window.type_text("0.5");
     window.key(Modifiers::NONE, Key::Enter);
     let set = |value| AudioCommand::SetPluginParam {
-        strip: TRACK,
+        place: TRACK.into(),
         param_id: 2,
         value,
     };
@@ -245,7 +261,7 @@ fn parameters_can_be_changed_and_automated() {
     // What the audio thread reports is shown, such as automation or changes in the own window.
     window.telemetry.write(Telemetry {
         sample_rate: 48_000,
-        plugin_strip: Some(TRACK),
+        plugin_place: Some(TRACK.into()),
         loaded_plugin: Some(PluginName::new("AmpliTube 5")),
         params: ParamSnapshot::new([0.125, 0.875]),
         ..Telemetry::default()
@@ -316,11 +332,12 @@ fn small_windows_have_the_panel_too() {
 /// The bar with the open windows of plugins.
 impl Window {
     /// Reports like the control thread that the window of a plugin was opened or closed.
-    fn editor_is(&mut self, strip: StripId, editor: EditorState) {
-        let plugin = &self.app.view.loaded_plugins[&strip];
+    fn editor_is(&mut self, place: impl Into<PluginPlace>, editor: EditorState) {
+        let place = place.into();
+        let plugin = &self.app.view.loaded_plugins[&place];
         let descriptor = plugin.descriptor.clone();
         self.tell(AudioEvent::PluginLoaded {
-            strip,
+            place,
             descriptor,
             params: Vec::new(),
             editor,
@@ -371,7 +388,9 @@ fn with_two_plugins() -> Window {
 }
 
 fn open(strip: StripId) -> AudioCommand {
-    AudioCommand::OpenPluginEditor { strip }
+    AudioCommand::OpenPluginEditor {
+        place: strip.into(),
+    }
 }
 
 fn is_about_windows(command: &AudioCommand) -> bool {
@@ -425,10 +444,12 @@ fn the_cross_closes_one_window_and_nothing_else() {
     window.click_at(cross);
     // At once, and the plugin is still there.
     assert_eq!(window.owners(), ["Track 2"]);
-    let close = AudioCommand::ClosePluginEditor { strip: FIRST };
+    let close = AudioCommand::ClosePluginEditor {
+        place: FIRST.into(),
+    };
     assert_eq!(window.sent_commands(), [close]);
     assert_eq!(window.app.view.loaded_plugins.len(), 2);
-    assert!(window.arrangement.tracks[0].plugin.is_some() && !window.app.view.can_undo);
+    assert!(window.arrangement.tracks[0].effects.len() == 1 && !window.app.view.can_undo);
     // The user has closed the other one by its own button.
     window.editor_is(TRACK, EditorState::Closed);
     assert!(!window.shows("Open plugins"));
@@ -437,14 +458,18 @@ fn the_cross_closes_one_window_and_nothing_else() {
 #[test]
 fn plugins_that_are_gone_are_not_open() {
     let mut window = with_two_plugins();
-    window.tell(AudioEvent::PluginUnloaded { strip: FIRST });
+    window.tell(AudioEvent::PluginUnloaded {
+        place: FIRST.into(),
+    });
     window.arrangement.add_bus(1, "Bus 1").unwrap();
     let bus = StripId::Bus(1);
     window.load_plugin(bus, Vec::new(), EditorState::Open);
     window.editor_is(TRACK, EditorState::Open);
     // Buses come after the tracks.
     assert_eq!(window.owners(), ["Track 2", "Bus 1"]);
-    window.tell(AudioEvent::PluginUnloaded { strip: TRACK });
+    window.tell(AudioEvent::PluginUnloaded {
+        place: TRACK.into(),
+    });
     assert_eq!(window.owners(), ["Bus 1"]);
     // As soon as the user removes the bus.
     window.app.send(vec![AudioCommand::RemoveBus { bus_id: 1 }]);
@@ -518,4 +543,267 @@ fn windows_of_plugins_make_way_for_a_question() {
     window.key(CTRL, Key::N);
     window.frame(Vec::new());
     assert!(window.shows("Save changes?") && window.sent_commands().is_empty());
+}
+
+/// Chains of effects.
+impl Window {
+    /// Adds an effect to those of a track or bus, and reports it like the control thread.
+    fn add_effect(&mut self, strip: StripId, name: &str) -> PluginPlace {
+        let mut descriptor = self.scan().remove(0);
+        descriptor.name = name.into();
+        descriptor.id = name.into();
+        let place = self.arrangement.add_effect(strip, descriptor.clone());
+        let place = place.unwrap();
+        self.report();
+        self.tell(AudioEvent::PluginLoaded {
+            place,
+            descriptor,
+            params: vec![param(1, "Drive")],
+            editor: EditorState::Closed,
+            latency: Some(0),
+        });
+        self.frame(Vec::new());
+        place
+    }
+
+    /// The names of the effects of a track or bus in the window.
+    fn effects(&self, strip: StripId) -> String {
+        let effects = self.app.view.arrangement.effects(strip).iter();
+        effects.map(|effect| &*effect.plugin.name).collect()
+    }
+
+    /// Chooses an entry of the menu of a right click.
+    fn choose_for(&mut self, chip: Pos2, entry: &str) -> Vec<AudioCommand> {
+        self.click_with(PointerButton::Secondary, chip);
+        self.click(entry);
+        let sent = self.carry_out().into_iter();
+        sent.filter(|command| !matches!(command, AudioCommand::SelectPlugin { .. }))
+            .collect()
+    }
+}
+
+/// From the middle of a chip in the timeline to its cross.
+fn cross_of(chip: Pos2) -> Pos2 {
+    egui::pos2(
+        SIZE.x - browser::WIDTH - crate::track_controls::WIDTH - 12.0 + 84.0,
+        chip.y,
+    )
+}
+
+#[test]
+fn another_plugin_joins_the_first_one() {
+    let mut window = Window::new();
+    window.open_device();
+    let first = window.add_effect(TRACK, "Aa");
+    window.click("Track 2");
+    window.sent_commands();
+    // From the browser, for the selected track.
+    let plugin = window.scan().remove(0);
+    window.double_click("AmpliTube 5");
+    let add = AudioCommand::AddEffect {
+        strip: TRACK,
+        plugin,
+    };
+    assert!(window.carry_out().contains(&add));
+    let second = window.add_effect(TRACK, "Bb");
+    assert_eq!((first.slot, second.slot), (0, 1));
+    // Both chips are there, in their order, right above the instrument.
+    let (a, b) = (window.find("Aa"), window.find("Bb"));
+    assert!((b.y - a.y - 15.0).abs() < 1.0 && (a.x - b.x).abs() < 2.0);
+    assert_eq!(window.effects(TRACK), "AaBb");
+    // The new one is what the panel shows.
+    let select = AudioCommand::SelectPlugin { place: second };
+    assert_eq!(window.sent_commands(), [select]);
+
+    // Each opens its own window, and neither closes the other one.
+    for (chip, place) in [(a, first), (b, second)] {
+        window.click_at(chip);
+        let sent = window.carry_out();
+        assert!(
+            sent.contains(&AudioCommand::OpenPluginEditor { place }),
+            "{sent:?}"
+        );
+        assert!(
+            !sent
+                .iter()
+                .any(|c| matches!(c, AudioCommand::ClosePluginEditor { .. }))
+        );
+        window.editor_is(place, EditorState::Open);
+    }
+    assert_eq!(window.owners(), ["Track 2", "Track 2"]);
+    // Again, to bring it to the front.
+    window.click_at(a);
+    let open = AudioCommand::OpenPluginEditor { place: first };
+    assert!(window.carry_out().contains(&open));
+}
+
+#[test]
+fn the_cross_on_a_chip_only_closes_its_window() {
+    let mut window = Window::new();
+    window.open_device();
+    let places = ["Aa", "Bb"].map(|name| window.add_effect(TRACK, name));
+    let chips = ["Aa", "Bb"].map(|name| window.find(name));
+    window.sent_commands();
+    // While there is no window, it does nothing: it neither opens one nor unloads the plugin.
+    window.click_at(cross_of(chips[0]));
+    assert!(window.sent_commands().is_empty());
+    for place in places {
+        window.editor_is(place, EditorState::Open);
+    }
+    window.click_at(cross_of(chips[0]));
+    let close = AudioCommand::ClosePluginEditor { place: places[0] };
+    assert_eq!(window.sent_commands(), [close]);
+    let state = |window: &Window, place| window.app.view.loaded_plugins[&place].editor;
+    assert_eq!(state(&window, places[0]), EditorState::Closed);
+    assert_eq!(state(&window, places[1]), EditorState::Open);
+    assert_eq!(window.effects(TRACK), "AaBb");
+    assert_eq!(window.owners(), ["Track 2"]);
+
+    // The same in the mixer, whose chips come last.
+    window.key(Modifiers::NONE, Key::M);
+    window.frame(Vec::new());
+    window.sent_commands();
+    let chip = window.places("Bb").pop().unwrap();
+    let mut crosses = window.places(crate::widgets::icon::CLOSE);
+    crosses.retain(|cross| {
+        (cross.y - chip.y).abs() < 5.0 && (1.0..60.0).contains(&(cross.x - chip.x))
+    });
+    assert_eq!(crosses.len(), 1);
+    window.click_at(crosses[0]);
+    let close = AudioCommand::ClosePluginEditor { place: places[1] };
+    assert_eq!(window.sent_commands(), [close]);
+    assert!(window.open_plugins().is_empty() && window.effects(TRACK) == "AaBb");
+}
+
+#[test]
+fn the_menu_of_a_chip_changes_the_chain() {
+    let mut window = Window::new();
+    window.open_device();
+    let [a, b, c] = ["Aa", "Bb", "Cc"].map(|name| window.add_effect(TRACK, name));
+    let at = |window: &Window, name: &str| window.find(name);
+    let chip = at(&window, "Cc");
+    let up = AudioCommand::MoveEffect { place: c, index: 1 };
+    assert_eq!(window.choose_for(chip, "Move Up"), [up]);
+    assert_eq!(window.effects(TRACK), "AaCcBb");
+    assert!(at(&window, "Cc").y < at(&window, "Bb").y);
+    let chip = at(&window, "Aa");
+    let down = AudioCommand::MoveEffect { place: a, index: 1 };
+    assert_eq!(window.choose_for(chip, "Move Down"), [down]);
+    assert_eq!(window.effects(TRACK), "CcAaBb");
+    // There is nothing above the first one, or below the last one.
+    let chip = at(&window, "Cc");
+    assert!(window.choose_for(chip, "Move Up").is_empty());
+    window.key(Modifiers::NONE, Key::Escape);
+    let chip = at(&window, "Bb");
+    assert!(window.choose_for(chip, "Move Down").is_empty());
+    window.key(Modifiers::NONE, Key::Escape);
+
+    let bypass = |bypass| AudioCommand::BypassEffect { place: b, bypass };
+    assert_eq!(window.choose_for(chip, "Bypass"), [bypass(true)]);
+    assert!(window.arrangement.effect(b).unwrap().bypass);
+    assert_eq!(window.choose_for(chip, "Turn Bypass Off"), [bypass(false)]);
+    let chip = at(&window, "Aa");
+    let unload = AudioCommand::RemoveEffect { place: a };
+    assert_eq!(window.choose_for(chip, "Unload Plugin"), [unload]);
+    // At once, and the others stay.
+    assert_eq!(window.effects(TRACK), "CcBb");
+    assert!(!window.shows("Aa") && window.shows("Bb"));
+    assert!(!window.app.view.can_undo);
+}
+
+/// The button next to the instrument, and the bus, which has no instrument.
+#[test]
+fn effects_can_be_added_until_there_is_no_room() {
+    let mut window = Window::new();
+    window.open_device();
+    window.scan();
+    let add_button = |window: &Window| {
+        let mut places = window.places("+").into_iter();
+        let controls = SIZE.x - browser::WIDTH - crate::track_controls::WIDTH - 20.0;
+        places.rfind(|place| place.x > controls && place.x < SIZE.x - browser::WIDTH)
+    };
+    // Without any, there is the chip that says so.
+    assert_eq!(add_button(&window), None);
+    window.add_effect(TRACK, "Aa");
+    let button = add_button(&window).expect("a button");
+    window.click_at(button);
+    window.sent_commands();
+    // The browser has it as well.
+    let entry = |window: &Window| {
+        let mut places = window.places("Consolidated").into_iter();
+        places.find(|place| place.x < SIZE.x - browser::WIDTH)
+    };
+    let consolidated = entry(&window).expect("an entry in the menu");
+    window.click_at(consolidated);
+    let sent = window.sent_commands();
+    let is_added = |command: &AudioCommand| {
+        matches!(command, AudioCommand::AddEffect { strip, plugin }
+            if *strip == TRACK && plugin.name == "Consolidated")
+    };
+    assert!(sent.iter().any(is_added), "{sent:?}");
+    for _ in 0..7 {
+        window.add_effect(TRACK, "Bb");
+    }
+    window.sent_commands();
+    window.click_at(add_button(&window).expect("a button"));
+    assert!(entry(&window).is_none() && window.sent_commands().is_empty());
+}
+
+/// A track is as high as its effects need, unless the user has chosen another height. Then the last chip has
+/// the rest.
+#[test]
+fn all_effects_of_a_track_can_be_seen() {
+    let mut window = Window::new();
+    window.open_device();
+    let track_3 = window.find("Track 3").y;
+    for name in ["E1", "E2"] {
+        window.add_effect(TRACK, name);
+    }
+    assert_eq!(window.find("Track 3").y, track_3);
+    let mut places = Vec::new();
+    for name in ["E3", "E4", "E5", "E6", "E7", "E8"] {
+        places.push(window.add_effect(TRACK, name));
+    }
+    let row = window.find("Track 3").y - track_3;
+    assert_eq!(row, 9.0 * 15.0 + 6.0 - 52.0);
+    let chips = [1, 2, 3, 4, 5, 6, 7, 8].map(|n| window.find(&format!("E{n}")).y);
+    assert!(chips.is_sorted() && (chips[7] - chips[0] - 105.0).abs() < 1.0);
+
+    window.arrangement.tracks[1].set_height(Some(52.0));
+    window.report();
+    window.frame(Vec::new());
+    window.frame(Vec::new());
+    assert!(window.shows("E1") && !window.shows("E2"));
+    window.click("+7 more");
+    window.click("8. E8");
+    window.click("Unload Plugin");
+    let place = places[5];
+    assert!(
+        window
+            .carry_out()
+            .contains(&AudioCommand::RemoveEffect { place })
+    );
+    assert!(window.shows("+6 more"));
+}
+
+#[test]
+fn parameters_say_which_effect_they_belong_to() {
+    let mut window = Window::new();
+    window.open_device();
+    let first = window.add_effect(TRACK, "Aa");
+    let target = AutomationTarget::param(first, 1);
+    window.app.timeline.automation.open(target);
+    window.frame(Vec::new());
+    let shows =
+        |window: &Window, name: &str| window.texts.iter().any(|(text, _)| text.starts_with(name));
+    assert!(shows(&window, "Drive") && !shows(&window, "Drive ("));
+    let second = window.add_effect(TRACK, "Aa");
+    assert!(shows(&window, "Drive (1. Aa)"));
+    window
+        .app
+        .timeline
+        .automation
+        .open(AutomationTarget::param(second, 1));
+    window.frame(Vec::new());
+    assert!(shows(&window, "Drive (2. Aa)"));
 }

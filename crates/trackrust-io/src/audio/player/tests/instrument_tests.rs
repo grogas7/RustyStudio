@@ -241,7 +241,8 @@ fn effects_and_instruments_have_their_own_places() {
         Err(AudioError::PluginError(error))
     };
     assert_eq!(player.set_instrument_plugin(1, &effect), wrong(false));
-    assert_eq!(player.load_plugin(OnTrack(1), &instrument), wrong(true));
+    let result = player.load_plugin(OnTrack(1), &instrument);
+    assert_eq!(result.map(|_| ()), wrong(true));
     let gone = player.set_instrument_plugin(99, &instrument);
     assert_eq!(gone, Err(AudioError::TrackNotFound));
     assert_eq!(*player.arrangement(), before);

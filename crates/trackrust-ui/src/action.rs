@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use egui::{Event, Key, Ui};
 use trackrust_core::automation::AutomationTarget;
-use trackrust_core::mixer::StripId;
+use trackrust_core::mixer::{PluginPlace, StripId};
 use trackrust_core::plugin::PluginDescriptor;
 
 use crate::app::ViewState;
@@ -53,16 +53,22 @@ pub(crate) enum Action {
     /// Puts a WAV file on the selected track, at the playhead.
     ImportFile(PathBuf),
     ScanPlugins,
-    /// Puts a plugin on the selected track or bus.
+    /// Adds a plugin to the effects of the selected track or bus, or makes it the instrument.
     LoadPlugin(PluginDescriptor),
-    /// Puts a plugin on this one, in place of the one that is there.
+    /// The same for this one.
     LoadPluginOn(StripId, PluginDescriptor),
-    UnloadPlugin(StripId),
-    /// Opens the own window of the plugin of a track or bus, or brings it to the front. If it has
-    /// none, its parameters are shown.
-    OpenPlugin(StripId),
+    UnloadPlugin(PluginPlace),
+    /// Whether the sound goes past an effect.
+    BypassEffect(PluginPlace, bool),
+    /// Moves an effect to another index among those of its track or bus.
+    MoveEffect(PluginPlace, usize),
+    /// Opens the own window of a plugin, or brings it to the front. If it has none, its parameters are
+    /// shown.
+    OpenPlugin(PluginPlace),
+    /// Closes the window of a plugin, which stays loaded.
+    ClosePlugin(PluginPlace),
     /// Shows the parameters of a plugin in the panel with all plugins.
-    ShowPluginParams(StripId),
+    ShowPluginParams(PluginPlace),
     /// Opens the window for the instrument of a track, or brings it to the front.
     ShowInstrument(u64),
     /// Asks for a WAV file for the sampler of a track.

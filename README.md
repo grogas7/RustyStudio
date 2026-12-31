@@ -124,7 +124,7 @@ and in the other tabs. Entries that are greyed out do not exist yet.
 - Drag in the ruler to select time. The loop button repeats it, or everything if nothing is
   selected.
 - Below the name of each track are **R**, which arms it, and its input: audio, MIDI or none. At the right
-  end are its plugin and instrument, pan, gain, levels, mute, solo and automation, and a loudspeaker that
+  end are its effects and its instrument (♪), pan, gain, levels, mute, solo and automation, and a loudspeaker that
   shows whether it can be heard. The gain is the green arrow: drag it to the
   right for more. The line in it is at 0 dB, and the levels of both sides are below it.
   Double-click pan or gain to reset it. Right-click the name of a track to remove it.
@@ -196,7 +196,7 @@ mixer. Their lanes are below all tracks.
   selected track, at the playhead, and opens its notes in the MIDI editor below the timeline. A
   double click on a MIDI clip opens them again.
 - The track needs an instrument to be heard, which a new clip brings along: the **TrackRust Synth**.
-  Its sound goes through the track's plugin, fader and sends, like that of a WAV file.
+  Its sound goes through the track's effects, fader and sends, like that of a WAV file.
 - The field with the ♪ in the row of the track and in the mixer opens the window of the instrument,
   or offers a choice if there is none. Every track has its own window. Another choice of the instrument
   cannot be undone, and takes the settings of the previous one and its automation with it.
@@ -240,7 +240,7 @@ changing the tempo ends it.
    output, and is best the same device. The meter below it moves when it hears something.
 3. Arm a track with **R**, below its name. Its input, next to **R**, is **Audio** unless you have changed
    it or the track has an instrument. A small meter appears below these buttons.
-4. You now hear yourself through the plugin, the fader and the sends of the track. That ends when you disarm
+4. You now hear yourself through the effects, the fader and the sends of the track. That ends when you disarm
    it or choose another input. The recording is always what comes from the device, without any of this. So
    mute the track if you do not want to hear it: it is recorded all the same.
 5. Press the **record button**. Playback begins at the playhead, and the track is red while it is recorded.
@@ -274,10 +274,15 @@ It does so when it starts for the first time, and remembers the result in
 `%APPDATA%\TrackRust\plugins.ron`. After installing or updating plugins, press **Rescan** in the browser.
 Plugins that have been removed from the computer disappear from the list by themselves.
 
-- Double-click a plugin in the browser to load it on the selected track or bus, or click the plugin
-  field of any track or bus and choose one.
-- Click the name of a loaded plugin to open its own window. Right-click it for its parameters, or to
-  unload it.
+- Double-click a plugin in the browser to add it to the selected track or bus, or click the empty field of
+  any track or bus and choose one. With the **+** next to the instrument, you add another one.
+- A track or bus can have up to 8 effects. They are on top of each other, and the sound goes through them from
+  the top to the bottom. A track gets higher by itself to show all of them. If you have chosen a lower
+  height, the last field has a menu with the rest.
+- Click the name of an effect to open its own window, or to bring it to the front. The **X** next to the name
+  closes the window. The plugin stays loaded.
+- Right-click an effect to **bypass** it, to move it up or down, to see its parameters, or to **unload** it. None
+  of this can be undone.
 - V shows the panel **Plugins** with a card for every plugin in use. Click a card to select its track
   or bus and see its parameters, with a slider and an **A** for automation each.
 - The windows of several plugins can be open at once, and stay in front of TrackRust. The bar **Open
@@ -322,7 +327,7 @@ The most important ones:
 - Undoing a recording leaves its WAV file on the disk.
 - Instruments only get notes with their velocity: no pitch bend, no sustain pedal and no other controllers.
 - The Sampler has a single sample for all notes, without a loop.
-- There is only one effect plugin per track.
+- A track or bus can have at most 8 effect plugins.
 - A plugin that crashes takes TrackRust down with it.
 - The delay of plugins is shown, but not compensated.
 - VST3 plugins and the windows of plugins need Windows.

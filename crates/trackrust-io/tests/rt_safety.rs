@@ -245,7 +245,7 @@ fn playing_with_midi(
     let (keyboard, midi) = midi_input_channel();
     let mut engine = PlaybackEngine::new(Box::new(backend), snapshot, writer, midi);
     engine
-        .send(RtCommand::SelectStrip(StripId::Track(1)))
+        .send(RtCommand::SelectPlugin(StripId::Track(1).into()))
         .unwrap();
     engine.start().unwrap();
     engine.send(RtCommand::Play).unwrap();
@@ -322,8 +322,8 @@ fn engine_callback_with_plugins_and_new_snapshots_does_not_allocate() {
     assert_eq!(out[0], 0.25 * (2.0 + 0.5 + 3.0));
     let now = *telemetry.read();
     assert_eq!(
-        (now.plugin_strip, now.params.values()),
-        (Some(StripId::Track(1)), &[2.0][..])
+        (now.plugin_place, now.params.values()),
+        (Some(StripId::Track(1).into()), &[2.0][..])
     );
 
     // Giving the plugins back.
@@ -362,7 +362,7 @@ fn the_whole_mixer_does_not_allocate() {
     let (mut engine, mut callback, mut telemetry) = playing(snapshot(&input, Some(processor)));
     engine.send(RtCommand::SetLoop(true)).unwrap();
     engine
-        .send(RtCommand::SelectStrip(StripId::Bus(1)))
+        .send(RtCommand::SelectPlugin(StripId::Bus(1).into()))
         .unwrap();
     let mut out = [0.0_f32; FRAMES * 2];
     assert_no_alloc(|| {
@@ -372,7 +372,7 @@ fn the_whole_mixer_does_not_allocate() {
     });
     let now = *telemetry.read();
     assert_eq!((now.track_count, now.bus_count), (2, 1));
-    assert_eq!(now.plugin_strip, Some(StripId::Bus(1)));
+    assert_eq!(now.plugin_place, Some(StripId::Bus(1).into()));
     // All of it is panned to the left. The clips are at 0.25 or 0.5, doubled by the plugin.
     let [left, right] = now.bus_levels.get(0);
     assert!((0.5..=1.0).contains(&left) && right == 0.0, "{left}");
@@ -420,6 +420,90 @@ fn the_whole_mixer_does_not_allocate() {
     slot.close(returned.remove(0).1);
 }
 
+/// Full chains on a track and a bus, of which some are plugins with a single channel. New snapshots move the
+/// effects, bypass them, leave some out and bring them back, while they follow automation.
+#[test]
+fn chains_of_effects_do_not_allocate() {
+    use trackrust_core::mixer::{MAX_EFFECTS_PER_STRIP, PluginPlace};
+    let mut input = arrangement();
+    let mixer = &mut input.0;
+    mixer.add_bus(1, "Reverb").unwrap();
+    mixer.add_send(1, 1).unwrap();
+    let mut slots = Vec::new();
+    let mut processors = Vec::new();
+    for strip in [StripId::Track(1), StripId::Bus(1)] {
+        for index in 0..MAX_EFFECTS_PER_STRIP {
+            let (slot, processor) = match index % 3 {
+                0 => test_plugin::slot::<2>(RATE, 1024),
+                1 => test_plugin::slot::<1>(RATE, 1024),
+                _ => vst3_test_plugin::slot(RATE, 1024),
+            };
+            let place = mixer.add_effect(strip, slot.descriptor().clone());
+            processors.push((place.unwrap(), Some(processor)));
+            slots.push(slot);
+        }
+        let target = AutomationTarget::param(PluginPlace::new(strip, 3), GAIN_ID);
+        for (beat, value) in [(0.0, 0.5), (4.0, 1.5)] {
+            let command = EditCommand::AddAutomationPoint {
+                target,
+                beat,
+                value,
+            };
+            command.apply(mixer).unwrap();
+        }
+    }
+    let instance = |place: PluginPlace| {
+        let strip = u64::from(place.strip == StripId::Bus(1));
+        1 + strip * 100 + u64::from(place.slot)
+    };
+    let mut first = ArrangementSnapshot::new(&input.0, &input.1, RATE).unwrap();
+    for (place, processor) in &mut processors {
+        first.set_plugin(*place, instance(*place), processor.take());
+    }
+    let (mut engine, mut callback, mut telemetry) = playing(first);
+    let mut out = [0.0_f32; FRAMES * 2];
+    for call in 0..CALLS {
+        let strip = [StripId::Track(1), StripId::Bus(1)][call % 2];
+        let place = PluginPlace::new(strip, (call / 2 % MAX_EFFECTS_PER_STRIP) as u32);
+        let mixer = &mut input.0;
+        match call % 5 {
+            0 | 1 => {
+                assert!(mixer.set_bypass(place, mixer.effect(place).is_some_and(|e| !e.bypass)))
+            }
+            _ => {
+                mixer.move_effect(place, call * 7 % MAX_EFFECTS_PER_STRIP);
+            }
+        }
+        let mut next = ArrangementSnapshot::new(mixer, &input.1, RATE).unwrap();
+        for (place, _) in &processors {
+            next.set_plugin(*place, instance(*place), None);
+        }
+        engine.set_snapshot(next);
+        engine.send(RtCommand::SelectPlugin(place)).unwrap();
+        engine.send(RtCommand::Seek(call as u64 * 64)).unwrap();
+        assert_no_alloc(|| {
+            callback(&mut out);
+            callback(&mut out);
+        });
+        for mut retired in engine.take_retired() {
+            // All of them went along.
+            let snapshot = Arc::get_mut(&mut retired).unwrap();
+            assert!(snapshot.take_plugins().is_empty());
+        }
+        assert_eq!(telemetry.read().plugin_place, Some(place));
+        assert!(out.iter().all(|sample| sample.is_finite()));
+    }
+    engine.set_snapshot(ArrangementSnapshot::empty());
+    assert_no_alloc(|| callback(&mut out));
+    let mut retired = engine.take_retired().remove(0);
+    let mut returned = Arc::get_mut(&mut retired).unwrap().take_plugins();
+    assert_eq!(returned.len(), slots.len());
+    returned.sort_by_key(|(instance, _)| *instance);
+    for (slot, (_, processor)) in slots.into_iter().zip(returned) {
+        slot.close(processor);
+    }
+}
+
 /// Automation of everything at once, with a CLAP and a VST3 plugin: a send to a bus, the
 /// limiter, lanes that are edited, turned off and removed while they play, and all the ways to
 /// get from automated to manual values and back.
@@ -436,8 +520,12 @@ fn automation_does_not_allocate() {
     mixer.add_send(1, 1).unwrap();
     let (mut clap, clap_processor) = test_plugin::slot::<2>(RATE, 1024);
     let (mut vst3, vst3_processor) = vst3_test_plugin::slot(RATE, 1024);
-    mixer.tracks[0].plugin = Some(clap.descriptor().clone());
-    mixer.buses[0].plugin = Some(vst3.descriptor().clone());
+    mixer
+        .add_effect(StripId::Track(1), clap.descriptor().clone())
+        .unwrap();
+    mixer
+        .add_effect(StripId::Bus(1), vst3.descriptor().clone())
+        .unwrap();
     let clap_gain = AutomationTarget::param(StripId::Track(1), GAIN_ID);
     let targets = [
         (TrackGain(1), -20.0, 0.0),
@@ -676,7 +764,7 @@ fn midi_does_not_allocate() {
         for command in [
             RtCommand::StopRecord,
             RtCommand::Seek(call as u64 * 10),
-            RtCommand::SelectStrip(StripId::Track(1 + call as u64 % 3)),
+            RtCommand::SelectPlugin(StripId::Track(1 + call as u64 % 3).into()),
             match call % 4 {
                 0 => RtCommand::Pause,
                 1 => RtCommand::Record { audio: false },
@@ -1210,7 +1298,7 @@ fn play_instrument_plugin(mut slot: PluginSlot, instrument: Box<PluginProcessor>
     let first = snapshot(&input, Some(effect), Some(instrument));
     let (mut engine, mut callback, mut reader, mut midi) = playing_with_midi(first);
     engine.send(RtCommand::SetLoop(true)).unwrap();
-    let select = RtCommand::SelectStrip(StripId::Instrument(1));
+    let select = RtCommand::SelectPlugin(StripId::Instrument(1).into());
     engine.send(select).unwrap();
     let mut out = [0.0_f32; FRAMES * 2];
     // More than a whole turn of the loop.
@@ -1247,7 +1335,7 @@ fn play_instrument_plugin(mut slot: PluginSlot, instrument: Box<PluginProcessor>
     }
     let now = *reader.read();
     assert!(now.levels.get(0)[0] > 0.05 && now.bus_levels.get(0)[0] > 0.05);
-    assert_eq!(now.plugin_strip, Some(StripId::Instrument(1)));
+    assert_eq!(now.plugin_place, Some(StripId::Instrument(1).into()));
     assert_eq!(now.params.values().len(), 2);
 
     engine.set_snapshot(ArrangementSnapshot::empty());
@@ -1390,7 +1478,9 @@ fn saving_the_states_of_plugins_does_not_make_the_callback_allocate() {
         end: 4.0,
     }));
     mixer.tracks[0].instrument = Some(InstrumentKind::Synth);
-    mixer.tracks[0].plugin = Some(test_plugin::descriptor::<2>());
+    mixer
+        .add_effect(StripId::Track(1), test_plugin::descriptor::<2>())
+        .unwrap();
     let target = AutomationTarget::param(StripId::Track(1), GAIN_ID);
     for (beat, value) in [(0.0, 0.5), (2.0, 1.5)] {
         let add = EditCommand::AddAutomationPoint {

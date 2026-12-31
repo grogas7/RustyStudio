@@ -24,7 +24,7 @@ use serde_derive::{Deserialize, Serialize};
 
 use crate::arrangement::Arrangement;
 use crate::instrument::{InstrumentKind, InstrumentParamInfo, plugin_param_place};
-use crate::mixer::{MAX_DB, SILENCE_DB, StripId};
+use crate::mixer::{MAX_DB, PluginPlace, SILENCE_DB, StripId};
 
 /// The limits of automation. They keep the time and the memory that a snapshot needs within
 /// bounds.
@@ -47,12 +47,17 @@ pub enum AutomationTarget {
     },
     BusGain(u64),
     BusPan(u64),
+    /// A parameter of an effect. The slot is that of the [`Effect`](crate::mixer::Effect).
     TrackPluginParam {
         track_id: u64,
+        #[serde(default)]
+        slot: u32,
         param_id: u32,
     },
     BusPluginParam {
         bus_id: u64,
+        #[serde(default)]
+        slot: u32,
         param_id: u32,
     },
     /// A parameter of the instrument of a track.
@@ -77,10 +82,19 @@ impl AutomationTarget {
         }
     }
 
-    pub fn param(strip: StripId, param_id: u32) -> Self {
+    pub fn param(place: impl Into<PluginPlace>, param_id: u32) -> Self {
+        let PluginPlace { strip, slot } = place.into();
         match strip {
-            StripId::Track(track_id) => Self::TrackPluginParam { track_id, param_id },
-            StripId::Bus(bus_id) => Self::BusPluginParam { bus_id, param_id },
+            StripId::Track(track_id) => Self::TrackPluginParam {
+                track_id,
+                slot,
+                param_id,
+            },
+            StripId::Bus(bus_id) => Self::BusPluginParam {
+                bus_id,
+                slot,
+                param_id,
+            },
             StripId::Instrument(track_id) => Self::InstrumentParam { track_id, param_id },
         }
     }
@@ -100,14 +114,28 @@ impl AutomationTarget {
         }
     }
 
-    /// The track or bus and the ID of the parameter, if it is one of a plugin.
-    pub fn plugin_param(self) -> Option<(StripId, u32)> {
+    /// The place of the plugin and the ID of the parameter, if it is one of an effect.
+    pub fn plugin_param(self) -> Option<(PluginPlace, u32)> {
         match self {
-            Self::TrackPluginParam { track_id, param_id } => {
-                Some((StripId::Track(track_id), param_id))
-            }
-            Self::BusPluginParam { bus_id, param_id } => Some((StripId::Bus(bus_id), param_id)),
+            Self::TrackPluginParam {
+                track_id,
+                slot,
+                param_id,
+            } => Some((PluginPlace::new(StripId::Track(track_id), slot), param_id)),
+            Self::BusPluginParam {
+                bus_id,
+                slot,
+                param_id,
+            } => Some((PluginPlace::new(StripId::Bus(bus_id), slot), param_id)),
             _ => None,
+        }
+    }
+
+    /// Whether it is a parameter of the effect or the instrument at a place.
+    pub fn is_param_of(self, place: PluginPlace) -> bool {
+        match place.instrument_of() {
+            Some(track_id) => self.is_of_instrument(track_id),
+            None => self.plugin_param().is_some_and(|(owner, _)| owner == place),
         }
     }
 
@@ -343,13 +371,9 @@ impl Arrangement {
                 let track = self.track(track_id);
                 track.is_some_and(|track| track.send(bus_id).is_some())
             }
-            TrackPluginParam { track_id, .. } => {
-                let track = self.track(track_id);
-                track.is_some_and(|track| track.plugin.is_some())
-            }
-            BusPluginParam { bus_id, .. } => {
-                let bus = self.bus(bus_id);
-                bus.is_some_and(|bus| bus.plugin.is_some())
+            TrackPluginParam { .. } | BusPluginParam { .. } => {
+                let effect = target.plugin_param();
+                effect.is_some_and(|(place, _)| self.effect(place).is_some())
             }
             InstrumentParam { track_id, param_id } => {
                 let instrument = self.track(track_id).and_then(|track| track.instrument);
@@ -439,8 +463,9 @@ mod tests {
         arrangement.add_track(2);
         arrangement.add_bus(1, "").unwrap();
         arrangement.add_send(1, 1).unwrap();
-        arrangement.tracks[0].plugin = Some(plugin());
-        arrangement.buses[0].plugin = Some(plugin());
+        for strip in [StripId::Track(1), StripId::Bus(1)] {
+            arrangement.add_effect(strip, plugin()).unwrap();
+        }
         arrangement
     }
 
@@ -603,7 +628,7 @@ mod tests {
         assert!(BusGain(2).needs_bus(2) && !TrackGain(2).needs_bus(2));
         let param = AutomationTarget::param(StripId::Bus(2), 9);
         assert!(param.needs_bus(2));
-        assert_eq!(param.plugin_param(), Some((StripId::Bus(2), 9)));
+        assert_eq!(param.plugin_param(), Some((StripId::Bus(2).into(), 9)));
         assert_eq!(
             (MasterGain.strip(), MasterGain.plugin_param()),
             (None, None)

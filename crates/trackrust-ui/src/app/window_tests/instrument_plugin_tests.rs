@@ -72,7 +72,7 @@ impl Window {
     fn plugin_loaded(&mut self, params: Vec<ParamInfo>, editor: EditorState) {
         self.events
             .send(AudioEvent::PluginLoaded {
-                strip: PLACE,
+                place: PLACE.into(),
                 descriptor: dexed(),
                 params,
                 editor,
@@ -191,7 +191,9 @@ fn the_window_of_a_plugin_has_its_parameters_and_buttons() {
 
     let editor = window.places("Editor").pop().unwrap();
     window.click_at(editor);
-    let open = AudioCommand::OpenPluginEditor { strip: PLACE };
+    let open = AudioCommand::OpenPluginEditor {
+        place: PLACE.into(),
+    };
     assert_eq!(window.sent_commands(), [open]);
 
     // By the plugin's own ID, and shown at once.
@@ -200,7 +202,7 @@ fn the_window_of_a_plugin_has_its_parameters_and_buttons() {
     window.type_text("0.75");
     window.key(Modifiers::NONE, Key::Enter);
     let set = AudioCommand::SetPluginParam {
-        strip: PLACE,
+        place: PLACE.into(),
         param_id: 20,
         value: 0.75,
     };
@@ -225,7 +227,9 @@ fn a_plugin_without_a_window_has_no_use_for_the_button() {
     // While it is being loaded, there is nothing to show yet.
     window
         .events
-        .send(AudioEvent::PluginUnloaded { strip: PLACE })
+        .send(AudioEvent::PluginUnloaded {
+            place: PLACE.into(),
+        })
         .unwrap();
     window.frame(Vec::new());
     assert!(window.shows("Loading…"));
@@ -260,7 +264,12 @@ fn lanes_offer_the_parameters_of_a_plugin() {
     };
     assert_eq!(*added, target(0));
     assert!(window.app.view.has_automated_instrument(1));
-    assert!(!window.app.view.has_automated_params(StripId::Track(1)));
+    assert!(
+        !window
+            .app
+            .view
+            .has_automated_params(StripId::Track(1).into())
+    );
 }
 
 #[test]

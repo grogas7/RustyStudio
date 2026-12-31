@@ -383,6 +383,15 @@ impl Window {
                     let track = arrangement.track_mut(*track_id).unwrap();
                     assert!(track.set_instrument_param(*param_id, *value));
                 }
+                AudioCommand::RemoveEffect { place } => {
+                    arrangement.remove_effect(*place).unwrap();
+                }
+                AudioCommand::BypassEffect { place, bypass } => {
+                    assert!(arrangement.set_bypass(*place, *bypass));
+                }
+                AudioCommand::MoveEffect { place, index } => {
+                    assert!(arrangement.move_effect(*place, *index));
+                }
                 AudioCommand::RemoveBus { bus_id } => {
                     arrangement.remove_bus(*bus_id).unwrap();
                 }
@@ -444,11 +453,14 @@ impl Window {
     /// Puts the first plugin of [`scan`](Self::scan) on a track or bus.
     fn load_plugin(&mut self, strip: StripId, params: Vec<ParamInfo>, editor: EditorState) {
         let descriptor = self.scan().remove(0);
-        *self.arrangement.strip_plugin_mut(strip).unwrap() = Some(descriptor.clone());
+        if self.arrangement.plugin_at(strip.into()).is_none() {
+            let added = self.arrangement.add_effect(strip, descriptor.clone());
+            assert_eq!(added, Ok(strip.into()));
+        }
         self.report();
         self.events
             .send(AudioEvent::PluginLoaded {
-                strip,
+                place: strip.into(),
                 descriptor,
                 params,
                 editor,
@@ -739,8 +751,8 @@ fn the_browser_finds_and_loads_plugins() {
     window.click("AmpliTube 5");
     assert!(window.carry_out().is_empty());
     window.double_click("AmpliTube 5");
-    let load = AudioCommand::SetTrackPlugin {
-        track_id: 3,
+    let load = AudioCommand::AddEffect {
+        strip: StripId::Track(3),
         plugin: plugins[0].clone(),
     };
     assert_eq!(window.carry_out(), std::slice::from_ref(&load));

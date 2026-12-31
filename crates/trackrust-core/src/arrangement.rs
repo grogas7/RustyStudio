@@ -16,7 +16,7 @@ use crate::input::InputSource;
 use crate::instrument::{InstrumentKind, InstrumentSettings, SamplerSettings, SynthParams};
 use crate::master::Master;
 use crate::midi::MidiClip;
-use crate::mixer::{Bus, Send, StripId};
+use crate::mixer::{Bus, Effect, Send, StripId};
 use crate::plugin::PluginDescriptor;
 
 pub const DEFAULT_BPM: f64 = 120.0;
@@ -39,7 +39,7 @@ const MIN_LOOP_BEATS: f64 = 1.0 / 16.0;
 /// Trimming and splitting do not make a clip shorter than this.
 pub const MIN_CLIP_BEATS: f64 = 1.0 / 32.0;
 
-/// The plugin on a track or a bus.
+/// The plugin of an effect or an instrument.
 pub type PluginRef = PluginDescriptor;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -63,7 +63,7 @@ pub struct Track {
     /// track turns it on, see [`set_armed`](Self::set_armed).
     #[serde(default)]
     pub monitor: bool,
-    /// What plays the MIDI clips of the track. Its sound goes through the plugin.
+    /// What plays the MIDI clips of the track. Its sound goes through the effects.
     pub instrument: Option<InstrumentKind>,
     /// What the user has set for the synthesizer. A new instrument begins with the defaults. These
     /// are left out of project files. The name of this field is older than all other instruments.
@@ -76,7 +76,10 @@ pub struct Track {
     /// [`InstrumentKind::Plugin`], and never otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instrument_plugin: Option<PluginRef>,
-    pub plugin: Option<PluginRef>,
+    /// What the sound goes through, in this order. At most
+    /// [`MAX_EFFECTS_PER_STRIP`](crate::mixer::MAX_EFFECTS_PER_STRIP).
+    #[serde(default)]
+    pub effects: Vec<Effect>,
     /// To different buses, and at most
     /// [`MAX_SENDS_PER_TRACK`](crate::mixer::MAX_SENDS_PER_TRACK).
     pub sends: Vec<Send>,
@@ -102,7 +105,7 @@ impl Track {
             instrument_params: SynthParams::default(),
             sampler: SamplerSettings::default(),
             instrument_plugin: None,
-            plugin: None,
+            effects: Vec::new(),
             sends: Vec::new(),
             height: None,
         }

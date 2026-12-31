@@ -740,6 +740,7 @@ fn refuses_clips_at_another_sample_rate() {
 #[cfg(feature = "test-plugin")]
 mod plugins {
     use super::*;
+    use crate::plugin::PluginSlot;
     use crate::plugin::test_plugin::{self, GAIN_ID};
 
     fn with_plugin(
@@ -788,10 +789,8 @@ mod plugins {
     /// long as that does not change, they are the same instances, with all of their state.
     fn processors(snapshot: &mut ArrangementSnapshot) -> [*const PluginProcessor; 2] {
         [StripId::Track(1), StripId::Bus(1)].map(|strip| {
-            let strip = snapshot.strip_mut(strip).unwrap();
-            strip
-                .processor_mut()
-                .map_or(std::ptr::null(), |p| &raw const *p)
+            let plugin = snapshot.plugin(strip);
+            plugin.map_or(std::ptr::null(), |p| &raw const *p)
         })
     }
 
@@ -864,9 +863,11 @@ mod plugins {
         input.0.add_bus(1, "").unwrap();
         input.0.add_send(1, 1).unwrap();
         // The arrangement has to know about them.
-        input.0.tracks[0].plugin = Some(test_plugin::descriptor::<2>());
-        input.0.buses[0].plugin = Some(test_plugin::descriptor::<2>());
         let strips = [StripId::Track(1), StripId::Bus(1)];
+        for strip in strips {
+            let descriptor = test_plugin::descriptor::<2>();
+            input.0.add_effect(strip, descriptor).unwrap();
+        }
         for (strip, points) in strips
             .into_iter()
             .zip([[(0.0, 1.0), (2.0, 0.0)], [(0.0, 0.0), (2.0, 2.0)]])
@@ -883,10 +884,7 @@ mod plugins {
 
         // Not playing: a half, and as it is.
         let params = |mixer: &mut ArrangementSnapshot| {
-            strips.map(|strip| {
-                let strip = mixer.strip_mut(strip).unwrap();
-                strip.processor_mut().unwrap().params().values()[0]
-            })
+            strips.map(|strip| mixer.plugin(strip).unwrap().params().values()[0])
         };
         block::<4>(&mut mixer, 0, false);
         assert_eq!(params(&mut mixer), [0.5, 1.0]);
@@ -914,6 +912,168 @@ mod plugins {
         let mut plugins = without.take_plugins();
         bus_slot.close(plugins.remove(1).1);
         track_slot.close(plugins.remove(0).1);
+    }
+
+    /// Two effects that do not sound the same in the other order: one makes the sound mono, and the other
+    /// halves the right side.
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Kind {
+        Mono,
+        Half,
+    }
+
+    /// The arrangement has the effects at the places 0, 1 and so on, each with its place + 1 as its instance.
+    fn with_effects(
+        input: &mut (Arrangement, ClipSamples),
+        strip: StripId,
+        kinds: &[Kind],
+    ) -> (ArrangementSnapshot, Vec<PluginSlot>) {
+        let mut slots = Vec::new();
+        let mut processors = Vec::new();
+        for kind in kinds {
+            let (slot, processor) = match kind {
+                Kind::Mono => test_plugin::slot::<1>(RATE, MAX_BLOCK_FRAMES),
+                Kind::Half => test_plugin::slot::<2>(RATE, MAX_BLOCK_FRAMES),
+            };
+            let place = input.0.add_effect(strip, slot.descriptor().clone());
+            processors.push((place.unwrap(), processor));
+            slots.push(slot);
+        }
+        let mut snapshot = snapshot(input);
+        for (place, processor) in processors {
+            snapshot.set_plugin(place, u64::from(place.slot) + 1, Some(processor));
+        }
+        (snapshot, slots)
+    }
+
+    /// Goes on with another version of the arrangement, with the same effects.
+    fn next(
+        current: &mut ArrangementSnapshot,
+        input: &(Arrangement, ClipSamples),
+    ) -> ArrangementSnapshot {
+        let mut next = snapshot(input);
+        for place in input.0.plugin_places() {
+            next.set_plugin(place, u64::from(place.slot) + 1, None);
+        }
+        next.take_over(current);
+        next
+    }
+
+    fn close(mut snapshot: ArrangementSnapshot, slots: Vec<PluginSlot>) {
+        let mut plugins = snapshot.take_plugins();
+        assert_eq!(plugins.len(), slots.len());
+        plugins.sort_by_key(|(instance, _)| *instance);
+        for ((_, processor), slot) in plugins.into_iter().zip(slots) {
+            slot.close(processor);
+        }
+    }
+
+    #[test]
+    fn effects_come_one_after_the_other() {
+        const TRACK: StripId = StripId::Track(1);
+        let mut input = arrangement(&[&[(0.0, &[0.8; 64])]]);
+        let (mut mixer, mut slots) = with_effects(&mut input, TRACK, &[Kind::Mono, Kind::Half]);
+        // In the centre, each side is 3 dB down.
+        let centre = std::f32::consts::FRAC_1_SQRT_2;
+        let sides = |[left, right]: [f32; 2]| [0.8 * left * centre, 0.8 * right * centre];
+        assert_near(steady::<4>(&mut mixer), sides([1.0, 0.5]));
+        // Each has parameters of its own.
+        slots[0].set_param(GAIN_ID, 0.5).unwrap();
+        slots[1].set_param(GAIN_ID, 0.25).unwrap();
+        assert_near(steady::<4>(&mut mixer), sides([0.125, 0.0625]));
+        for (slot, value) in slots.iter_mut().zip([1.0, 1.0]) {
+            slot.set_param(GAIN_ID, value).unwrap();
+        }
+
+        // The other way round, with the same instances.
+        let [first, second] = [0, 1].map(|slot| PluginPlace::new(TRACK, slot));
+        let address =
+            |mixer: &mut ArrangementSnapshot, place| &raw const *mixer.plugin(place).unwrap();
+        let before = [first, second].map(|place| address(&mut mixer, place));
+        assert!(input.0.move_effect(second, 0));
+        let mut mixer = next(&mut mixer, &input);
+        assert_eq!(
+            [first, second].map(|place| address(&mut mixer, place)),
+            before
+        );
+        assert_near(steady::<4>(&mut mixer), sides([0.75, 0.75]));
+
+        // Without the first one that was loaded, which stays behind.
+        input.0.remove_effect(first).unwrap();
+        let mut old = mixer;
+        let mut mixer = next(&mut old, &input);
+        assert_near(steady::<4>(&mut mixer), sides([1.0, 0.5]));
+        let (instance, processor) = old.take_plugins().remove(0);
+        assert_eq!(instance, 1);
+        slots.remove(0).close(processor);
+        close(mixer, slots);
+    }
+
+    #[test]
+    fn a_bypassed_effect_is_not_heard_but_keeps_running() {
+        for strip in [StripId::Track(1), StripId::Bus(1)] {
+            let mut input = on_the_left(&[0.4]);
+            input.0.add_bus(1, "").unwrap();
+            if strip == StripId::Bus(1) {
+                // Only the bus can be heard.
+                input.0.add_send(1, 1).unwrap();
+            }
+            let direct = if strip == StripId::Bus(1) { 0.4 } else { 0.0 };
+            let (mut mixer, mut slots) = with_effects(&mut input, strip, &[Kind::Half; 2]);
+            slots[0].set_param(GAIN_ID, 0.5).unwrap();
+            slots[1].set_param(GAIN_ID, 0.5).unwrap();
+            assert_near(steady::<4>(&mut mixer), [direct + 0.1, 0.0]);
+
+            let place = PluginPlace::new(strip, 0);
+            assert!(input.0.set_bypass(place, true) && !input.0.set_bypass(place, true));
+            let mut mixer = next(&mut mixer, &input);
+            // It fades within a block, without a jump.
+            let fade: [f32; 4] = block(&mut mixer, 0, true).map(|sample| sample - direct);
+            assert_all_near(fade, [0.125, 0.15, 0.175, 0.2]);
+            assert_near(steady::<4>(&mut mixer), [direct + 0.2, 0.0]);
+            // It still follows its parameters.
+            slots[0].set_param(GAIN_ID, 0.25).unwrap();
+            block::<4>(&mut mixer, 0, true);
+            assert_eq!(mixer.plugin(place).unwrap().params().values()[0], 0.25);
+            assert_near(steady::<4>(&mut mixer), [direct + 0.2, 0.0]);
+
+            // Another snapshot does not fade again.
+            let mut mixer = next(&mut mixer, &input);
+            assert_all_near(block(&mut mixer, 0, true), [direct + 0.2; 4]);
+            input.0.set_bypass(place, false);
+            let mut mixer = next(&mut mixer, &input);
+            block::<4>(&mut mixer, 0, true);
+            assert_near(steady::<4>(&mut mixer), [direct + 0.05, 0.0]);
+            close(mixer, slots);
+        }
+    }
+
+    /// Two of the same plugin have the same parameters, but not the same automation.
+    #[test]
+    fn automation_belongs_to_one_of_the_effects() {
+        const TRACK: StripId = StripId::Track(1);
+        let mut input = on_the_left(&[0.4]);
+        let (mut mixer, slots) = with_effects(&mut input, TRACK, &[Kind::Half; 2]);
+        let [first, second] = [0, 1].map(|slot| PluginPlace::new(TRACK, slot));
+        let target = AutomationTarget::param(second, GAIN_ID);
+        automate(&mut input.0, target, &[(0.0, 0.5)]);
+        let gains = |mixer: &mut ArrangementSnapshot| {
+            [first, second].map(|place| mixer.plugin(place).unwrap().params().values()[0])
+        };
+        let mut mixer = next(&mut mixer, &input);
+        assert_near(steady::<4>(&mut mixer), [0.2, 0.0]);
+        assert_eq!(gains(&mut mixer), [1.0, 0.5]);
+        // It moves along.
+        assert!(input.0.move_effect(second, 0));
+        let mut mixer = next(&mut mixer, &input);
+        block::<4>(&mut mixer, 0, true);
+        assert_eq!(gains(&mut mixer), [1.0, 0.5]);
+        // Another effect that is removed does not take it along, but its own one does.
+        input.0.remove_effect(first).unwrap();
+        assert!(input.0.lane(target).is_some());
+        input.0.remove_effect(second).unwrap();
+        assert!(input.0.automation.is_empty());
+        close(mixer, slots);
     }
 }
 

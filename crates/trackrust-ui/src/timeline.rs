@@ -34,7 +34,7 @@ use crate::theme::colors;
 use crate::{clip, track_controls};
 
 const RULER_HEIGHT: f32 = 26.0;
-/// Unless the user has chosen another one, see [`Track::height`].
+/// Unless the user has chosen another one, see [`Track::height`], or there are many effects.
 const ROW_HEIGHT: f32 = 52.0;
 const ROW_SPACING: f32 = 2.0;
 /// How much of a row belongs to its lower edge, which can be dragged. The space below it does as well.
@@ -800,7 +800,12 @@ fn show_rows(
 
 /// How high the row of a track is, without its automation.
 fn row_height(track: &Track) -> f32 {
-    track.height.unwrap_or(ROW_HEIGHT)
+    track.height.unwrap_or(usual_height(track))
+}
+
+/// The same if the user has not chosen anything. All effects can be seen then.
+fn usual_height(track: &Track) -> f32 {
+    ROW_HEIGHT.max(track_controls::height_for_effects(track).round())
 }
 
 /// How high the automation below a row is. High tracks have more room for it, and low ones as much as
@@ -838,7 +843,7 @@ fn show_edge(ui: &Ui, row: Rect, track: &Track, commands: &mut Vec<AudioCommand>
         let new = (pointer.y + grabbed - row.top())
             .round()
             .clamp(MIN_TRACK_HEIGHT, MAX_TRACK_HEIGHT);
-        height = (new != ROW_HEIGHT).then_some(new);
+        height = (new != usual_height(track)).then_some(new);
     }
     if response.double_clicked() {
         height = None;

@@ -85,7 +85,7 @@ strips in `mixer.rs` and the rows of the timeline use the same widgets (`track_c
 commands.
 
 - **The selection** is a track, and for plugins possibly a bus instead (`TrackRustApp::selected_strip`).
-  The audio thread reports the parameters of that plugin only, so `plugin_rack.rs` opens only its card.
+  The audio thread reports the parameters of one effect only (`TrackRustApp::selected_place`), so `plugin_rack.rs` opens only its card.
 - **Settings** (`settings.rs`) are for all projects, and are saved by the UI as soon as they change.
   The control thread gets what it needs of them from `main.rs` when it starts, and later as
   `Preferences`. New fields need a default value, because older files do not have them.
@@ -119,7 +119,7 @@ contain the active lanes, and `mixer.rs` explains how each block follows them.
   them from the history, because only tracks can be restored.
 
 An instrument (`trackrust-core/src/instrument.rs`) turns the notes of a track into sound, before
-the track's plugin. `InstrumentProcessor` moves from snapshot to snapshot like a plugin's
+the track's effects. `InstrumentProcessor` moves from snapshot to snapshot like a plugin's
 processor. All that the control thread has of it is the queue for its parameters
 (`InstrumentControl`). `mixer/notes.rs` plays the notes, exact to the sample. The synthesizer itself
 is in `instrument/synth.rs`, and the sampler in `instrument/sampler.rs`. A track has an
@@ -165,8 +165,8 @@ thread. `recovery.rs` keeps autosaved copies in a folder of the program.
   `AudioCommand::changes_project`.
 - **Files are only written with `files::write_atomically`.**
 
-A plugin (`trackrust-core/src/plugin`) is split between threads as well, and every track and
-every bus can have one. `PluginSlot` stays on the control thread, which is CLAP's "main thread" and VST3's
+A plugin (`trackrust-core/src/plugin`) is split between threads as well. Every track and
+every bus has a chain of them, its `effects` (`mixer/model.rs`). `PluginSlot` stays on the control thread, which is CLAP's "main thread" and VST3's
 "UI thread": it creates, restarts and destroys the plugin and owns its editor window.
 `PluginProcessor` is lent to the audio callback as part of a snapshot and always comes back
 to be shut down. Parameter changes go through a queue of their own. Both are enums over the
@@ -176,7 +176,11 @@ and `plugin_folders`.
 
 - **A plugin never saves its state while it processes audio.** The control thread suspends it first,
   see `plugin/suspension.rs`. The audio thread goes on with silence in the meantime.
-- **An instrument is a plugin in another place**: `StripId::Instrument(track)`, next to that of the effect
+- **`PluginPlace` tells plugins apart**: a track or bus and the slot of the effect. The slot stays the same when
+  effects are moved, so it says nothing about the order, which is that of `effects`. Only files number them in
+  order, see `Project::save`.
+- **A bypassed effect is still processed**, or it could not save its state. The mixer leaves its sound out.
+- **An instrument is a plugin in another place**: `StripId::Instrument(track)`, next to the effects
   of the track. So loading, editor windows, saving, parking for undo and closing are the same for both. In
   a snapshot, `InstrumentProcessor` wraps its `PluginProcessor`.
 - **Notes for a plugin are collected first** (`plugin/notes.rs`), because it gets a whole block at once, with

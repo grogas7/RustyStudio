@@ -10,7 +10,7 @@ use egui::{
     Ui, WidgetInfo, vec2,
 };
 use trackrust_core::message::AudioCommand;
-use trackrust_core::mixer::StripId;
+use trackrust_core::mixer::PluginPlace;
 use trackrust_core::plugin::EditorState;
 
 use crate::app::ViewState;
@@ -27,21 +27,16 @@ const CROSS: f32 = 17.0;
 /// With more of them, the bar scrolls.
 const MAX_LINES: f32 = 3.0;
 
-/// The places of all plugins whose window is open: for each track its instrument and its effect, and then the
-/// buses.
-pub(crate) fn open_editors(view: &ViewState) -> impl Iterator<Item = StripId> {
-    let arrangement = &view.arrangement;
-    let tracks = arrangement.tracks.iter();
-    let tracks = tracks.flat_map(|t| [StripId::Instrument(t.id), StripId::Track(t.id)]);
-    let buses = arrangement.buses.iter().map(|bus| StripId::Bus(bus.id));
-    tracks.chain(buses).filter(|strip| {
-        let plugin = view.loaded_plugins.get(strip);
+/// The places of all plugins whose window is open, in the order of tracks and buses.
+pub(crate) fn open_editors(view: &ViewState) -> impl Iterator<Item = PluginPlace> {
+    view.arrangement.plugin_places().filter(|place| {
+        let plugin = view.loaded_plugins.get(place);
         plugin.is_some_and(|plugin| plugin.editor == EditorState::Open)
     })
 }
 
 pub(crate) fn show(ui: &mut Ui, view: &ViewState, commands: &mut Vec<AudioCommand>) {
-    let open: Vec<StripId> = open_editors(view).collect();
+    let open: Vec<PluginPlace> = open_editors(view).collect();
     if open.is_empty() {
         return;
     }
@@ -67,8 +62,8 @@ pub(crate) fn show(ui: &mut Ui, view: &ViewState, commands: &mut Vec<AudioComman
                     FontId::proportional(11.5),
                     colors().weak_text,
                 );
-                for strip in open {
-                    commands.extend(show_entry(ui, view, strip));
+                for place in open {
+                    commands.extend(show_entry(ui, view, place));
                 }
             });
         });
@@ -76,9 +71,9 @@ pub(crate) fn show(ui: &mut Ui, view: &ViewState, commands: &mut Vec<AudioComman
 }
 
 /// The name of the plugin with that of its track or bus below it, and a cross at the top right.
-fn show_entry(ui: &mut Ui, view: &ViewState, strip: StripId) -> Option<AudioCommand> {
-    let name = &view.loaded_plugins.get(&strip)?.descriptor.name;
-    let owner = view.arrangement.strip_name(strip).unwrap_or_default();
+fn show_entry(ui: &mut Ui, view: &ViewState, place: PluginPlace) -> Option<AudioCommand> {
+    let name = &view.loaded_plugins.get(&place)?.descriptor.name;
+    let owner = view.arrangement.strip_name(place.strip).unwrap_or_default();
     let line = |text: &str, size: f32, color| {
         let font = FontId::proportional(size);
         let mut job = LayoutJob::simple_singleline(text.to_owned(), font, color);
@@ -93,7 +88,7 @@ fn show_entry(ui: &mut Ui, view: &ViewState, strip: StripId) -> Option<AudioComm
     let size = vec2(ICON_WIDTH + width + CROSS + 6.0, HEIGHT);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
 
-    let id = Id::unique("open plugin").with(strip);
+    let id = Id::unique("open plugin").with(place);
     let response = ui.interact(rect, id, Sense::click());
     response.widget_info(|| {
         let label = format!("Show the window of {name} on {owner}");
@@ -118,9 +113,9 @@ fn show_entry(ui: &mut Ui, view: &ViewState, strip: StripId) -> Option<AudioComm
     let painter = ui.painter();
     let stroke = Stroke::new(1.0, stroke);
     painter.rect(rect, 6.0, colors().raised, stroke, StrokeKind::Inside);
-    let sign = match strip {
-        StripId::Instrument(_) => icon::NOTE,
-        _ => icon::PLUGIN,
+    let sign = match place.instrument_of() {
+        Some(_) => icon::NOTE,
+        None => icon::PLUGIN,
     };
     painter.text(
         rect.left_center() + vec2(5.0, 0.0),
@@ -145,9 +140,9 @@ fn show_entry(ui: &mut Ui, view: &ViewState, strip: StripId) -> Option<AudioComm
 
     let hint = "Closes this window. The plugin stays loaded.";
     if cross.on_hover_text(hint).clicked() {
-        return Some(AudioCommand::ClosePluginEditor { strip });
+        return Some(AudioCommand::ClosePluginEditor { place });
     }
     let hint = "Brings the window of this plugin to the front";
     let clicked = response.on_hover_text(hint).clicked();
-    clicked.then_some(AudioCommand::OpenPluginEditor { strip })
+    clicked.then_some(AudioCommand::OpenPluginEditor { place })
 }

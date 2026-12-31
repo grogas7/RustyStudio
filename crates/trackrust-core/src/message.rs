@@ -33,7 +33,7 @@ use crate::edit::EditCommand;
 use crate::input::{InputDeviceInfo, InputSource, InputStatus, LatencyCompensation};
 use crate::instrument::InstrumentKind;
 use crate::midi::{MAX_MIDI_QUEUE, MidiEvent};
-use crate::mixer::{MAX_BUSES, MAX_TRACKS, StripId};
+use crate::mixer::{MAX_BUSES, MAX_TRACKS, PluginPlace, StripId};
 use crate::plugin::{EditorState, ParamInfo, PluginDescriptor, SkippedPlugin};
 use crate::recovery::{Recoverable, RecoveryEntry, project_name};
 
@@ -135,7 +135,7 @@ pub enum AudioCommand {
     },
     /// Loads a plugin as the instrument of a track. Not an edit either, and
     /// [`SetTrackInstrument`](Self::SetTrackInstrument) removes it again. All others that are about a
-    /// plugin work with [`StripId::Instrument`].
+    /// plugin work with the place that [`StripId::Instrument`] stands for.
     SetInstrumentPlugin {
         track_id: u64,
         plugin: PluginDescriptor,
@@ -204,39 +204,43 @@ pub enum AudioCommand {
         track_id: u64,
         bus_id: u64,
     },
-    /// The track or bus whose plugin parameters are part of the [`Telemetry`].
-    SelectStrip {
-        strip: StripId,
+    /// The plugin whose parameters are part of the [`Telemetry`]. There does not have to be one yet.
+    SelectPlugin {
+        place: PluginPlace,
     },
     /// Looks into every installed plugin, and remembers the results for the next start.
     ScanPlugins,
-    /// Loads a plugin onto a track, in place of the one that is there.
-    SetTrackPlugin {
-        track_id: u64,
+    /// Loads a plugin as one more effect of a track or bus, after those that are there. None of what is
+    /// about effects is an edit.
+    AddEffect {
+        strip: StripId,
         plugin: PluginDescriptor,
     },
-    ClearTrackPlugin {
-        track_id: u64,
+    /// Unloads an effect. The others stay.
+    RemoveEffect {
+        place: PluginPlace,
     },
-    /// The same for a bus.
-    SetBusPlugin {
-        bus_id: u64,
-        plugin: PluginDescriptor,
+    /// Lets the sound go past an effect, which stays loaded and keeps running.
+    BypassEffect {
+        place: PluginPlace,
+        bypass: bool,
     },
-    ClearBusPlugin {
-        bus_id: u64,
+    /// Moves an effect to another index among those of its track or bus.
+    MoveEffect {
+        place: PluginPlace,
+        index: usize,
     },
     SetPluginParam {
-        strip: StripId,
+        place: PluginPlace,
         param_id: u32,
         value: f64,
     },
     /// Opens the own window of a plugin, or brings it to the front.
     OpenPluginEditor {
-        strip: StripId,
+        place: PluginPlace,
     },
     ClosePluginEditor {
-        strip: StripId,
+        place: PluginPlace,
     },
     /// Whether the windows of plugins stay in front of the window of the program, as they do at first. They
     /// are in the way of a question there.
@@ -298,10 +302,10 @@ impl AudioCommand {
             | Self::AddSend { .. }
             | Self::SetSend { .. }
             | Self::RemoveSend { .. }
-            | Self::SetTrackPlugin { .. }
-            | Self::ClearTrackPlugin { .. }
-            | Self::SetBusPlugin { .. }
-            | Self::ClearBusPlugin { .. }
+            | Self::AddEffect { .. }
+            | Self::RemoveEffect { .. }
+            | Self::BypassEffect { .. }
+            | Self::MoveEffect { .. }
             | Self::SetPluginParam { .. } => true,
             Self::Play
             | Self::Pause
@@ -317,7 +321,7 @@ impl AudioCommand {
             | Self::ListOutputDevices
             | Self::SetInputDevice { .. }
             | Self::ListInputDevices
-            | Self::SelectStrip { .. }
+            | Self::SelectPlugin { .. }
             | Self::ScanPlugins
             | Self::OpenPluginEditor { .. }
             | Self::ClosePluginEditor { .. }
@@ -343,7 +347,7 @@ impl AudioCommand {
             Self::SetLoop(looping) => Some(RtCommand::SetLoop(*looping)),
             Self::Seek(frame) => Some(RtCommand::Seek(*frame)),
             // No part of a snapshot, because it changes nothing about the sound.
-            Self::SelectStrip { strip } => Some(RtCommand::SelectStrip(*strip)),
+            Self::SelectPlugin { place } => Some(RtCommand::SelectPlugin(*place)),
             // Needs an armed track.
             Self::StartRecord => None,
             Self::SetBufferSize(_)
@@ -396,10 +400,10 @@ impl AudioCommand {
             | Self::AddSend { .. }
             | Self::SetSend { .. }
             | Self::RemoveSend { .. }
-            | Self::SetTrackPlugin { .. }
-            | Self::ClearTrackPlugin { .. }
-            | Self::SetBusPlugin { .. }
-            | Self::ClearBusPlugin { .. } => None,
+            | Self::AddEffect { .. }
+            | Self::RemoveEffect { .. }
+            | Self::BypassEffect { .. }
+            | Self::MoveEffect { .. } => None,
             // Goes to the audio thread through the plugin slot's own queue.
             Self::SetPluginParam { .. } => None,
         }
@@ -423,8 +427,8 @@ pub enum RtCommand {
     Seek(u64),
     /// Lets go of all notes, because nobody is left who would do it.
     ReleaseNotes,
-    /// See [`AudioCommand::SelectStrip`].
-    SelectStrip(StripId),
+    /// See [`AudioCommand::SelectPlugin`].
+    SelectPlugin(PluginPlace),
 }
 
 /// What the user prefers, as far as the control thread needs to know.
@@ -561,9 +565,9 @@ pub struct Telemetry {
     /// By how much the limiter turns down the master at the moment. Zero if it has nothing to
     /// do.
     pub gain_reduction_db: f32,
-    /// The track or bus that `loaded_plugin` and `params` are about. `None` if the selected one
-    /// has no plugin.
-    pub plugin_strip: Option<StripId>,
+    /// The plugin that `loaded_plugin` and `params` are about. `None` if there is none at the selected
+    /// place.
+    pub plugin_place: Option<PluginPlace>,
     pub loaded_plugin: Option<PluginName>,
     /// Current values of the plugin's parameters.
     pub params: ParamSnapshot,
@@ -704,9 +708,9 @@ pub enum AudioEvent {
         /// How many of the plugins that the last scan has found are gone.
         missing: usize,
     },
-    /// A track or bus has a plugin. Sent again if its parameters, editor or latency change.
+    /// There is a plugin at this place. Sent again if its parameters, editor or latency change.
     PluginLoaded {
-        strip: StripId,
+        place: PluginPlace,
         descriptor: PluginDescriptor,
         params: Vec<ParamInfo>,
         editor: EditorState,
@@ -714,8 +718,8 @@ pub enum AudioEvent {
         /// of [`Telemetry::latency_ms`], and nothing makes up for it.
         latency: Option<u32>,
     },
-    /// A track or bus has no plugin any more.
-    PluginUnloaded { strip: StripId },
+    /// There is no plugin at this place any more.
+    PluginUnloaded { place: PluginPlace },
     /// Another project is open. The events after this one tell everything about it. The warnings
     /// are about what was not found or could not be restored.
     ProjectOpened { warnings: Vec<String> },
@@ -919,12 +923,14 @@ mod tests {
             },
             AudioCommand::ClearSample { track_id: 1 },
             AudioCommand::OpenPluginEditor {
-                strip: StripId::Instrument(1),
+                place: StripId::Instrument(1).into(),
             },
             AudioCommand::SetMasterGain(0.5),
             AudioCommand::SetLimiter(true),
             AudioCommand::ScanPlugins,
-            AudioCommand::ClearTrackPlugin { track_id: 1 },
+            AudioCommand::RemoveEffect {
+                place: PluginPlace::new(StripId::Track(1), 2),
+            },
             AudioCommand::AddBus {
                 name: "Reverb".into(),
             },
@@ -946,15 +952,22 @@ mod tests {
                 level_db: -6.0,
                 enabled: true,
             },
-            AudioCommand::ClearBusPlugin { bus_id: 1 },
+            AudioCommand::BypassEffect {
+                place: PluginPlace::new(StripId::Bus(1), 1),
+                bypass: true,
+            },
+            AudioCommand::MoveEffect {
+                place: PluginPlace::new(StripId::Bus(1), 1),
+                index: 0,
+            },
             AudioCommand::RemoveBus { bus_id: 1 },
             AudioCommand::SetPluginParam {
-                strip: StripId::Bus(1),
+                place: StripId::Bus(1).into(),
                 param_id: 3,
                 value: 0.5,
             },
             AudioCommand::OpenPluginEditor {
-                strip: StripId::Track(1),
+                place: StripId::Track(1).into(),
             },
         ];
         commands.extend(
@@ -983,10 +996,10 @@ mod tests {
             (AudioCommand::SetLoop(true), RtCommand::SetLoop(true)),
             (AudioCommand::Seek(7), RtCommand::Seek(7)),
             (
-                AudioCommand::SelectStrip {
-                    strip: StripId::Bus(3),
+                AudioCommand::SelectPlugin {
+                    place: StripId::Bus(3).into(),
                 },
-                RtCommand::SelectStrip(StripId::Bus(3)),
+                RtCommand::SelectPlugin(StripId::Bus(3).into()),
             ),
         ];
         let (mut sender, mut receiver) = rt_command_channel();
@@ -1022,7 +1035,7 @@ mod tests {
             AudioCommand::SetMidiInputPort { port: None },
             AudioCommand::ScanPlugins,
             AudioCommand::OpenPluginEditor {
-                strip: StripId::Bus(1),
+                place: StripId::Bus(1).into(),
             },
         ] {
             assert_eq!(command.real_time(), None);

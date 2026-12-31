@@ -494,9 +494,13 @@ Scope:
 
 - The button to arm a track and the choice of its input are below its name. New tracks listen to audio. Tracks of older projects that have no input get audio, or MIDI with an instrument.
 
-Acceptance criteria: moving the view never selects, seeks or edits; heights are the same after saving and opening; format_version stays 1; MIDI is recorded as before.
+- Chains of up to 8 effects on each track and bus, in place of a single one: added from the browser, moved, bypassed and unloaded one by one. Each has its own window, state and automation.
 
-Not in scope: other modes of monitoring, zooming in height, heights for buses and the master.
+- The windows of plugins stay in front of the program, any number at once, with a bar that lists them. The X on the chip of an effect closes its window.
+
+Acceptance criteria: moving the view never selects, seeks or edits; heights and chains are the same after saving and opening; projects of version 1 open with one effect for each plugin; no allocation in the audio callback; MIDI is recorded as before.
+
+Not in scope: other modes of monitoring, zooming in height, heights for buses and the master, parallel chains, compensation for the delay of effects.
 
 
 
@@ -590,7 +594,7 @@ As of M4c, in the application shell, settings and master:
 
 As of M5a, in the mixer:
 
-- Every track and every bus has a single plugin slot. Several plugins in a row are not planned for 0.1.
+- Every track and every bus has a single plugin slot. Several plugins in a row are not planned for 0.1. (There are chains since 0.4.)
 
 - There can be at most 64 tracks, 16 buses, 4 sends per track and 64 sends in total.
 
@@ -750,7 +754,13 @@ As of 0.4, in the timeline and in monitoring:
 
 - Opening a project never turns monitoring on. A track that was armed for audio without it stays silent until it is armed again.
 
-- Whether a track without an input is from an older project is decided by the version in the file (app_version), because format_version has not changed.
+- Whether a track without an input is from an older project is decided by the version in the file (app_version): format_version 1 was there before and after inputs.
+
+- Chains of effects took format_version 2, because older versions would have ignored all effects. They refuse to open such files.
+
+- An effect has a slot that never changes while the program runs, so that automation, windows and the history find it wherever it is moved. Files number the slots in the order of the effects.
+
+- A bypassed effect is still processed, so that it can save its state and answer to its parameters.
 
 - With Follow on, the view returns to the playhead after it was moved during playback.
 

@@ -25,7 +25,7 @@ use trackrust_core::message::{
     BackendKind, DeviceInfo, Preferences, Recorded, RtCommand, TelemetryWriter, midi_input_channel,
 };
 use trackrust_core::mixer::{
-    ArrangementSnapshot, Bus, ClipSamples, MAX_BLOCK_FRAMES, MixerError, SampleRateMismatch,
+    ArrangementSnapshot, Bus, ClipSamples, MAX_BLOCK_FRAMES, PluginPlace, SampleRateMismatch,
     StripId, check_sample_rate,
 };
 use trackrust_core::plugin::{
@@ -74,14 +74,13 @@ pub struct Player {
     /// to its peaks, wherever it is. That may be in the arrangement, in the history, or in
     /// the clipboard of the UI.
     users: HashMap<u64, Weak<Vec<(f32, f32)>>>,
-    /// The plugin of each track and bus that has one, and those that are instruments.
-    plugins: BTreeMap<StripId, LoadedPlugin>,
+    /// The effects of all tracks and buses, and the plugins that are instruments.
+    plugins: BTreeMap<PluginPlace, LoadedPlugin>,
     /// The plugins of tracks that have been removed but can be restored by undoing. They stay
     /// loaded, so that they come back exactly as they were.
-    parked: BTreeMap<StripId, LoadedPlugin>,
-    /// The tracks that such a plugin has left or returned to since the last
-    /// [`update`](Self::update).
-    changed_plugins: Vec<StripId>,
+    parked: BTreeMap<PluginPlace, LoadedPlugin>,
+    /// The places that a plugin has left or returned to since the last [`update`](Self::update).
+    changed_plugins: Vec<PluginPlace>,
     /// The instrument of each track that has one in the snapshot, except for those that are plugins.
     instruments: BTreeMap<u64, LoadedInstrument>,
     /// Buses, sends and instruments that have been removed, until they have faded out.
@@ -142,7 +141,7 @@ struct LoadedPlugin {
     processor: Option<Box<PluginProcessor>>,
 }
 
-/// The plugin on a track or bus, for display.
+/// An effect or a plugin that is an instrument, for display.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PluginStatus {
     pub descriptor: PluginDescriptor,
@@ -336,55 +335,49 @@ impl Player {
     /// Lets the plugins follow their tracks after an edit, and sends the result to the audio
     /// thread.
     fn finish_edit(&mut self) {
-        let exists = |strip: &StripId| self.arrangement.strip_name(*strip).is_some();
-        let removed = self.plugins.extract_if(.., |strip, _| !exists(strip));
-        for (strip, mut plugin) in removed {
+        let exists = |place: &PluginPlace| self.arrangement.strip_name(place.strip).is_some();
+        let removed = self.plugins.extract_if(.., |place, _| !exists(place));
+        for (place, mut plugin) in removed {
             plugin.slot.close_editor();
-            self.parked.insert(strip, plugin);
-            self.changed_plugins.push(strip);
+            self.parked.insert(place, plugin);
+            self.changed_plugins.push(place);
         }
-        let restored = self.parked.extract_if(.., |strip, _| exists(strip));
-        for (strip, plugin) in restored {
-            self.plugins.insert(strip, plugin);
-            self.changed_plugins.push(strip);
+        let restored = self.parked.extract_if(.., |place, _| exists(place));
+        for (place, plugin) in restored {
+            self.plugins.insert(place, plugin);
+            self.changed_plugins.push(place);
         }
-        let can_return = |strip: &StripId| match strip {
-            StripId::Track(id) | StripId::Instrument(id) => self.history.can_restore_track(*id),
+        let can_return = |place: &PluginPlace| match place.strip {
+            StripId::Track(id) | StripId::Instrument(id) => self.history.can_restore_track(id),
             StripId::Bus(_) => false,
         };
         let forgotten: Vec<LoadedPlugin> = self
             .parked
-            .extract_if(.., |strip, _| !can_return(strip))
+            .extract_if(.., |place, _| !can_return(place))
             .map(|(_, plugin)| plugin)
             .collect();
         for plugin in forgotten {
             self.close_plugin(plugin);
         }
         // A plugin that has been parked may have failed since then.
-        let mut lost = Vec::new();
-        for track in &self.arrangement.tracks {
-            let has = |strip: StripId| self.plugins.contains_key(&strip);
-            if track.plugin.is_some() && !has(StripId::Track(track.id)) {
-                lost.push(StripId::Track(track.id));
-            }
-            if track.instrument_plugin.is_some() && !has(StripId::Instrument(track.id)) {
-                lost.push(StripId::Instrument(track.id));
-            }
-        }
-        for strip in lost {
-            self.clear_place(strip);
+        let places = self.arrangement.plugin_places();
+        let lost: Vec<PluginPlace> = places
+            .filter(|place| !self.plugins.contains_key(place))
+            .collect();
+        for place in lost {
+            self.clear_place(place);
         }
         self.changed();
     }
 
     /// Forgets that there was a plugin, together with the automation of its parameters.
-    fn clear_place(&mut self, strip: StripId) {
-        if let StripId::Instrument(track_id) = strip {
+    fn clear_place(&mut self, place: PluginPlace) {
+        if let StripId::Instrument(track_id) = place.strip {
             self.arrangement.set_instrument(track_id, None);
-        } else if let Some(plugin) = self.arrangement.strip_plugin_mut(strip) {
-            *plugin = None;
+        } else {
+            self.arrangement.remove_effect(place);
         }
-        self.forget_automation(|target| is_param_of(target, strip));
+        self.forget_automation(|target| target.is_param_of(place));
     }
 
     /// Removes automation together with what it belongs to, also from the history. Buses, sends
@@ -434,7 +427,7 @@ impl Player {
     ) -> Result<(), AudioError> {
         self.change_source(track_id, |player| {
             if player.arrangement.set_instrument(track_id, instrument) {
-                player.take_plugin_out(StripId::Instrument(track_id));
+                player.take_plugin_out(StripId::Instrument(track_id).into());
                 player.forget_automation(|target| target.is_of_instrument(track_id));
                 player.changed();
             }
@@ -449,6 +442,7 @@ impl Player {
         descriptor: &PluginDescriptor,
     ) -> Result<(), AudioError> {
         self.load_plugin(StripId::Instrument(track_id), descriptor)
+            .map(|_| ())
     }
 
     /// Changes a parameter of the instrument of a track, if it has one with such a parameter.
@@ -624,18 +618,21 @@ impl Player {
         Ok(id)
     }
 
-    /// Removes a bus and all sends to it, and shuts its plugin down as soon as the bus has
-    /// faded out and the audio thread has given the plugin back.
+    /// Removes a bus and all sends to it, and shuts its effects down as soon as the bus has
+    /// faded out and the audio thread has given them back.
     pub fn remove_bus(&mut self, bus_id: u64) {
         let Some((bus, sends)) = self.arrangement.remove_bus(bus_id) else {
             return;
         };
         self.forget_automation(|target| target.needs_bus(bus_id));
-        let mut plugin = self.plugins.remove(&StripId::Bus(bus_id));
-        if let Some(plugin) = &mut plugin {
+        let is_on_bus = |place: &PluginPlace| place.strip == StripId::Bus(bus_id);
+        let plugins = self.plugins.extract_if(.., |place, _| is_on_bus(place));
+        let mut plugins: Vec<(PluginPlace, LoadedPlugin)> = plugins.collect();
+        for (place, plugin) in &mut plugins {
             plugin.slot.close_editor();
+            self.changed_plugins.push(*place);
         }
-        self.leaving.add_bus(bus, sends, plugin);
+        self.leaving.add_bus(bus, sends, plugins);
         self.changed();
     }
 
@@ -743,22 +740,24 @@ impl Player {
         });
     }
 
-    /// Loads a plugin and puts it on a track or bus in place of the current one, which is kept
-    /// if this fails. The automation of its parameters stays if it is the same plugin. Effects and
-    /// instruments have different places.
+    /// Loads a plugin and returns where it is now. An effect comes after those that the track or bus has
+    /// already. An instrument takes the place of the current one, which is kept if this fails. The
+    /// automation of its parameters stays if it is the same plugin.
     pub fn load_plugin(
         &mut self,
         strip: StripId,
         descriptor: &PluginDescriptor,
-    ) -> Result<(), AudioError> {
+    ) -> Result<PluginPlace, AudioError> {
         if self.backend.is_none() {
             return Err(AudioError::DeviceNotFound);
         }
-        if self.arrangement.strip_name(strip).is_none() {
-            return Err(match strip {
-                StripId::Track(_) | StripId::Instrument(_) => AudioError::TrackNotFound,
-                StripId::Bus(_) => MixerError::BusNotFound.into(),
-            });
+        match (strip, self.arrangement.strip_name(strip)) {
+            (StripId::Track(_) | StripId::Instrument(_), None) => {
+                return Err(AudioError::TrackNotFound);
+            }
+            (StripId::Instrument(_), Some(_)) => {}
+            // Before it is loaded, which may take a while.
+            _ => self.arrangement.check_new_effect(strip)?,
         }
         let sample_rate = self.engine.device_info().sample_rate;
         let (slot, processor) = (self.load_plugin)(descriptor, sample_rate, MAX_BLOCK_FRAMES)?;
@@ -768,65 +767,89 @@ impl Player {
             return Err(PluginError::WrongKind { is_instrument }.into());
         }
         match strip {
-            StripId::Instrument(track_id) => self.change_source(track_id, |player| {
-                player.install_plugin(strip, slot, processor);
-            }),
-            _ => {
-                self.install_plugin(strip, slot, processor);
-                Ok(())
+            StripId::Instrument(track_id) => {
+                self.change_source(track_id, |player| {
+                    player.install_instrument(track_id, slot, processor);
+                })?;
+                Ok(strip.into())
             }
+            _ => self.install_effect(strip, slot, processor),
         }
     }
 
-    pub(super) fn install_plugin(
+    pub(super) fn install_effect(
         &mut self,
         strip: StripId,
         slot: PluginSlot,
         processor: Box<PluginProcessor>,
+    ) -> Result<PluginPlace, AudioError> {
+        let place = match self
+            .arrangement
+            .add_effect(strip, slot.descriptor().clone())
+        {
+            Ok(place) => place,
+            Err(error) => {
+                slot.close(processor);
+                return Err(error.into());
+            }
+        };
+        self.install_plugin(place, slot, processor);
+        Ok(place)
+    }
+
+    fn install_instrument(
+        &mut self,
+        track_id: u64,
+        slot: PluginSlot,
+        processor: Box<PluginProcessor>,
     ) {
+        let place = StripId::Instrument(track_id).into();
         let new = slot.descriptor();
-        let old = self.plugins.get(&strip).map(|old| old.slot.descriptor());
+        let old = self.plugins.get(&place).map(|old| old.slot.descriptor());
         let is_same = old.is_some_and(|old| (old.format, &old.id) == (new.format, &new.id));
+        let descriptor = new.clone();
         if is_same {
-            self.take_plugin_out(strip);
+            self.take_plugin_out(place);
+            self.arrangement.update_plugin(place, descriptor);
         } else {
-            self.unload_plugin(strip);
+            self.unload_plugin(place);
+            self.arrangement.set_instrument_plugin(track_id, descriptor);
+            self.history
+                .forget_automation(|target| target.is_of_instrument(track_id));
         }
-        let descriptor = slot.descriptor().clone();
-        match strip {
-            StripId::Instrument(track_id) if !is_same => {
-                self.arrangement.set_instrument_plugin(track_id, descriptor);
-                self.history
-                    .forget_automation(|target| target.is_of_instrument(track_id));
-            }
-            _ => {
-                if let Some(plugin) = self.arrangement.strip_plugin_mut(strip) {
-                    *plugin = Some(descriptor);
-                }
-            }
-        }
+        self.install_plugin(place, slot, processor);
+    }
+
+    /// The arrangement has to know about it already.
+    fn install_plugin(
+        &mut self,
+        place: PluginPlace,
+        slot: PluginSlot,
+        processor: Box<PluginProcessor>,
+    ) {
         let plugin = LoadedPlugin {
             instance: self.next_instance,
             slot,
             processor: Some(processor),
         };
         self.next_instance += 1;
-        self.plugins.insert(strip, plugin);
+        self.plugins.insert(place, plugin);
         self.changed();
     }
 
-    /// Takes the plugin of a track or bus out of the signal path and shuts it down as soon as
-    /// the audio thread has given it back. This also removes the automation of its parameters.
-    pub fn unload_plugin(&mut self, strip: StripId) {
-        self.forget_automation(|target| is_param_of(target, strip));
-        self.take_plugin_out(strip);
+    /// Takes a plugin out of the signal path and shuts it down as soon as the audio thread has given it
+    /// back. This also removes the automation of its parameters. The other effects stay as they are.
+    pub fn unload_plugin(&mut self, place: impl Into<PluginPlace>) {
+        let place = place.into();
+        self.forget_automation(|target| target.is_param_of(place));
+        self.take_plugin_out(place);
     }
 
-    fn take_plugin_out(&mut self, strip: StripId) {
-        let Some(mut plugin) = self.plugins.remove(&strip) else {
+    fn take_plugin_out(&mut self, place: PluginPlace) {
+        let Some(mut plugin) = self.plugins.remove(&place) else {
             return;
         };
-        match strip {
+        match place.strip {
             // Whatever takes its place is up to the caller. If the audio thread has it, it fades out.
             StripId::Instrument(track_id) => {
                 if plugin.processor.is_none() {
@@ -834,14 +857,26 @@ impl Player {
                 }
             }
             _ => {
-                if let Some(plugin) = self.arrangement.strip_plugin_mut(strip) {
-                    *plugin = None;
-                }
+                self.arrangement.remove_effect(place);
             }
         }
         plugin.slot.close_editor();
         self.close_plugin(plugin);
         self.changed();
+    }
+
+    /// Lets the sound go past an effect, or through it again. It keeps running in the meantime.
+    pub fn bypass_effect(&mut self, place: PluginPlace, bypass: bool) {
+        if self.arrangement.set_bypass(place, bypass) {
+            self.changed();
+        }
+    }
+
+    /// Moves an effect to another index among those of its track or bus. It goes on with what it is playing.
+    pub fn move_effect(&mut self, place: PluginPlace, index: usize) {
+        if self.arrangement.move_effect(place, index) {
+            self.changed();
+        }
     }
 
     /// Shuts a plugin down, as soon as the audio thread has given it back.
@@ -855,11 +890,11 @@ impl Player {
     /// Does nothing if the plugin has been unloaded in the meantime, like the methods below.
     pub fn set_plugin_param(
         &mut self,
-        strip: StripId,
+        place: impl Into<PluginPlace>,
         param_id: u32,
         value: f64,
     ) -> Result<(), AudioError> {
-        match self.plugins.get_mut(&strip) {
+        match self.plugins.get_mut(&place.into()) {
             Some(plugin) => {
                 plugin.slot.set_param(param_id, value)?;
                 self.project.touch();
@@ -871,35 +906,34 @@ impl Player {
 
     /// Notices what the user has changed in the windows of plugins.
     fn collect_plugin_edits(&mut self) {
-        for (strip, plugin) in &mut self.plugins {
+        for (place, plugin) in &mut self.plugins {
             if plugin.slot.take_edited() {
                 self.project.touch();
                 // The audio thread only reports the values of one plugin, which is an effect.
-                if matches!(strip, StripId::Instrument(_)) && !self.changed_plugins.contains(strip)
-                {
-                    self.changed_plugins.push(*strip);
+                if place.instrument_of().is_some() && !self.changed_plugins.contains(place) {
+                    self.changed_plugins.push(*place);
                 }
             }
         }
     }
 
     /// Opens the plugin's own window. This thread has to handle its messages.
-    pub fn open_plugin_editor(&mut self, strip: StripId) -> Result<(), AudioError> {
-        match self.plugins.get_mut(&strip) {
+    pub fn open_plugin_editor(&mut self, place: impl Into<PluginPlace>) -> Result<(), AudioError> {
+        match self.plugins.get_mut(&place.into()) {
             Some(plugin) => Ok(plugin.slot.open_editor()?),
             None => Ok(()),
         }
     }
 
-    pub fn close_plugin_editor(&mut self, strip: StripId) {
-        if let Some(plugin) = self.plugins.get_mut(&strip) {
+    pub fn close_plugin_editor(&mut self, place: impl Into<PluginPlace>) {
+        if let Some(plugin) = self.plugins.get_mut(&place.into()) {
             plugin.slot.close_editor();
         }
     }
 
-    /// The plugin on a track or bus with its parameters and the state of its editor.
-    pub fn plugin_status(&mut self, strip: StripId) -> Option<PluginStatus> {
-        let slot = &mut self.plugins.get_mut(&strip)?.slot;
+    /// The plugin at a place with its parameters and the state of its editor.
+    pub fn plugin_status(&mut self, place: impl Into<PluginPlace>) -> Option<PluginStatus> {
+        let slot = &mut self.plugins.get_mut(&place.into())?.slot;
         Some(PluginStatus {
             params: slot.params(),
             editor: slot.editor_state(),
@@ -910,9 +944,9 @@ impl Player {
 
     /// Sends outstanding changes to the audio thread, shuts down plugins that it has given
     /// back, and lets the others and their editors do their work on this thread. To be called
-    /// regularly. Returns the tracks and buses whose [`plugin_status`](Self::plugin_status) may
+    /// regularly. Returns the places whose [`plugin_status`](Self::plugin_status) may
     /// have changed.
-    pub fn update(&mut self) -> Vec<StripId> {
+    pub fn update(&mut self) -> Vec<PluginPlace> {
         self.sync();
         self.update_input();
         // Usually there is nothing left to do, unless a queue was full.
@@ -922,9 +956,9 @@ impl Player {
             plugin.slot.update();
         }
         let mut changed = std::mem::take(&mut self.changed_plugins);
-        for (strip, plugin) in &mut self.plugins {
-            if plugin.slot.update() && !changed.contains(strip) {
-                changed.push(*strip);
+        for (place, plugin) in &mut self.plugins {
+            if plugin.slot.update() && !changed.contains(place) {
+                changed.push(*place);
             }
         }
         self.collect_plugin_edits();
@@ -997,16 +1031,16 @@ impl Player {
             let processor = instrument.processor.take();
             snapshot.set_instrument(*track_id, instrument.instance, processor, false);
         }
-        for (strip, plugin) in &mut self.plugins {
-            if let StripId::Instrument(track_id) = strip
-                && is_taken(&self.leaving, *track_id)
+        for (place, plugin) in &mut self.plugins {
+            if let Some(track_id) = place.instrument_of()
+                && is_taken(&self.leaving, track_id)
             {
                 continue;
             }
-            snapshot.set_plugin(*strip, plugin.instance, plugin.processor.take());
+            snapshot.set_plugin(*place, plugin.instance, plugin.processor.take());
         }
-        for (strip, plugin) in self.leaving.plugins_mut() {
-            snapshot.set_plugin(*strip, plugin.instance, plugin.processor.take());
+        for (place, plugin) in self.leaving.plugins_mut() {
+            snapshot.set_plugin(*place, plugin.instance, plugin.processor.take());
         }
         self.engine.set_snapshot(snapshot);
         self.snapshot_outdated = !self.leaving.is_empty();
@@ -1193,11 +1227,11 @@ impl Player {
         }
         let mut result = Ok(());
         let mut lost = Vec::new();
-        self.plugins.retain(|strip, plugin| {
+        self.plugins.retain(|place, plugin| {
             let Err(error) = plugin.fit(sample_rate) else {
                 return true;
             };
-            lost.push(*strip);
+            lost.push(*place);
             self.arrangement_changed = true;
             self.project.touch();
             if result.is_ok() {
@@ -1205,23 +1239,15 @@ impl Player {
             }
             false
         });
-        for strip in lost {
-            self.clear_place(strip);
+        for place in lost {
+            self.clear_place(place);
+            self.changed_plugins.push(place);
         }
         // If one of these fails, its track comes back without a plugin.
         self.parked
             .retain(|_, plugin| plugin.fit(sample_rate).is_ok());
         result
     }
-}
-
-fn is_param_of(target: AutomationTarget, strip: StripId) -> bool {
-    if let StripId::Instrument(track_id) = strip {
-        return target.is_of_instrument(track_id);
-    }
-    target
-        .plugin_param()
-        .is_some_and(|(owner, _)| owner == strip)
 }
 
 impl LoadedPlugin {
@@ -1297,6 +1323,7 @@ impl AudioBackend for NoDevice {
 
 #[cfg(test)]
 mod tests {
+    mod effect_tests;
     mod instrument_tests;
     mod project_tests;
     mod recording_tests;
@@ -1317,7 +1344,7 @@ mod tests {
     use trackrust_core::master::LIMITER_CEILING;
     use trackrust_core::message::{Telemetry, TelemetryReader, telemetry_channel};
     use trackrust_core::midi::{MAX_MIDI_QUEUE, MIN_NOTE_BEATS, MidiEvent, MidiNote};
-    use trackrust_core::mixer::{MAX_BUSES, MAX_TRACKS};
+    use trackrust_core::mixer::{MAX_BUSES, MAX_TRACKS, MixerError};
     use trackrust_core::plugin::test_plugin::{self, GAIN_ID};
     #[cfg(windows)]
     use trackrust_core::plugin::vst3_test_plugin::{self, EDITOR_GAIN};
@@ -1438,7 +1465,7 @@ mod tests {
 
         /// Lets the telemetry report the plugin of a track or bus.
         fn select(&mut self, strip: StripId) {
-            let command = RtCommand::SelectStrip(strip);
+            let command = RtCommand::SelectPlugin(strip.into());
             self.player.engine_mut().send(command).unwrap();
         }
 
@@ -1452,7 +1479,7 @@ mod tests {
 
         fn install(&mut self, strip: StripId, sample_rate: u32) {
             let (slot, processor) = test_plugin::slot::<2>(sample_rate, MAX_BLOCK_FRAMES);
-            self.player.install_plugin(strip, slot, processor);
+            self.player.install_effect(strip, slot, processor).unwrap();
         }
 
         /// Adds a bus and a send to it from the first track.
@@ -1701,17 +1728,17 @@ mod tests {
 
         fixture.player.changed_plugins.clear();
         fixture.edit(EditCommand::RemoveTrack { track_id: 2 });
-        assert_eq!(fixture.player.update(), [OnTrack(2)]);
+        assert_eq!(fixture.player.update(), [OnTrack(2).into()]);
         assert!(fixture.player.plugin_status(OnTrack(2)).is_none());
         fixture.settle();
         assert_eq!(fixture.player.parked.len(), 1);
         assert!(fixture.player.closing.is_empty());
 
         fixture.player.undo().unwrap();
-        assert_eq!(fixture.player.update(), [OnTrack(2)]);
+        assert_eq!(fixture.player.update(), [OnTrack(2).into()]);
         fixture.settle();
         assert_eq!(fixture.player.arrangement().tracks[1].id, 2);
-        assert!(fixture.player.arrangement().tracks[1].plugin.is_some());
+        assert!(fixture.player.arrangement().tracks[1].effects.len() == 1);
         let gain = |fixture: &mut Fixture| {
             let status = fixture.player.plugin_status(OnTrack(2)).unwrap();
             status.params[0].current
@@ -1730,7 +1757,7 @@ mod tests {
         fixture.settle();
         fixture.switch().unwrap();
         assert_eq!(
-            fixture.player.parked[&OnTrack(2)].slot.sample_rate(),
+            fixture.player.parked[&OnTrack(2).into()].slot.sample_rate(),
             16_000
         );
 
@@ -1754,7 +1781,7 @@ mod tests {
         fixture.player.redo().unwrap();
         let track = fixture.player.arrangement().tracks[4].clone();
         assert_eq!((track.id, track.gain), (5, 0.5));
-        assert!(track.plugin.is_some() && fixture.player.plugin_status(OnTrack(5)).is_some());
+        assert!(track.effects.len() == 1 && fixture.player.plugin_status(OnTrack(5)).is_some());
 
         // Another edit takes the place of what could have been redone.
         fixture.player.undo().unwrap();
@@ -1871,16 +1898,16 @@ mod tests {
         let now = fixture.run();
         assert_near(now.peak, centred(0.25));
         assert_eq!(
-            (now.plugin_strip, now.params.values()),
-            (Some(OnTrack(1)), &[0.5][..])
+            (now.plugin_place, now.params.values()),
+            (Some(OnTrack(1).into()), &[0.5][..])
         );
 
         fixture.select(OnTrack(3));
         fixture.run();
         let now = fixture.run();
         assert_eq!(
-            (now.plugin_strip, now.params.values()),
-            (Some(OnTrack(3)), &[1.0][..])
+            (now.plugin_place, now.params.values()),
+            (Some(OnTrack(3).into()), &[1.0][..])
         );
         let status = fixture.player.plugin_status(OnTrack(1)).unwrap();
         assert_eq!(status.params[0].current, 0.5);
@@ -1892,7 +1919,7 @@ mod tests {
         // Unloading waits for the audio thread, but not here.
         fixture.player.unload_plugin(OnTrack(1));
         assert!(fixture.player.plugin_status(OnTrack(1)).is_none());
-        assert_eq!(fixture.player.arrangement().tracks[0].plugin, None);
+        assert_eq!(fixture.player.arrangement().tracks[0].effects, []);
         assert_eq!(fixture.player.closing.len(), 1);
         for _ in 0..2 {
             fixture.run();
@@ -1959,7 +1986,7 @@ mod tests {
         fixture.install(OnTrack(1), 8_000);
         fixture.install(OnBus(1), 8_000);
         let bus = &fixture.player.arrangement().buses[0];
-        assert_eq!(bus.plugin, Some(test_plugin::descriptor::<2>()));
+        assert_eq!(bus.effects[0].plugin, test_plugin::descriptor::<2>());
         for (strip, gain) in [(OnTrack(1), 0.5), (OnBus(1), 2.0)] {
             fixture
                 .player
@@ -1973,8 +2000,8 @@ mod tests {
         assert_near(now.peak, centred(0.2 + 0.4));
         assert_near(now.bus_levels.get(0)[1], centred(0.4 / 2.0 / 2.0));
         assert_eq!(
-            (now.plugin_strip, now.params.values()),
-            (Some(OnBus(1)), &[2.0][..])
+            (now.plugin_place, now.params.values()),
+            (Some(OnBus(1).into()), &[2.0][..])
         );
 
         let instances = |fixture: &Fixture| -> Vec<u64> {
@@ -2009,11 +2036,14 @@ mod tests {
         // They follow the device, too.
         fixture.edit(EditCommand::DeleteClips { ids: vec![1] });
         fixture.switch().unwrap();
-        assert_eq!(fixture.player.plugins[&OnBus(1)].slot.sample_rate(), 16_000);
+        assert_eq!(
+            fixture.player.plugins[&OnBus(1).into()].slot.sample_rate(),
+            16_000
+        );
         assert_eq!(gain(&mut fixture, OnBus(1)), 2.0);
 
         fixture.player.unload_plugin(OnBus(1));
-        assert_eq!(fixture.player.arrangement().buses[0].plugin, None);
+        assert_eq!(fixture.player.arrangement().buses[0].effects, []);
         fixture.settle();
         assert!(fixture.player.closing.is_empty() && fixture.player.plugins.len() == 1);
     }
@@ -2115,7 +2145,7 @@ mod tests {
         refused(player.add_send(17, 99), MixerError::BusNotFound);
         let descriptor = test_plugin::descriptor::<2>();
         let result = player.load_plugin(OnBus(99), &descriptor);
-        refused(result, MixerError::BusNotFound);
+        refused(result.map(|_| ()), MixerError::BusNotFound);
 
         // A track with sends can only come back if there is room for them.
         fixture.edit(EditCommand::RemoveTrack { track_id: 1 });
@@ -2214,14 +2244,12 @@ mod tests {
             fixture.edit(point(target, 0.0, 0.5));
         }
         assert_eq!(targets(&fixture), [send, on_track, on_bus]);
-        // It stays with the same plugin, also at another sample rate.
+        // It stays where it is when another one of the same plugin comes, also at another sample rate.
         fixture.install(OnTrack(1), 8_000);
         fixture.switch().unwrap();
         assert_eq!(targets(&fixture).len(), 3);
-
-        // Another plugin, which happens to use the same ID.
-        let (slot, processor) = test_plugin::slot::<1>(16_000, MAX_BLOCK_FRAMES);
-        fixture.player.install_plugin(OnTrack(1), slot, processor);
+        // The other one has a parameter with the same ID, but it is not automated.
+        fixture.player.unload_plugin(OnTrack(1));
         assert_eq!(targets(&fixture), [send, on_bus]);
         fixture.player.remove_send(1, bus_id);
         assert_eq!(targets(&fixture), [on_bus]);
@@ -2238,7 +2266,7 @@ mod tests {
         assert!(fixture.player.closing.is_empty());
     }
 
-    /// Replaces a plugin again and again without the audio thread taking part in between.
+    /// Loads plugins without the audio thread taking part in between.
     #[test]
     fn plugins_that_were_never_used_are_closed_as_well() {
         let mut fixture = player(&[8_000]);
@@ -2268,7 +2296,11 @@ mod tests {
         fixture.switch().unwrap();
         let now = fixture.run();
         assert_eq!((now.sample_rate, now.params.values()), (16_000, &[0.5][..]));
-        let rate = |fixture: &Fixture| fixture.player.plugins[&OnTrack(1)].slot.sample_rate();
+        let rate = |fixture: &Fixture| {
+            fixture.player.plugins[&OnTrack(1).into()]
+                .slot
+                .sample_rate()
+        };
         assert_eq!(rate(&fixture), 16_000);
 
         // The third device fails to start, so the plugin returns to the previous rate.
@@ -2916,14 +2948,14 @@ mod tests {
             // The telemetry follows at once.
             let now = *fixture.telemetry.read();
             let expected = Some(strip).filter(|strip| *strip == OnTrack(3));
-            assert_eq!(now.plugin_strip, expected);
+            assert_eq!(now.plugin_place, expected.map(PluginPlace::from));
         }
         assert!(!fixture.player.take_arrangement_changed());
 
         // It stays the same when the stream is opened again.
         fixture.player.engine_mut().stop().unwrap();
         fixture.player.engine_mut().start().unwrap();
-        assert_eq!(fixture.run().plugin_strip, Some(OnTrack(3)));
+        assert_eq!(fixture.run().plugin_place, Some(OnTrack(3).into()));
     }
 
     #[test]
@@ -3004,7 +3036,10 @@ mod tests {
         let mut fixture = player(&[8_000]);
         fixture.add_clip(2, 0.5, 8_000);
         let (slot, processor) = vst3_test_plugin::slot(8_000, MAX_BLOCK_FRAMES);
-        fixture.player.install_plugin(OnTrack(2), slot, processor);
+        fixture
+            .player
+            .install_effect(OnTrack(2), slot, processor)
+            .unwrap();
         fixture.select(OnTrack(2));
         fixture.play();
         fixture.run();
@@ -3013,7 +3048,7 @@ mod tests {
 
         // The test plugin's editor turns down the gain when it opens.
         fixture.player.open_plugin_editor(OnTrack(2)).unwrap();
-        assert_eq!(fixture.player.update(), [OnTrack(2)]);
+        assert_eq!(fixture.player.update(), [OnTrack(2).into()]);
         let editor =
             |fixture: &mut Fixture| fixture.player.plugin_status(OnTrack(2)).unwrap().editor;
         assert_eq!(editor(&mut fixture), EditorState::Open);
@@ -3037,7 +3072,7 @@ mod tests {
         // Nothing has changed since then.
         assert_eq!(fixture.player.update(), []);
         fixture.switch().unwrap();
-        assert_eq!(fixture.player.update(), [OnTrack(1)]);
+        assert_eq!(fixture.player.update(), [OnTrack(1).into()]);
         assert_eq!(latency(&mut fixture), Some(test_plugin::latency(16_000)));
         assert_eq!(fixture.player.engine().reported_latency(), engine);
         assert_eq!(fixture.run().latency_ms, engine.as_secs_f32() * 1_000.0);
@@ -3406,7 +3441,7 @@ mod tests {
         fixture.settle();
         fixture.play();
         fixture.settle();
-        let plugin = fixture.player.plugins[&OnTrack(1)].instance;
+        let plugin = fixture.player.plugins[&OnTrack(1).into()].instance;
         for (source, armed, monitor) in [
             (InputSource::Audio, true, true),
             (InputSource::Audio, true, false),
@@ -3425,7 +3460,7 @@ mod tests {
             // It would have faded out by now.
             assert!(fixture.run().peak > 0.05, "{source:?} {armed} {monitor}");
         }
-        assert_eq!(fixture.player.plugins[&OnTrack(1)].instance, plugin);
+        assert_eq!(fixture.player.plugins[&OnTrack(1).into()].instance, plugin);
         assert!(fixture.player.engine().position() < 8 * 4_000);
         // The history only has the clip and its note.
         assert_eq!(fixture.player.undo(), Ok(()));

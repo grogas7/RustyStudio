@@ -13,6 +13,14 @@ use crate::midi::MidiClip;
 use crate::mixer::Send;
 use crate::plugin::{PluginDescriptor, PluginFormat};
 
+fn effect(slot: u32, name: &str) -> Effect {
+    Effect {
+        slot,
+        plugin: plugin(name),
+        bypass: false,
+    }
+}
+
 fn plugin(name: &str) -> PluginDescriptor {
     PluginDescriptor {
         format: PluginFormat::Vst3,
@@ -47,7 +55,8 @@ fn arrangement(audio: PathBuf) -> Arrangement {
     track.gain = 0.1;
     track.pan = -0.25;
     track.solo = true;
-    track.plugin = Some(plugin("Amp"));
+    track.effects = vec![effect(0, "Amp"), effect(1, "Echo")];
+    track.effects[1].bypass = true;
     track.input_source = InputSource::Audio;
     track.set_armed(true);
     track.height = Some(120.0);
@@ -71,7 +80,7 @@ fn arrangement(audio: PathBuf) -> Arrangement {
         gain: 0.35,
     };
     arrangement.buses[0].gain_db = -3.2;
-    arrangement.buses[0].plugin = Some(plugin("Reverb"));
+    arrangement.buses[0].effects = vec![effect(0, "Reverb")];
     arrangement.master.gain = 0.8;
     arrangement.master.limiter = true;
     arrangement.clips = vec![Clip {
@@ -145,6 +154,13 @@ fn text() -> String {
     to_ron(&project()).unwrap()
 }
 
+/// The text as if it were from version 1, without the effects.
+fn as_version_1(text: &str) -> String {
+    let version = "format_version: 2,";
+    assert!(text.contains(version));
+    text.replacen(version, "format_version: 1,", 1)
+}
+
 /// Reads the text after replacing a part of it, which has to be there.
 fn with(from: &str, to: &str) -> Result<Project, ProjectError> {
     let text = text();
@@ -165,7 +181,7 @@ fn everything_survives_in_a_file() {
     project.save(&path).unwrap();
     let loaded = Project::load(&path).unwrap();
     assert_eq!(loaded, project);
-    assert_eq!(loaded.format_version, 1);
+    assert_eq!(loaded.format_version, FORMAT_VERSION);
     assert_eq!(folder.files(), ["song.trackrust"]);
 
     // What only matters while the program runs does not.
@@ -201,7 +217,7 @@ fn saving_again_does_not_change_the_file() {
 #[test]
 fn the_file_can_be_read_by_people() {
     let text = text();
-    assert!(text.starts_with("(\n    format_version: 1,\n    app_version: \""));
+    assert!(text.starts_with("(\n    format_version: 2,\n    app_version: \""));
     for part in [
         "name: \"Track 1\"",
         "instrument: Some(TestSynth)",
@@ -472,14 +488,14 @@ fn unknown_instruments_are_refused() {
 #[test]
 fn only_known_versions_are_opened() {
     assert_eq!(Project::parse(&text()), Ok(project()));
-    let version = "format_version: 1,";
+    let version = "format_version: 2,";
     let newer = with(
         version,
-        "format_version: 2, something_new: [Track(1), (a: {1: 2})],",
+        "format_version: 3, something_new: [Track(1), (a: {1: 2})],",
     );
-    assert_eq!(newer, Err(ProjectError::TooNew { version: 2 }));
+    assert_eq!(newer, Err(ProjectError::TooNew { version: 3 }));
     let message = newer.unwrap_err().to_string();
-    assert!(message.contains("version 2"), "{message}");
+    assert!(message.contains("version 3"), "{message}");
     // Not even the rest has to make sense to say so.
     let newer = Project::parse("(format_version: 99)");
     assert_eq!(newer, Err(ProjectError::TooNew { version: 99 }));
@@ -730,7 +746,8 @@ fn tracks_of_older_projects_listen_to_midi() {
         tracks.iter().map(|track| track.input_source).collect()
     };
     use InputSource::{Audio, Midi, None};
-    assert_eq!(sources(&old.join("\n")), [Audio, Midi, Midi, Midi, Audio]);
+    let old = as_version_1(&old.join("\n"));
+    assert_eq!(sources(&old), [Audio, Midi, Midi, Midi, Audio]);
 
     // Newer files say what they mean, even if it is unusual.
     for (track, source) in
@@ -762,7 +779,7 @@ fn heights_of_tracks_are_optional_and_limited() {
     }
     let text = to_ron(&project).unwrap();
     assert_eq!(text.matches("height: Some(").count(), 3);
-    assert!(text.contains("format_version: 1,"));
+    assert!(text.contains("format_version: 2,"));
     let heights = |text: &str| -> Vec<Option<f32>> {
         let tracks = Project::parse(text).unwrap().arrangement.tracks;
         tracks.iter().map(|track| track.height).collect()
@@ -816,8 +833,9 @@ fn tracks_without_an_input_get_one_in_older_projects() {
 
     let mut open = |version: &str| {
         project.app_version = version.into();
-        let opened = Project::parse(&to_ron(&project).unwrap()).unwrap();
-        assert_eq!(opened.format_version, 1);
+        let text = as_version_1(&to_ron(&project).unwrap());
+        let opened = Project::parse(&text).unwrap();
+        assert_eq!(opened.format_version, FORMAT_VERSION);
         let tracks = opened.arrangement.tracks;
         assert!(tracks[2].armed && !tracks.iter().any(|track| track.monitors_input()));
         let sources = tracks.iter().map(|track| track.input_source);
@@ -834,4 +852,111 @@ fn tracks_without_an_input_get_one_in_older_projects() {
     for version in ["0.4.0", "0.10.0", "1.0.0", "", "new"] {
         assert_eq!(open(version), [None, None, None, Midi, Audio], "{version}");
     }
+}
+
+/// In version 1, a track or bus had a single plugin, and nothing mentioned any slots.
+#[test]
+fn the_plugin_of_an_older_project_becomes_the_first_effect() {
+    let mut project = Project::new(Arrangement::default());
+    let arrangement = &mut project.arrangement;
+    for id in 1..=3 {
+        arrangement.add_track(id);
+    }
+    arrangement.add_bus(1, "Hall").unwrap();
+    let places = [StripId::Track(2), StripId::Bus(1)];
+    for (strip, name) in places.into_iter().zip(["Amp", "Reverb"]) {
+        arrangement.add_effect(strip, plugin(name)).unwrap();
+        let mut lane = AutomationLane::new(AutomationTarget::param(strip, 7));
+        lane.add_point(1.0, 0.5).unwrap();
+        arrangement.put_lane(lane).unwrap();
+    }
+    let state = |strip| {
+        let data = PluginStateData::Native(vec![1, 2, 3]);
+        let manual = Vec::new();
+        SavedPluginState::new(strip, &PluginState { data, manual })
+    };
+    project.plugin_states = places.map(state).to_vec();
+
+    // The same as an older version would have written it.
+    let mut old = as_version_1(&to_ron(&project).unwrap());
+    old = old.replace("effects: [],", "plugin: None,");
+    for name in ["Amp", "Reverb"] {
+        let start = old.find("effects: [").unwrap();
+        let end = start + old[start..].find("],").unwrap() + 2;
+        let descriptor = to_ron(&plugin(name)).unwrap();
+        old.replace_range(
+            start..end,
+            &format!("plugin: Some({}),", descriptor.trim_end()),
+        );
+    }
+    let old: Vec<&str> = old.lines().filter(|line| !line.contains("slot:")).collect();
+    let old = old.join("\n");
+    assert!(!old.contains("slot") && !old.contains("effects"), "{old}");
+    assert_eq!(Project::parse(&old), Ok(project));
+}
+
+/// While the program runs, slots say nothing about the order. In a file, they do.
+#[test]
+fn effects_are_numbered_in_their_order_when_they_are_saved() {
+    let folder = TestFolder::new("slots");
+    let path = folder.0.join("song.trackrust");
+    let mut project = Project::new(Arrangement::default());
+    let arrangement = &mut project.arrangement;
+    arrangement.add_track(1);
+    arrangement.add_bus(1, "Hall").unwrap();
+    for strip in [StripId::Track(1), StripId::Bus(1)] {
+        for name in ["a", "b", "c", "d"] {
+            arrangement.add_effect(strip, plugin(name)).unwrap();
+        }
+        // The slots are 3, 1, 2 now.
+        let place = |slot| PluginPlace::new(strip, slot);
+        arrangement.remove_effect(place(0)).unwrap();
+        arrangement.move_effect(place(3), 0);
+        arrangement.set_bypass(place(1), true);
+        for (slot, value) in [(1, 0.1), (2, 0.2), (3, 0.3)] {
+            let mut lane = AutomationLane::new(AutomationTarget::param(place(slot), 7));
+            lane.add_point(0.0, value).unwrap();
+            arrangement.put_lane(lane).unwrap();
+            let state = PluginState {
+                data: PluginStateData::Params(vec![(7, value)]),
+                manual: Vec::new(),
+            };
+            let saved = SavedPluginState::new(place(slot), &state);
+            project.plugin_states.push(saved);
+        }
+    }
+    project.save(&path).unwrap();
+    let loaded = Project::load(&path).unwrap();
+    for strip in [StripId::Track(1), StripId::Bus(1)] {
+        let effects = loaded.arrangement.effects(strip).iter();
+        let effects: Vec<_> = effects
+            .map(|effect| (effect.slot, &*effect.plugin.name, effect.bypass))
+            .collect();
+        assert_eq!(effects, [(0, "d", false), (1, "b", true), (2, "c", false)]);
+        for (slot, value) in [(0, 0.3), (1, 0.1), (2, 0.2)] {
+            let place = PluginPlace::new(strip, slot);
+            let lane = loaded.arrangement.lane(AutomationTarget::param(place, 7));
+            assert_eq!(lane.unwrap().points[0].value, value);
+            let saved = loaded.plugin_state(place).unwrap();
+            assert_eq!(saved.params, [(7, value)]);
+        }
+    }
+    // The next time, there is nothing left to change.
+    let text = fs::read_to_string(&path).unwrap();
+    loaded.save(&path).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), text);
+}
+
+#[test]
+fn effects_of_a_file_are_checked() {
+    let result = with("slot: 1,", "slot: 0,");
+    assert!(
+        matches!(result, Err(ProjectError::Damaged(_))),
+        "{result:?}"
+    );
+    let mut many = project();
+    many.arrangement.tracks[0].effects = (0..9).map(|slot| effect(slot, "x")).collect();
+    let result = Project::parse(&to_ron(&many).unwrap());
+    let expected = ProjectError::Damaged("an effect is not valid".into());
+    assert_eq!(result, Err(expected));
 }

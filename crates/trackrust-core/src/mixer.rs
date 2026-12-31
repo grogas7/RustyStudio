@@ -3,16 +3,23 @@
 //! ```text
 //!  notes ─▶ instrument ─┐
 //!  audio input ─────────┤
-//!  clips ───────────────┴▶ track plugin ─▶ gain ─▶ pan ─▶ meter ─┬───────────────────▶ master
-//!                                                                └▶ send level ─▶ bus    ▲
-//!                                                                                  │     │
-//!                          bus plugin ◀────────────────────────────────────────────┘     │
+//!  clips ───────────────┴▶ effects ─▶ gain ─▶ pan ─▶ meter ─┬────────────────────────▶ master
+//!                                                           └▶ send level ─▶ bus         ▲
+//!                                                                             │          │
+//!                          effects ◀──────────────────────────────────────────┘          │
 //!                              └─▶ gain ─▶ pan ─▶ meter ─────────────────────────────────┘
 //! ```
 //!
 //! Every track and every bus goes to the master, whose gain and limiter are in
 //! [`master`](crate::master). Buses do not send to each other, so it is enough to render all
 //! tracks first and then all buses. [`model`] has the rules for mute and solo, and the limits.
+//!
+//! # Effects
+//!
+//! A track or bus has up to [`MAX_EFFECTS_PER_STRIP`] effects. The sound goes through one after the other:
+//! each of them gets what the one before it has made of it. One that is bypassed keeps running, so that it
+//! answers to its parameters and can save its state, but what comes out of it is left out. Turning that on
+//! or off fades within a block.
 //!
 //! # Automation
 //!
@@ -74,7 +81,7 @@
 //! The audio callback gives each block of the audio input to [`ArrangementSnapshot::render_live`]. It
 //! is mono, and the same for all tracks. A track that is armed for audio and has its monitor on adds it
 //! to its clips, at the very beginning of its signal path. So everything applies to it that applies to
-//! a clip: the plugin, gain, pan, sends, mute, solo and automation. It does not matter whether playback
+//! a clip: the effects, gain, pan, sends, mute, solo and automation. It does not matter whether playback
 //! runs.
 //!
 //! Which tracks do so is nothing but a number in the snapshot. A change of that fades in or out within a
@@ -129,8 +136,8 @@ use crate::midi::MidiEvent;
 use crate::plugin::PluginProcessor;
 
 pub use model::{
-    Bus, MAX_BUSES, MAX_DB, MAX_SENDS_PER_TRACK, MAX_SENDS_TOTAL, MAX_TRACKS, MixerError,
-    SILENCE_DB, Send, StripId, db_to_gain, gain_to_db,
+    Bus, Effect, MAX_BUSES, MAX_DB, MAX_EFFECTS_PER_STRIP, MAX_SENDS_PER_TRACK, MAX_SENDS_TOTAL,
+    MAX_TRACKS, MixerError, PluginPlace, SILENCE_DB, Send, StripId, db_to_gain, gain_to_db,
 };
 use notes::{InstrumentState, NoteEvent, note_events};
 
@@ -198,6 +205,9 @@ pub struct ArrangementSnapshot {
     last_block: Option<(usize, bool)>,
     /// How much of a displayed level is lost per frame.
     level_fall: f32,
+    /// What goes into an effect, while it writes over that. One after the other, all of them share it.
+    /// Interleaved stereo, [`MAX_BLOCK_FRAMES`] long.
+    dry: Vec<f32>,
 }
 
 /// What to render, apart from the arrangement.
@@ -276,6 +286,7 @@ impl ArrangementSnapshot {
             continues_at: None,
             last_block: None,
             level_fall: 1.0 / (LEVEL_FALL_SECONDS * sample_rate.max(1) as f32),
+            dry: vec![0.0; MAX_BLOCK_FRAMES * 2],
         })
     }
 
@@ -293,26 +304,37 @@ impl ArrangementSnapshot {
             continues_at: None,
             last_block: None,
             level_fall: 1.0,
+            dry: vec![0.0; MAX_BLOCK_FRAMES * 2],
         }
     }
 
-    /// Puts a plugin on a track or bus, or in the place of the instrument of a track. `instance` tells
-    /// loaded plugins apart. If the audio thread already has it from an earlier snapshot, there is no
+    /// Puts a plugin in its place on a track or bus, or in that of the instrument of a track. `instance`
+    /// tells loaded plugins apart. If the audio thread already has it from an earlier snapshot, there is no
     /// `processor` to pass.
+    ///
+    /// The arrangement says in which order effects come. One that it does not mention is the last.
     pub fn set_plugin(
         &mut self,
-        strip: StripId,
+        place: impl Into<PluginPlace>,
         instance: u64,
         processor: Option<Box<PluginProcessor>>,
     ) {
-        if let StripId::Instrument(track_id) = strip {
+        let place = place.into();
+        if let StripId::Instrument(track_id) = place.strip {
             let processor = processor.map(InstrumentProcessor::for_plugin);
             self.set_instrument(track_id, instance, processor, false);
-        } else if let Some(strip) = self.strip_mut(strip) {
-            strip.plugin = Some(PluginState {
+        } else if let Some(strip) = self.strip_mut(place.strip) {
+            let plugin = Some(PluginState {
                 instance,
                 processor: Exclusive(processor),
             });
+            match strip.effect_mut(place.slot) {
+                Some(effect) => effect.plugin = plugin,
+                None => strip.effects.push(EffectState {
+                    plugin,
+                    ..EffectState::new(place.slot, false)
+                }),
+            }
         }
     }
 
@@ -320,7 +342,8 @@ impl ArrangementSnapshot {
     pub fn take_plugins(&mut self) -> Vec<(u64, Box<PluginProcessor>)> {
         let mut plugins: Vec<_> = self
             .strips_mut()
-            .filter_map(|strip| strip.plugin.as_mut())
+            .flat_map(|strip| &mut strip.effects)
+            .filter_map(|effect| effect.plugin.as_mut())
             .filter_map(|plugin| Some((plugin.instance, plugin.processor.get_mut().take()?)))
             .collect();
         let instruments = self.instruments_mut();
@@ -407,8 +430,10 @@ impl ArrangementSnapshot {
     /// thread before giving the snapshot back.
     pub fn stop_plugins(&mut self) {
         for strip in self.strips_mut() {
-            if let Some(processor) = strip.processor_mut() {
-                processor.stop();
+            for effect in &mut strip.effects {
+                if let Some(processor) = effect.processor_mut() {
+                    processor.stop();
+                }
             }
         }
         for instrument in self.instruments_mut() {
@@ -491,10 +516,11 @@ impl ArrangementSnapshot {
             bus.input.fill(0.0);
         }
         for track in &mut self.tracks {
-            track.render(segments, time, input, fall, &mut self.buses, master);
+            let dry = &mut self.dry;
+            track.render(segments, time, input, fall, dry, &mut self.buses, master);
         }
         for bus in &mut self.buses {
-            bus.render(time, fall, master);
+            bus.render(time, fall, &mut self.dry, master);
         }
         self.automate_master(time);
         self.master.process(master, fall);
@@ -570,9 +596,10 @@ impl ArrangementSnapshot {
         &self.master
     }
 
-    /// The plugin of a track or bus, if it has one.
-    pub fn plugin(&mut self, strip: StripId) -> Option<&PluginProcessor> {
-        if let StripId::Instrument(track_id) = strip {
+    /// The plugin at a place, if there is one.
+    pub fn plugin(&mut self, place: impl Into<PluginPlace>) -> Option<&PluginProcessor> {
+        let place = place.into();
+        if let StripId::Instrument(track_id) = place.strip {
             let id = StripId::Track(track_id);
             let track = self.tracks.iter_mut().find(|track| track.strip.id == id)?;
             return track
@@ -581,7 +608,8 @@ impl ArrangementSnapshot {
                 .plugin_mut()
                 .map(|plugin| &*plugin);
         }
-        self.strip_mut(strip)?
+        self.strip_mut(place.strip)?
+            .effect_mut(place.slot)?
             .processor_mut()
             .map(|plugin| &*plugin)
     }
@@ -638,24 +666,99 @@ impl<T> Exclusive<T> {
     }
 }
 
-/// What tracks and buses have in common: a plugin, gain and pan, and the way to the master.
+struct EffectState {
+    /// See [`Effect::slot`].
+    slot: u32,
+    /// `None` if it could not be loaded.
+    plugin: Option<PluginState>,
+    bypass: bool,
+    /// How much of the plugin can be heard at the end of the last block, from 0 to 1. The rest is what goes
+    /// into it.
+    wet: f32,
+}
+
+impl EffectState {
+    fn new(slot: u32, bypass: bool) -> Self {
+        Self {
+            slot,
+            plugin: None,
+            bypass,
+            wet: if bypass { 0.0 } else { 1.0 },
+        }
+    }
+
+    fn processor_mut(&mut self) -> Option<&mut PluginProcessor> {
+        self.plugin.as_mut()?.processor.get_mut().as_deref_mut()
+    }
+
+    /// See [`ArrangementSnapshot::take_over`].
+    fn take_over(&mut self, old: &mut [Self]) {
+        let Some(plugin) = &mut self.plugin else {
+            return;
+        };
+        // It may have been moved to another index.
+        for old in old {
+            if let Some(known) = &mut old.plugin
+                && known.instance == plugin.instance
+                && plugin.processor.get_mut().is_none()
+            {
+                std::mem::swap(plugin.processor.get_mut(), known.processor.get_mut());
+                self.wet = old.wet;
+            }
+        }
+    }
+
+    /// Mixes what the plugin has made of a block with what went into it, `dry`. Both are interleaved
+    /// stereo.
+    fn mix(&mut self, dry: &[f32], output: &mut [f32]) {
+        let target = if self.bypass { 0.0 } else { 1.0 };
+        if self.wet == target {
+            if self.bypass {
+                copy(dry, output);
+            }
+            return;
+        }
+        // A sudden change would be heard as a click.
+        let (output, _) = output.as_chunks_mut::<2>();
+        let (dry, _) = dry.as_chunks::<2>();
+        let step = (target - self.wet) / output.len().max(1) as f32;
+        for (sides, dry) in output.iter_mut().zip(dry) {
+            self.wet += step;
+            for (sample, dry) in sides.iter_mut().zip(dry) {
+                *sample = dry + (*sample - dry) * self.wet;
+            }
+        }
+        self.wet = target;
+    }
+}
+
+/// The sound of a track or bus before its effects.
+#[derive(Clone, Copy)]
+enum Sound<'a> {
+    Mono(&'a [f32]),
+    /// Interleaved.
+    Stereo(&'a [f32]),
+}
+
+/// What tracks and buses have in common: effects, gain and pan, and the way to the master.
 struct StripState {
     id: StripId,
-    plugin: Option<PluginState>,
+    /// In the order that the sound goes through them.
+    effects: Vec<EffectState>,
     /// The factor and the pan that the user has set.
     gain: f32,
     pan: f32,
     audible: bool,
     gain_automation: Option<AutomationLane>,
     pan_automation: Option<AutomationLane>,
-    /// With the IDs of the plugin's parameters.
-    param_automation: Vec<(u32, AutomationLane)>,
+    /// With the slots of effects and the IDs of their parameters.
+    param_automation: Vec<(u32, u32, AutomationLane)>,
     /// The factors for the left and right side at the end of the last block.
     gains: [f32; 2],
     /// The factors to reach with the next block.
     target_gains: [f32; 2],
     levels: [f32; 2],
-    /// The output of the plugin, and later that of the whole strip. Interleaved stereo,
+    /// The output of the effects, and later that of the whole strip. Interleaved stereo,
     /// [`MAX_BLOCK_FRAMES`] long.
     output: Vec<f32>,
 }
@@ -664,12 +767,14 @@ impl StripState {
     fn new(id: StripId, gain: f32, pan: f32, audible: bool, arrangement: &Arrangement) -> Self {
         let lanes = arrangement.automation.iter();
         let params = lanes.filter(|lane| lane.is_active()).filter_map(|lane| {
-            let (strip, param_id) = lane.target.plugin_param()?;
-            (strip == id).then(|| (param_id, lane.clone()))
+            let (place, param_id) = lane.target.plugin_param()?;
+            (place.strip == id).then(|| (place.slot, param_id, lane.clone()))
         });
+        let effects = arrangement.effects(id).iter();
+        let effects = effects.map(|effect| EffectState::new(effect.slot, effect.bypass));
         let mut strip = Self {
             id,
-            plugin: None,
+            effects: effects.collect(),
             gain,
             pan,
             audible,
@@ -708,13 +813,16 @@ impl StripState {
                 self.gains = self.gains_at(Some(time.start));
             }
         }
-        let plugin = self.plugin.as_mut();
-        let processor = plugin.and_then(|plugin| plugin.processor.get_mut().as_mut());
-        if let (Some(time), Some(processor)) = (time, processor) {
-            for (param_id, lane) in &self.param_automation {
-                if let Some(value) = lane.value_at(time.start) {
-                    processor.automate(*param_id, value);
-                }
+        let Some(time) = time else {
+            return;
+        };
+        for (slot, param_id, lane) in &self.param_automation {
+            let mut effects = self.effects.iter_mut();
+            let effect = effects.find(|effect| effect.slot == *slot);
+            if let Some(processor) = effect.and_then(EffectState::processor_mut)
+                && let Some(value) = lane.value_at(time.start)
+            {
+                processor.automate(*param_id, value);
             }
         }
     }
@@ -723,16 +831,43 @@ impl StripState {
     fn take_over(&mut self, old: &mut Self) {
         self.gains = old.gains;
         self.levels = old.levels;
-        if let (Some(plugin), Some(old)) = (&mut self.plugin, &mut old.plugin)
-            && plugin.instance == old.instance
-            && plugin.processor.get_mut().is_none()
-        {
-            std::mem::swap(plugin.processor.get_mut(), old.processor.get_mut());
+        for effect in &mut self.effects {
+            effect.take_over(&mut old.effects);
         }
     }
 
-    fn processor_mut(&mut self) -> Option<&mut PluginProcessor> {
-        self.plugin.as_mut()?.processor.get_mut().as_deref_mut()
+    fn effect_mut(&mut self, slot: u32) -> Option<&mut EffectState> {
+        self.effects.iter_mut().find(|effect| effect.slot == slot)
+    }
+
+    /// Sends the next block through all effects, to `output`. `dry` is room for as much as `output`.
+    fn process(&mut self, sound: Sound, frames: usize, dry: &mut [f32]) {
+        let (Some(output), Some(dry)) =
+            (self.output.get_mut(..frames * 2), dry.get_mut(..frames * 2))
+        else {
+            return;
+        };
+        match sound {
+            Sound::Stereo(sound) => copy(sound, output),
+            Sound::Mono(sound) => {
+                for (sides, sample) in output.as_chunks_mut::<2>().0.iter_mut().zip(sound) {
+                    sides.fill(*sample);
+                }
+            }
+        }
+        // What the first one gets may have a single side, which it can make use of.
+        let mut first = Some(sound);
+        for effect in &mut self.effects {
+            let Some(processor) = effect.processor_mut() else {
+                continue;
+            };
+            copy(output, dry);
+            match first.take() {
+                Some(Sound::Mono(sound)) => processor.process(sound, output),
+                _ => processor.process_stereo(dry, output),
+            }
+            effect.mix(dry, output);
+        }
     }
 
     /// Applies gain and pan to `output`, measures it, and adds it to `master`.
@@ -835,22 +970,24 @@ impl TrackState {
     }
 
     /// Adds the track's next block to `master`, and to the inputs of the `buses` that it sends
-    /// to. `live` is the audio input.
+    /// to. `live` is the audio input. See [`StripState::process`] for `dry`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "all of these are part of a block"
+    )]
     fn render(
         &mut self,
         segments: Segments,
         time: Option<BlockTime>,
         live: &[f32],
         level_fall: f32,
+        dry: &mut [f32],
         buses: &mut [BusState],
         master: &mut [f32],
     ) {
         self.strip.automate(time);
         let frames = master.len() / 2;
-        let (Some(input), Some(output)) = (
-            self.input.get_mut(..frames),
-            self.strip.output.get_mut(..frames * 2),
-        ) else {
+        let Some(input) = self.input.get_mut(..frames) else {
             return;
         };
         input.fill(0.0);
@@ -874,21 +1011,9 @@ impl TrackState {
             instrument.automate(time, &self.instrument_automation);
             instrument.render(input, segments, &self.notes)
         });
-        let plugin = self.strip.plugin.as_mut();
-        let processor = plugin.and_then(|plugin| plugin.processor.get_mut().as_mut());
-        if let Some(sound) = sound {
-            // Has both sides, unlike clips.
-            match processor {
-                Some(processor) => processor.process_stereo(sound, output),
-                None => copy(sound, output),
-            }
-        } else if let Some(processor) = processor {
-            processor.process(input, output);
-        } else {
-            for (sides, sample) in output.as_chunks_mut::<2>().0.iter_mut().zip(input.iter()) {
-                sides.fill(*sample);
-            }
-        }
+        // An instrument has both sides, unlike clips.
+        let sound = sound.map_or(Sound::Mono(input), Sound::Stereo);
+        self.strip.process(sound, frames, dry);
         self.strip.finish(level_fall, master);
 
         let output = self.strip.output.get(..frames * 2).unwrap_or_default();
@@ -977,20 +1102,19 @@ impl BusState {
     }
 
     /// Adds the bus's next block to `master`, once all tracks have been rendered.
-    fn render(&mut self, time: Option<BlockTime>, level_fall: f32, master: &mut [f32]) {
+    fn render(
+        &mut self,
+        time: Option<BlockTime>,
+        level_fall: f32,
+        dry: &mut [f32],
+        master: &mut [f32],
+    ) {
         self.strip.automate(time);
-        let (Some(input), Some(output)) = (
-            self.input.get(..master.len()),
-            self.strip.output.get_mut(..master.len()),
-        ) else {
+        let Some(input) = self.input.get(..master.len()) else {
             return;
         };
-        let plugin = self.strip.plugin.as_mut();
-        if let Some(processor) = plugin.and_then(|plugin| plugin.processor.get_mut().as_mut()) {
-            processor.process_stereo(input, output);
-        } else {
-            copy(input, output);
-        }
+        self.strip
+            .process(Sound::Stereo(input), master.len() / 2, dry);
         self.strip.finish(level_fall, master);
     }
 }

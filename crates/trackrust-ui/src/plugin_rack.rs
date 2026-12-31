@@ -1,4 +1,4 @@
-//! The panel with all plugins in use: a card for the plugin of every track and bus, with its delay,
+//! The panel with all plugins in use: a card for each effect of every track and bus, with its delay,
 //! and the parameters of the selected one below its card. Those that are instruments have a card as well,
 //! but their parameters are in the window of the [instrument](crate::instrument_panel).
 //!
@@ -12,7 +12,7 @@ use egui::{
 };
 use trackrust_core::automation::AutomationTarget;
 use trackrust_core::message::{AudioCommand, Telemetry};
-use trackrust_core::mixer::StripId;
+use trackrust_core::mixer::PluginPlace;
 use trackrust_core::plugin::{EditorState, ParamInfo};
 
 use crate::action::Action;
@@ -35,7 +35,7 @@ const SPACING: f32 = 6.0;
 /// What stays the same from one frame to the next.
 #[derive(Default)]
 pub(crate) struct PluginRack {
-    /// Whether to scroll to the card of the selected track or bus in the next frame.
+    /// Whether to scroll to the card of the selected effect in the next frame.
     reveal: bool,
 }
 
@@ -44,47 +44,44 @@ impl PluginRack {
         self.reveal = true;
     }
 
-    /// `selected` is the track or bus whose card is open.
+    /// `selected` is the effect whose card is open.
     pub fn show(
         &mut self,
         ui: &mut Ui,
         view: &mut ViewState,
-        selected: Option<StripId>,
+        selected: Option<PluginPlace>,
         actions: &mut Vec<Action>,
         commands: &mut Vec<AudioCommand>,
     ) {
-        let arrangement = &view.arrangement;
-        let tracks = arrangement.tracks.iter();
-        let tracks = tracks.flat_map(|t| [StripId::Instrument(t.id), StripId::Track(t.id)]);
-        let buses = arrangement.buses.iter().map(|bus| StripId::Bus(bus.id));
-        let has_plugin = |strip: &StripId| view.loaded_plugins.contains_key(strip);
-        let strips: Vec<StripId> = tracks.chain(buses).filter(has_plugin).collect();
+        let places = view.arrangement.plugin_places();
+        let is_loaded = |place: &PluginPlace| view.loaded_plugins.contains_key(place);
+        let places: Vec<PluginPlace> = places.filter(is_loaded).collect();
 
-        show_header(ui, strips.len(), actions);
+        show_header(ui, places.len(), actions);
         let reveal = std::mem::take(&mut self.reveal);
         let margin = Margin::symmetric(6, 4);
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             Frame::new().inner_margin(margin).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 5.0;
-                if strips.is_empty() {
+                if places.is_empty() {
                     ui.weak(
                         "No plugins are loaded. Double-click one in the browser to load it on the \
                          selected track or bus.",
                     );
                 }
-                for strip in strips {
+                for place in places {
                     // Taken out for a moment, because the sliders need the rest of the view too.
-                    let Some(mut plugin) = view.loaded_plugins.remove(&strip) else {
+                    let Some(mut plugin) = view.loaded_plugins.remove(&place) else {
                         continue;
                     };
-                    let is_open = selected == Some(strip);
-                    ui.push_id(strip, |ui| {
-                        show_card(ui, view, strip, &plugin, is_open, reveal, actions, commands);
+                    let is_open = selected == Some(place);
+                    ui.push_id(place, |ui| {
+                        show_card(ui, view, place, &plugin, is_open, reveal, actions, commands);
                         if is_open {
-                            show_params(ui, view, strip, &mut plugin, actions, commands);
+                            show_params(ui, view, place, &mut plugin, actions, commands);
                         }
                     });
-                    view.loaded_plugins.insert(strip, plugin);
+                    view.loaded_plugins.insert(place, plugin);
                 }
             });
         });
@@ -122,14 +119,15 @@ fn show_header(ui: &mut Ui, count: usize, actions: &mut Vec<Action>) {
 fn show_card(
     ui: &mut Ui,
     view: &ViewState,
-    strip: StripId,
+    place: PluginPlace,
     plugin: &LoadedPlugin,
     is_open: bool,
     reveal: bool,
     actions: &mut Vec<Action>,
     commands: &mut Vec<AudioCommand>,
 ) {
-    let owner = view.arrangement.strip_name(strip).unwrap_or_default();
+    let owner = view.arrangement.strip_name(place.strip).unwrap_or_default();
+    let is_bypassed = view.arrangement.effect(place).is_some_and(|e| e.bypass);
     let name = &plugin.descriptor.name;
     let (fill, stroke) = if is_open {
         let fill = colors().header.lerp_to_gamma(colors().accent, 0.18);
@@ -149,24 +147,29 @@ fn show_card(
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 5.0;
                     if ui
-                        .add(Button::new(icon::CLOSE).frame(false))
+                        // Not a cross, which closes the window of a plugin everywhere else.
+                        .add(Button::new("Unload"))
                         .accessible_name(format!("Unload {name} from {owner}"))
                         .on_hover_text("Unloads the plugin with its automation")
                         .clicked()
                     {
-                        actions.push(Action::UnloadPlugin(strip));
+                        actions.push(Action::UnloadPlugin(place));
                     }
-                    commands.extend(editor_button(ui, plugin.editor, strip));
+                    commands.extend(editor_button(ui, plugin.editor, place));
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        let icon = match strip {
-                            StripId::Instrument(_) => icon::NOTE,
-                            _ => icon::PLUGIN,
+                        let icon = match place.instrument_of() {
+                            Some(_) => icon::NOTE,
+                            None => icon::PLUGIN,
                         };
                         let icon = RichText::new(icon).size(15.0);
                         ui.add(Label::new(icon.color(colors().accent)).selectable(false));
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 0.0;
                             let line = |text| Label::new(text).selectable(false).truncate();
+                            let owner = match is_bypassed {
+                                true => format!("{owner}, bypassed"),
+                                false => owner.to_owned(),
+                            };
                             let owner = RichText::new(owner).size(10.5);
                             ui.add(line(owner.color(colors().weak_text)));
                             ui.add(line(RichText::new(name).strong()))
@@ -186,10 +189,10 @@ fn show_card(
     });
     let response = response.response;
     if response.clicked() {
-        actions.push(match strip {
-            StripId::Instrument(track_id) => Action::ShowInstrument(track_id),
-            _ => Action::Select(strip),
-        });
+        match place.instrument_of() {
+            Some(track_id) => actions.push(Action::ShowInstrument(track_id)),
+            None => actions.push(Action::ShowPluginParams(place)),
+        }
     }
     if reveal && is_open {
         response.scroll_to_me(Some(Align::Min));
@@ -201,7 +204,7 @@ fn show_card(
 pub(crate) fn editor_button(
     ui: &mut Ui,
     editor: EditorState,
-    strip: StripId,
+    place: PluginPlace,
 ) -> Option<AudioCommand> {
     let is_open = editor == EditorState::Open;
     let hint = if is_open {
@@ -214,7 +217,7 @@ pub(crate) fn editor_button(
         .on_hover_text(hint)
         .on_disabled_hover_text("This plugin has no window of its own")
         .clicked()
-        .then_some(AudioCommand::OpenPluginEditor { strip })
+        .then_some(AudioCommand::OpenPluginEditor { place })
 }
 
 /// How much later the sound comes because of the plugin, and in total.
@@ -264,7 +267,7 @@ fn delay_texts(latency: Option<u32>, engine_ms: f32, sample_rate: u32) -> (Strin
 fn show_params(
     ui: &mut Ui,
     view: &ViewState,
-    strip: StripId,
+    place: PluginPlace,
     plugin: &mut LoadedPlugin,
     actions: &mut Vec<Action>,
     commands: &mut Vec<AudioCommand>,
@@ -285,10 +288,10 @@ fn show_params(
     for param in plugin.params.get_mut(first..end).unwrap_or_default() {
         // Names may repeat, IDs do not.
         ui.push_id(param.id, |ui| {
-            if let Some(value) = show_param(ui, view, strip, param, actions) {
+            if let Some(value) = show_param(ui, view, place, param, actions) {
                 param.current = value;
                 commands.push(AudioCommand::SetPluginParam {
-                    strip,
+                    place,
                     param_id: param.id,
                     value,
                 });
@@ -302,11 +305,11 @@ fn show_params(
 fn show_param(
     ui: &mut Ui,
     view: &ViewState,
-    strip: StripId,
+    place: PluginPlace,
     param: &ParamInfo,
     actions: &mut Vec<Action>,
 ) -> Option<f64> {
-    let target = AutomationTarget::param(strip, param.id);
+    let target = AutomationTarget::param(place, param.id);
     // What automation does is only shown. The value set by hand returns.
     let mut value = view.automated_value(target).unwrap_or(param.current);
     let range = param.min..=param.max;
@@ -333,7 +336,7 @@ fn show_param(
     if is_cut_off {
         ui.interact(
             label,
-            Id::unique("name").with((strip, param.id)),
+            Id::unique("name").with((place, param.id)),
             Sense::hover(),
         )
         .on_hover_text(&param.name);

@@ -220,8 +220,8 @@ fn show_plugin(
     actions: &mut Vec<Action>,
     commands: &mut Vec<AudioCommand>,
 ) {
-    let strip = StripId::Instrument(track.id);
-    let Some(plugin) = view.loaded_plugins.get(&strip) else {
+    let place = StripId::Instrument(track.id).into();
+    let Some(plugin) = view.loaded_plugins.get(&place) else {
         ui.weak("Loading…");
         return;
     };
@@ -241,7 +241,7 @@ fn show_plugin(
             ui.weak(RichText::new(about).size(11.0));
         });
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            commands.extend(editor_button(ui, plugin.editor, strip));
+            commands.extend(editor_button(ui, plugin.editor, place));
         });
     });
     ui.separator();
@@ -275,8 +275,8 @@ fn show_plugin_param(
     actions: &mut Vec<Action>,
     commands: &mut Vec<AudioCommand>,
 ) {
-    let strip = StripId::Instrument(track_id);
-    let plugin = view.loaded_plugins.get(&strip);
+    let plugin_place = StripId::Instrument(track_id).into();
+    let plugin = view.loaded_plugins.get(&plugin_place);
     let param = plugin.and_then(|plugin| plugin.params.get(place));
     let (Some(param), Some(param_id)) = (param, plugin_param_id(place)) else {
         return;
@@ -299,7 +299,7 @@ fn show_plugin_param(
         .custom_parser(|text| parse_value(param, text));
     if ui.add(slider).accessible_name(&param.name).changed() {
         commands.push(AudioCommand::SetPluginParam {
-            strip,
+            place: plugin_place,
             param_id: param.id,
             value,
         });
