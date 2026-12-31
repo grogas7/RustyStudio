@@ -49,7 +49,7 @@ fn arrangement(audio: PathBuf) -> Arrangement {
     track.solo = true;
     track.plugin = Some(plugin("Amp"));
     track.input_source = InputSource::Audio;
-    track.monitor = true;
+    track.set_armed(true);
     track.height = Some(120.0);
     track.sends = vec![Send {
         bus_id: 2,
@@ -769,4 +769,27 @@ fn heights_of_tracks_are_optional_and_limited() {
     let limited = [None, Some(90.0), Some(30.0), Some(300.0)];
     assert_eq!(heights(&text), limited);
     assert_eq!(heights(&text.replace("Some(90.0)", "Some(NaN)"))[1], None);
+}
+
+/// Up to version 0.3, arming and monitoring had a button each.
+#[test]
+fn opening_a_project_never_turns_monitoring_on() {
+    let mut project = Project::new(Arrangement::default());
+    use InputSource::{Audio, Midi};
+    let saved = [
+        (Audio, true, true),
+        (Audio, true, false),
+        (Audio, false, true),
+        (Midi, true, true),
+    ];
+    for (id, (source, armed, monitor)) in (1..).zip(saved) {
+        project.arrangement.add_track(id);
+        let track = project.arrangement.track_mut(id).unwrap();
+        (track.input_source, track.armed, track.monitor) = (source, armed, monitor);
+    }
+    let opened = Project::parse(&to_ron(&project).unwrap()).unwrap();
+    let tracks = opened.arrangement.tracks.iter();
+    let tracks: Vec<_> = tracks.map(|t| (t.armed, t.monitor)).collect();
+    let expected = [(true, true), (true, false), (false, false), (true, false)];
+    assert_eq!(tracks, expected);
 }

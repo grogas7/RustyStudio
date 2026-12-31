@@ -36,15 +36,28 @@ impl Window {
         self.frame(Vec::new());
     }
 
-    /// The places of a track's controls for its input in the timeline: the button to arm it, its
-    /// source, and its monitor. The first track has the number 0.
-    fn input_controls(&self, index: usize) -> [Pos2; 3] {
+    /// The places of a track's controls for its input in the timeline: the button to arm it, and its
+    /// source. The first track has the number 0.
+    fn input_controls(&self, index: usize) -> [Pos2; 2] {
         let arm = self.places("R")[index];
-        [arm, arm + vec2(33.0, 0.0), arm + vec2(33.0, -25.0)]
+        [arm, arm + vec2(33.0, 0.0)]
+    }
+
+    /// Clicks the button to arm a track.
+    fn arm(&mut self, index: usize) -> Vec<AudioCommand> {
+        let [arm, _] = self.input_controls(index);
+        self.click_at(arm);
+        self.carry_out()
+    }
+
+    /// Which tracks are armed, and which can be heard.
+    fn monitored(&self) -> Vec<(bool, bool)> {
+        let tracks = self.app.view.arrangement.tracks.iter();
+        tracks.map(|t| (t.armed, t.monitors_input())).collect()
     }
 
     fn choose_source(&mut self, index: usize, name: &str) -> Vec<AudioCommand> {
-        let [_, source, _] = self.input_controls(index);
+        let [_, source] = self.input_controls(index);
         self.click_at(source);
         self.click(name);
         self.carry_out()
@@ -57,11 +70,6 @@ impl Window {
             *color == colors().green && (rect.height() - 3.0).abs() < 0.1 && rect.width() < 36.0
         });
         fills.map(|(_, rect)| *rect).collect()
-    }
-
-    fn accents(&self) -> usize {
-        let fills = self.fills.iter();
-        fills.filter(|(color, _)| *color == colors().accent).count()
     }
 }
 
@@ -181,10 +189,10 @@ fn the_estimated_latency_says_what_is_not_in_it() {
 }
 
 #[test]
-fn the_source_and_the_monitor_belong_to_the_track() {
+fn arming_a_track_for_audio_is_all_it_takes_to_hear_it() {
     let mut window = Window::new();
     let source = |track_id, source| AudioCommand::SetTrackInputSource { track_id, source };
-    let monitor = |track_id, monitor| AudioCommand::SetTrackMonitor { track_id, monitor };
+    let armed = |track_id, armed| AudioCommand::SetTrackArmed { track_id, armed };
     assert_eq!(
         window.choose_source(1, "Audio Input"),
         [source(2, InputSource::Audio)]
@@ -192,37 +200,66 @@ fn the_source_and_the_monitor_belong_to_the_track() {
     assert!(window.shows("Audio"));
     // The same again is no change.
     assert!(window.choose_source(1, "Audio Input").is_empty());
+    assert_eq!(window.monitored()[1], (false, false));
 
-    let accents = window.accents();
-    let [_, _, button] = window.input_controls(1);
-    window.click_at(button);
-    assert_eq!(window.carry_out(), [monitor(2, true)]);
-    assert_eq!(window.accents(), accents + 1);
-    // In the mixer as well, where it can be turned off again.
-    window.key(Modifiers::NONE, Key::M);
-    window.frame(Vec::new());
-    let lit = |window: &Window| -> Vec<Rect> {
-        let fills = window.fills.iter();
-        let lit = fills.filter(|(color, rect)| *color == colors().accent && rect.top() > 450.0);
-        lit.map(|(_, rect)| *rect).collect()
-    };
-    let buttons = lit(&window);
-    assert_eq!(buttons.len(), 1);
-    window.click_at(buttons[0].center());
-    assert_eq!(window.carry_out(), [monitor(2, false)]);
-    assert!(lit(&window).is_empty());
-    window.key(Modifiers::NONE, Key::M);
+    // A single command, and the window knows at once.
+    let [arm, _] = window.input_controls(1);
+    window.click_at(arm);
+    assert_eq!(window.monitored()[1], (true, true));
+    assert_eq!(window.carry_out(), [armed(2, true)]);
+    assert_eq!(window.monitored()[1], (true, true));
+    assert_eq!(window.arm(1), [armed(2, false)]);
+    assert_eq!(window.monitored()[1], (false, false));
 
+    // Notes are not audio. Neither is nothing.
+    window.arm(1);
     assert_eq!(
         window.choose_source(1, "MIDI Input"),
         [source(2, InputSource::Midi)]
     );
+    assert_eq!(window.monitored()[1], (true, false));
+    window.choose_source(1, "Audio Input");
+    assert_eq!(window.monitored()[1], (true, true));
     assert_eq!(
         window.choose_source(1, "No Input"),
         [source(2, InputSource::None)]
     );
-    // None of this can be undone.
+    assert_eq!(window.monitored()[1], (true, false));
+    // None of this can be undone, and the other tracks are left alone.
     assert!(!window.app.view.can_undo);
+    assert_eq!(window.monitored()[2], (false, false));
+}
+
+/// The loudspeakers only show what can be heard.
+#[test]
+fn there_is_no_button_for_monitoring() {
+    let mut window = Window::new();
+    window.choose_source(1, "Audio Input");
+    window.arm(1);
+    window.key(Modifiers::NONE, Key::M);
+    window.frame(Vec::new());
+    // All over the controls of the track, in the timeline and in the mixer.
+    let accents = |window: &Window| {
+        let fills = window.fills.iter();
+        fills.filter(|(color, _)| *color == colors().accent).count()
+    };
+    let before = accents(&window);
+    let [arm, _] = window.input_controls(1);
+    let [_, in_mixer, ..] = window.places("R")[4..] else {
+        panic!("{:?}", window.places("R"));
+    };
+    for place in [arm + vec2(33.0, -25.0), in_mixer + vec2(-10.0, 21.0)] {
+        window.click_at(place);
+        let sent = window.sent_commands();
+        let is_monitor = |command: &AudioCommand| {
+            matches!(
+                command,
+                AudioCommand::SetTrackMonitor { .. } | AudioCommand::SetTrackArmed { .. }
+            )
+        };
+        assert!(!sent.iter().any(is_monitor), "{sent:?}");
+        assert_eq!(accents(&window), before);
+    }
 }
 
 /// The window shows it at once, without waiting for the control thread.
@@ -246,16 +283,13 @@ fn the_level_of_the_input_is_next_to_the_tracks_that_are_armed_for_it() {
     assert!(window.input_meters().is_empty());
     window.choose_source(1, "Audio Input");
     assert!(window.input_meters().is_empty());
-    let [arm, _, _] = window.input_controls(1);
-    window.click_at(arm);
-    window.carry_out();
+    window.arm(1);
     window.input_level(0.5);
-    // Without a monitor as well.
     let [loud] = window.input_meters()[..] else {
         panic!("{:?}", window.input_meters());
     };
-    let [_, source, button] = window.input_controls(1);
-    assert!(loud.top() > button.y && loud.bottom() < source.y);
+    let [_, source] = window.input_controls(1);
+    assert!(loud.top() > source.y - 25.0 && loud.bottom() < source.y);
     window.input_level(0.05);
     let quiet = window.input_meters()[0];
     assert!(quiet.width() > 5.0 && quiet.width() < loud.width() - 5.0);
@@ -279,19 +313,30 @@ fn the_level_of_the_input_is_next_to_the_tracks_that_are_armed_for_it() {
 }
 
 #[test]
-fn the_monitor_warns_about_feedback() {
+fn the_arm_button_warns_about_feedback() {
     let mut window = Window::new();
-    let [_, _, button] = window.input_controls(0);
-    window.frame(vec![Event::PointerMoved(button)]);
-    for _ in 0..90 {
-        window.frame(Vec::new());
-    }
-    let hint = window
-        .texts
-        .iter()
-        .find(|(text, _)| text.starts_with("Monitor input (use headphones to avoid feedback)"));
-    let (hint, _) = hint.expect("a hint");
-    assert!(hint.contains("armed with the source Audio"));
+    window.choose_source(0, "Audio Input");
+    let hint = |window: &mut Window| -> String {
+        let [arm, _] = window.input_controls(0);
+        window.frame(vec![Event::PointerMoved(Pos2::ZERO)]);
+        window.frame(vec![Event::PointerMoved(arm)]);
+        for _ in 0..90 {
+            window.frame(Vec::new());
+        }
+        let mut texts = window.texts.iter().map(|(text, _)| text);
+        let hint = texts.find(|text| text.starts_with("Arm track for input"));
+        hint.expect("a hint").clone()
+    };
+    let before = hint(&mut window);
+    assert!(before.contains("(source: Audio)") && before.contains("can be heard through"));
+    assert!(before.contains("Use headphones to avoid feedback"));
+
+    // From an older project, in which the monitor was off.
+    let track = &mut window.arrangement.tracks[0];
+    (track.armed, track.monitor) = (true, false);
+    window.report();
+    window.frame(Vec::new());
+    assert!(hint(&mut window).contains("Disarm and arm the track to hear it"));
 }
 
 #[test]

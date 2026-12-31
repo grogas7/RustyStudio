@@ -322,6 +322,9 @@ fn tidy(arrangement: &mut Arrangement) -> Result<(), String> {
         track.set_gain(track.gain);
         track.set_pan(track.pan);
         track.set_height(track.height);
+        // Until version 0.3, this was a button that stayed on while the track was not armed. Off stays off:
+        // opening a project does not open a microphone.
+        track.monitor &= track.takes_audio();
         let params = track.instrument_params;
         for info in SynthParams::INFO {
             let value = params.get(info.id).unwrap_or(info.default);

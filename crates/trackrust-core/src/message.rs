@@ -104,7 +104,8 @@ pub enum AudioCommand {
         track_id: u64,
         solo: bool,
     },
-    /// Whether a track gets what arrives from its source, see [`input`](crate::input).
+    /// Whether a track gets what arrives from its source, see [`input`](crate::input). For audio, that
+    /// includes hearing it.
     SetTrackArmed {
         track_id: u64,
         armed: bool,
@@ -114,7 +115,9 @@ pub enum AudioCommand {
         track_id: u64,
         source: InputSource,
     },
-    /// Whether the audio input can be heard through a track that is armed for it.
+    /// Whether the audio input can be heard through a track that is armed for it, if that is to be
+    /// different from what [`SetTrackArmed`](Self::SetTrackArmed) has decided. The UI has no button for
+    /// this.
     SetTrackMonitor {
         track_id: u64,
         monitor: bool,

@@ -11,7 +11,11 @@
 //! |---------|------------------------------------------------------------------------------|
 //! | `None`  | Nothing happens. The track can be armed all the same, before it has a source. |
 //! | `Midi`  | It gets what MIDI devices send, for playing and for recording.               |
-//! | `Audio` | It can be heard through the track, if `monitor` is on as well.               |
+//! | `Audio` | It can be heard through the track, and is recorded.                          |
+//!
+//! Hearing it is a setting of its own, `monitor`, which has no button. The user turns it on by arming the
+//! track, or by choosing `Audio` for one that is armed, and off by the opposite. Nothing else ever turns
+//! it on, because an open microphone next to loudspeakers is not a nice surprise.
 //!
 //! A track that gets an [instrument](crate::instrument) while it has no source listens to MIDI from
 //! then on, and stops doing so when the instrument is taken away. A source that the user has

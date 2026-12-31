@@ -504,10 +504,11 @@ impl Player {
         }
     }
 
-    /// Whether a track gets what arrives from its source.
+    /// Whether a track gets what arrives from its source. Audio can be heard then as well, see
+    /// [`Track::set_armed`].
     pub fn arm_track(&mut self, track_id: u64, armed: bool) -> Result<(), AudioError> {
         self.change_source(track_id, |player| {
-            player.edit_track(track_id, |track| track.armed = armed);
+            player.edit_track(track_id, |track| track.set_armed(armed));
         })
     }
 
@@ -518,7 +519,7 @@ impl Player {
         source: InputSource,
     ) -> Result<(), AudioError> {
         self.change_source(track_id, |player| {
-            player.edit_track(track_id, |track| track.input_source = source);
+            player.edit_track(track_id, |track| track.set_input_source(source));
         })
     }
 
@@ -3138,14 +3139,13 @@ mod tests {
         (fixture, input)
     }
 
-    /// Arms a track for the audio input and turns its monitor on.
+    /// Arms a track for the audio input, which can be heard from then on.
     fn monitor(fixture: &mut Fixture, track_id: u64) {
         let player = &mut fixture.player;
         player
             .set_input_source(track_id, InputSource::Audio)
             .unwrap();
         player.arm_track(track_id, true).unwrap();
-        player.edit_track(track_id, |track| track.monitor = true);
         // Fades in.
         fixture.settle();
     }
@@ -3179,6 +3179,31 @@ mod tests {
         input.deliver(&[0.8; 100]);
         let now = fixture.run();
         assert_eq!((now.peak, now.input_peak), (0.0, 0.8));
+
+        // Arming the track again brings it back. Neither disarmed nor with MIDI can it be heard.
+        type Change = fn(&mut Player);
+        let changes: [(Change, bool); 5] = [
+            (|player| player.arm_track(1, true).unwrap(), true),
+            (|player| player.arm_track(1, false).unwrap(), false),
+            (|player| player.arm_track(1, true).unwrap(), true),
+            (
+                |player| player.set_input_source(1, InputSource::Midi).unwrap(),
+                false,
+            ),
+            (
+                |player| player.set_input_source(1, InputSource::Audio).unwrap(),
+                true,
+            ),
+        ];
+        for (change, is_heard) in changes {
+            change(&mut fixture.player);
+            fixture.settle();
+            input.deliver(&[0.8; 100]);
+            assert_near(
+                fixture.run().peak,
+                if is_heard { centred(0.8) } else { 0.0 },
+            );
+        }
 
         // Without an input, everything is silent.
         fixture.player.select_input(None).unwrap();

@@ -16,7 +16,8 @@ const BUFFER_SIZES: [u32; 5] = [64, 128, 256, 512, 1024];
 const METER_WIDTH: f32 = 200.0;
 
 /// Whoever hears the input through loudspeakers next to the microphone will not forget it.
-const HEADPHONES: &str = "Use headphones when monitoring to avoid feedback.";
+const HEADPHONES: &str = "Tracks that are armed for audio play what the input picks up. \
+    Use headphones to avoid feedback.";
 
 pub(crate) fn show(ui: &mut Ui, view: &mut ViewState, commands: &mut Vec<AudioCommand>) {
     let Some((backend, info)) = view.device.clone() else {

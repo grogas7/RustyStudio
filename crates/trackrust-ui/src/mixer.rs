@@ -18,9 +18,8 @@ use crate::app::ViewState;
 use crate::automation::AutomationLanes;
 use crate::theme::{self, colors};
 use crate::track_controls::{
-    arm_button, bus_speaker, gain_fader, gain_field, gain_now, instrument_chip, limiter,
-    mark_automated, monitor_button, paint_levels, pan_now, pan_slider, plugin_chip, send_slider,
-    toggle,
+    arm_button, gain_fader, gain_field, gain_now, instrument_chip, limiter, mark_automated,
+    paint_levels, pan_now, pan_slider, plugin_chip, send_slider, speaker, toggle,
 };
 use crate::widgets::icon;
 
@@ -442,12 +441,12 @@ fn show_strip(
     }
     if let Some(place) = loudspeaker {
         let id = id.with("speaker");
-        match strip.id {
-            StripId::Track(track_id) | StripId::Instrument(track_id) => {
-                let track = view.arrangement.track(track_id);
-                commands.extend(track.and_then(|track| monitor_button(ui, place, id, view, track)));
-            }
-            StripId::Bus(_) => bus_speaker(ui, place, id, strip.audible, strip.mute),
+        let kind = match strip.id {
+            StripId::Track(_) | StripId::Instrument(_) => "track",
+            StripId::Bus(_) => "bus",
+        };
+        if kind == "bus" || view.settings.show_track_outputs {
+            speaker(ui, place, id, kind, strip.audible, strip.mute);
         }
     }
     show_output(ui, rows.output, id, strip.name, "Master");

@@ -86,8 +86,8 @@ fn a_recording_becomes_a_clip_on_every_armed_track() {
     fixture.arm(2, InputSource::None);
     let source = InputSource::Audio;
     fixture.player.set_input_source(4, source).unwrap();
-    // One of them can be heard, which does not matter.
-    fixture.player.edit_track(3, |track| track.monitor = true);
+    // One of them cannot be heard, which does not matter.
+    fixture.player.edit_track(3, |track| track.monitor = false);
     fixture.player.clear_history();
     fixture.settle();
     fixture.send(RtCommand::Seek(2 * BEAT as u64));

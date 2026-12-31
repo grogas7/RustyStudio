@@ -1,6 +1,5 @@
 //! The controls at the right end of a track's row: plugin, instrument, pan, gain, level, mute,
-//! solo, automation, and everything about its input: whether the track is armed, for what, and whether
-//! the input can be heard. The [mixer](crate::mixer) consists of the same controls.
+//! solo, automation, and everything about its input: whether the track is armed, and for what. The [mixer](crate::mixer) consists of the same controls.
 
 use egui::text::LayoutJob;
 use egui::{
@@ -175,10 +174,20 @@ pub(crate) fn show(
         request = Some(Request::ToggleAutomation);
     }
     commands.extend(arm_button(ui, arm, id.with("arm"), track));
-    let (monitor, source) = input.split_top_bottom_at_fraction(0.5);
-    let meter = monitor.with_min_y(monitor.bottom() - INPUT_METER_HEIGHT);
-    let monitor = monitor.with_max_y(meter.top());
-    commands.extend(monitor_button(ui, monitor, id.with("monitor"), view, track));
+    let (loudspeaker, source) = input.split_top_bottom_at_fraction(0.5);
+    let meter = loudspeaker.with_min_y(loudspeaker.bottom() - INPUT_METER_HEIGHT);
+    let loudspeaker = loudspeaker.with_max_y(meter.top());
+    if view.settings.show_track_outputs {
+        let audible = view.arrangement.is_audible(track);
+        speaker(
+            ui,
+            loudspeaker,
+            id.with("speaker"),
+            "track",
+            audible,
+            track.mute,
+        );
+    }
     if track.takes_audio() {
         input_meter(ui, meter, id.with("input level"), view, track);
     }
@@ -200,49 +209,6 @@ fn input_meter(ui: &Ui, rect: Rect, id: Id, view: &ViewState, track: &Track) {
         Some(_) => "Level of the audio input",
         None => "No audio input is selected. Choose one in Settings > Audio Devices.",
     });
-}
-
-/// Turns the audio input on and off for a track, in the place of a loudspeaker. That still shows whether
-/// the track can be heard at all.
-pub(crate) fn monitor_button(
-    ui: &Ui,
-    rect: Rect,
-    id: Id,
-    view: &ViewState,
-    track: &Track,
-) -> Option<AudioCommand> {
-    let audible = !view.settings.show_track_outputs || view.arrangement.is_audible(track);
-    let rect = rect.shrink2(vec2(0.0, 1.0));
-    let response = ui.interact(rect, id, Sense::click());
-    response.widget_info(|| {
-        let name = format!("Monitor the input of {}", track.name);
-        WidgetInfo::selected(Role::CheckBox, true, track.monitor, name)
-    });
-    let color = match (track.monitor, audible) {
-        (true, _) => Color32::WHITE,
-        (false, true) => colors().text,
-        (false, false) => colors().weak_text.gamma_multiply(0.6),
-    };
-    if track.monitor {
-        ui.painter().rect_filled(rect, 3.0, colors().accent);
-    } else if response.hovered() || response.has_focus() {
-        ui.painter().rect_filled(rect, 3.0, colors().raised);
-    }
-    let radius = (rect.height() / 2.0 - 1.0).min(8.0);
-    icons::speaker(ui.painter(), rect.center(), radius, color, audible);
-    let mut hint = String::from("Monitor input (use headphones to avoid feedback)");
-    if !track.takes_audio() {
-        hint += "\nOnly while the track is armed with the source Audio";
-    }
-    if !audible {
-        hint += "\n";
-        hint += silence_reason("track", track.mute).as_str();
-    }
-    let clicked = response.on_hover_text(hint).clicked();
-    clicked.then_some(AudioCommand::SetTrackMonitor {
-        track_id: track.id,
-        monitor: !track.monitor,
-    })
 }
 
 /// What a track gets while it is armed. A click opens a menu to choose it.
@@ -292,28 +258,21 @@ fn source_chip(ui: &Ui, rect: Rect, id: Id, track: &Track) -> Option<AudioComman
     command
 }
 
-fn silence_reason(kind: &str, muted: bool) -> String {
-    if muted {
-        "Silent because it is muted".into()
-    } else {
-        format!("Silent because another {kind} is soloed")
-    }
-}
-
-/// Shows whether a bus can be heard, and explains why not.
-pub(crate) fn bus_speaker(ui: &Ui, rect: Rect, id: Id, audible: bool, muted: bool) {
+/// Shows whether a track or a bus can be heard, and explains why not. `kind` is what to call it.
+pub(crate) fn speaker(ui: &Ui, rect: Rect, id: Id, kind: &str, audible: bool, muted: bool) {
     let color = if audible {
         colors().text
     } else {
         colors().raised
     };
-    icons::speaker(ui.painter(), rect.center(), 8.0, color, audible);
-    ui.interact(rect, id, Sense::hover())
-        .on_hover_text(if audible {
-            "This bus can be heard".into()
-        } else {
-            silence_reason("bus", muted)
-        });
+    let radius = (rect.height() / 2.0 - 1.0).min(8.0);
+    icons::speaker(ui.painter(), rect.center(), radius, color, audible);
+    let hint = match (audible, muted) {
+        (true, _) => format!("This {kind} can be heard"),
+        (false, true) => "Silent because it is muted".into(),
+        (false, false) => format!("Silent because another {kind} is soloed"),
+    };
+    ui.interact(rect, id, Sense::hover()).on_hover_text(hint);
 }
 
 /// Shows the name of the plugin of the track or bus with the name `owner`, if there is one. A click
@@ -503,11 +462,23 @@ pub(crate) fn instrument_chip(
     false
 }
 
-/// Whether a track gets what arrives from its source.
+/// Whether a track gets what arrives from its source. There is no other button for hearing the audio input.
 pub(crate) fn arm_button(ui: &Ui, rect: Rect, id: Id, track: &Track) -> Option<AudioCommand> {
     let name = format!("Arm {} for its input", track.name);
     let source = track.input_source.label();
-    let hint = format!("Arm track for input recording (source: {source})");
+    let mut hint = format!("Arm track for input recording (source: {source})\n");
+    hint += match track.input_source {
+        InputSource::Audio if track.takes_audio() && !track.monitor => {
+            "The input cannot be heard, because the project was opened like this. \
+             Disarm and arm the track to hear it. Use headphones to avoid feedback."
+        }
+        InputSource::Audio => {
+            "While it is armed, the input can be heard through this track. \
+             Use headphones to avoid feedback."
+        }
+        InputSource::Midi => "While it is armed, it plays and records what the MIDI input sends.",
+        InputSource::None => "It has no input. Choose audio or MIDI first.",
+    };
     let clicked = toggle_in(ui, rect, id, "R", &name, &hint, track.armed, colors().red);
     clicked.then_some(AudioCommand::SetTrackArmed {
         track_id: track.id,

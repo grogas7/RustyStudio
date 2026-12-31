@@ -59,7 +59,8 @@ pub struct Track {
     /// it was always MIDI.
     #[serde(default)]
     pub input_source: InputSource,
-    /// Whether the audio input can be heard through the track while it is armed for that.
+    /// Whether the audio input can be heard through the track while it is armed for that. Arming the
+    /// track turns it on, see [`set_armed`](Self::set_armed).
     #[serde(default)]
     pub monitor: bool,
     /// What plays the MIDI clips of the track. Its sound goes through the plugin.
@@ -162,6 +163,19 @@ impl Track {
             Some(InstrumentKind::Sampler) => self.sampler.set(param_id, value),
             Some(InstrumentKind::Plugin) | None => false,
         }
+    }
+
+    /// Arms the track for its source, or disarms it. While it is armed for audio, the input can be heard
+    /// through it.
+    pub fn set_armed(&mut self, armed: bool) {
+        self.armed = armed;
+        self.monitor = self.takes_audio();
+    }
+
+    /// Changes what arming the track means. The same goes for what can be heard.
+    pub fn set_input_source(&mut self, source: InputSource) {
+        self.input_source = source;
+        self.monitor = self.takes_audio();
     }
 
     /// Whether it gets what MIDI devices send.
@@ -1008,6 +1022,32 @@ mod tests {
             assert_eq!(arrangement.tracks[0].input_source, without);
         }
         assert!(!arrangement.tracks[0].armed);
+    }
+
+    #[test]
+    fn a_track_that_is_armed_for_audio_can_be_heard() {
+        use InputSource::{Audio, Midi, None};
+        let mut track = Track::new(1, "");
+        for (source, armed, heard) in [
+            (Audio, false, false),
+            (Audio, true, true),
+            (Midi, true, false),
+            (Audio, true, true),
+            (None, true, false),
+            (None, false, false),
+            (Audio, false, false),
+        ] {
+            track.set_input_source(source);
+            track.set_armed(armed);
+            assert_eq!((track.monitor, track.monitors_input()), (heard, heard));
+        }
+        // In the other order as well.
+        track.set_input_source(Midi);
+        track.set_armed(true);
+        track.set_input_source(Audio);
+        assert!(track.monitors_input());
+        track.set_armed(false);
+        assert!(!track.monitor);
     }
 
     #[test]

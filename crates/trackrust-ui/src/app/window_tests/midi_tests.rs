@@ -663,7 +663,9 @@ fn the_button_to_arm_a_track_explains_itself() {
     for _ in 0..90 {
         window.frame(Vec::new());
     }
-    assert!(window.shows("Arm track for input recording (source: None)"));
+    let mut texts = window.texts.iter().map(|(text, _)| text);
+    let hint = texts.find(|text| text.starts_with("Arm track for input recording (source: None)"));
+    assert!(hint.expect("a hint").contains("Choose audio or MIDI first"));
 }
 
 /// A recording becomes a clip that is selected, but it does not open by itself.
