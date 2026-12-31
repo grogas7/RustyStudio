@@ -114,8 +114,9 @@ and in the other tabs. Entries that are greyed out do not exist yet.
 - Drag the lower edge of a track to change its height, from 30 to 300 points. Clips, waveforms and the
   automation follow. Double-click the edge for the usual height. Heights are saved with the project, but
   are not a step to undo.
-- The first button at the bottom plays, and stops while something plays. Stopping goes back to the start,
-  and the button for pausing next to it does not. W goes back to the start after a pause.
+- The first button at the bottom plays, and pauses while something plays, like Space. The playhead stays
+  where it is. The button with the square stops and goes back to the start, or to the beginning of the loop
+  if that is on.
 - Click clips to select them, with Ctrl or Shift for several, or drag a rectangle around them
   in an empty lane. Drag them in time and to other tracks, and drag their edges to trim them.
   The files themselves are never changed. Where clips overlap, all of them are heard.
@@ -226,7 +227,7 @@ the plugin is saved with the project. **Remove instrument** unloads it.
 To play and record with a keyboard, choose it in **Settings**, **MIDI Devices**. Then arm a track
 with **R**, below its name: it plays what comes from the keyboard. The input of the track, next to **R**, has
 to be **MIDI**, which it is as soon as the track has an instrument. Without one, it is **Audio**. The record button in the transport bar
-plays from the playhead and records to all tracks that are armed like that. Press it again, or stop, to end the recording,
+plays from the playhead and records to all tracks that are armed like that. Press it again, pause or stop, to end the recording,
 which becomes a clip on each of them. If something is missing, a message above the button says what.
 The loop is ignored while recording, and moving the playhead or
 changing the tempo ends it.
@@ -243,7 +244,7 @@ changing the tempo ends it.
    it or choose another input. The recording is always what comes from the device, without any of this. So
    mute the track if you do not want to hear it: it is recorded all the same.
 5. Press the **record button**. Playback begins at the playhead, and the track is red while it is recorded.
-   Press it again to end the recording. Stopping, moving the playhead and changing the tempo end it as well.
+   Press it again to end the recording. Pausing, stopping, moving the playhead and changing the tempo end it as well.
 
 The recording becomes a clip on every track that was armed for audio when it began, together with one for
 every track that has recorded notes. Ctrl+Z removes all of them at once. The WAV file stays: in the folder

@@ -488,7 +488,7 @@ Scope:
 
 - The height of each track can be changed by dragging its lower edge, from 30 to 300 points. It is saved with the project as an optional field, and is not a step to undo.
 
-- One button to play and to stop.
+- One button to play and to pause in place. Another one stops and goes back to the start, or to that of the loop.
 
 - Arming a track for audio turns monitoring on, and disarming it or choosing another input turns it off. The button for monitoring is gone, but its command remains, for other ways of monitoring later.
 

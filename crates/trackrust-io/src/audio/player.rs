@@ -2482,6 +2482,47 @@ mod tests {
         assert_eq!(fixture.player.arrangement().midi_clips.len(), 1);
     }
 
+    #[test]
+    fn stopping_goes_back_to_where_the_loop_begins() {
+        let mut fixture = player(&[8_000]);
+        fixture.edit(EditCommand::SetLoopRange {
+            start: 2.0,
+            end: 4.0,
+        });
+        fixture.settle();
+        let mut stop_at = |command| {
+            fixture.send(command);
+            fixture.send(RtCommand::Seek(10_000));
+            fixture.play();
+            fixture.run();
+            fixture.send(RtCommand::Pause);
+            let paused = fixture.run();
+            assert!(!paused.playing && paused.position > 10_000);
+            fixture.send(RtCommand::Stop);
+            let stopped = fixture.run();
+            assert!(!stopped.playing);
+            stopped.position
+        };
+        assert_eq!(stop_at(RtCommand::SetLoop(false)), 0);
+        assert_eq!(stop_at(RtCommand::SetLoop(true)), 8_000);
+        // Without a range, everything is repeated.
+        fixture.edit(EditCommand::ClearLoopRange);
+        fixture.settle();
+        fixture.send(RtCommand::Stop);
+        assert_eq!(fixture.run().position, 0);
+
+        // Another project begins at the start, wherever the loop of this one was.
+        fixture.edit(EditCommand::SetLoopRange {
+            start: 2.0,
+            end: 4.0,
+        });
+        fixture.settle();
+        fixture.send(RtCommand::Stop);
+        assert_eq!(fixture.run().position, 8_000);
+        fixture.with_audio(Player::new_project);
+        assert_eq!(fixture.run().position, 0);
+    }
+
     /// The loop is ignored while recording. Whatever else moves the playhead ends it.
     #[test]
     fn the_playhead_never_jumps_while_recording() {

@@ -1,4 +1,4 @@
-//! The bar at the bottom: play or stop, record, pause, loop, tempo and position.
+//! The bar at the bottom: play or pause, record, stop, loop, tempo and position.
 
 use egui::{
     Align2, Area, Color32, DragValue, FontId, Frame, Id, Label, Margin, Order, Painter, Pos2, Rect,
@@ -64,8 +64,10 @@ pub(crate) fn show(
         }
         commands.extend(play_button(ui, telemetry.playing));
         commands.extend(record_button(ui, view, hint));
-        if button(ui, "Pause", icons::pause, colors().text, None).clicked() {
-            commands.push(AudioCommand::Pause);
+        let stop = button(ui, "Stop", icons::stop, colors().text, None);
+        let hint = "Goes back to the start, or to that of the loop if it is on";
+        if stop.on_hover_text(hint).clicked() {
+            commands.push(AudioCommand::Stop);
         }
         let looping = Some((telemetry.looping, colors().accent));
         if button(ui, "Loop", icons::repeat, colors().text, looping).clicked() {
@@ -77,14 +79,14 @@ pub(crate) fn show(
     });
 }
 
-/// Starts playback, or stops it and goes back to the start. Which of them depends on what the engine
-/// does, so it is right as well if that was started in another way.
+/// Starts playback, or pauses it where it is, like the space key. Which of them depends on what the
+/// engine does, so it is right as well if that was started in another way.
 fn play_button(ui: &mut Ui, playing: bool) -> Option<AudioCommand> {
     let (name, icon, command, hint): (_, Icon, _, _) = if playing {
-        let hint = "Stops playback and any recording, and goes back to the start";
-        ("Stop", icons::stop, AudioCommand::Stop, hint)
+        let hint = "Stays where it is, and ends any recording (Space)";
+        ("Pause", icons::pause, AudioCommand::Pause, hint)
     } else {
-        let hint = "Plays from the playhead (Space plays and pauses)";
+        let hint = "Plays from the playhead (Space)";
         ("Play", icons::play, AudioCommand::Play, hint)
     };
     let state = Some((playing, colors().green));

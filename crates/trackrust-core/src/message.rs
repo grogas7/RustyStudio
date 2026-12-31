@@ -43,6 +43,7 @@ pub enum AudioCommand {
     Play,
     Pause,
     /// Pauses and returns to the start.
+    /// Also goes back to the start, see [`RtCommand::Stop`].
     Stop,
     /// Records what arrives from the MIDI and audio inputs to all tracks that are armed for it, from the
     /// playhead on, and plays if nothing does yet. Fails if there is no such track.
@@ -406,6 +407,7 @@ impl AudioCommand {
 pub enum RtCommand {
     Play,
     Pause,
+    /// Also goes back to the start: that of the loop if it is on, or else that of the arrangement.
     Stop,
     /// Plays and records. `audio` is whether that includes the audio input.
     Record {

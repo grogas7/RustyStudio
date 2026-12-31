@@ -326,6 +326,8 @@ impl Player {
     fn close_everything(&mut self) {
         // Only fails if the audio thread does not respond, and then it is silent anyway.
         let _ = self.engine.send(RtCommand::Stop);
+        // The loop of this project does not matter to the next one.
+        let _ = self.engine.send(RtCommand::Seek(0));
         self.history.clear();
         self.arrangement = Arrangement::default();
         let plugins = std::mem::take(&mut self.plugins).into_values();

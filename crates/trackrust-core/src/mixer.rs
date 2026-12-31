@@ -537,6 +537,11 @@ impl ArrangementSnapshot {
         self.bpm
     }
 
+    /// Where the range begins that is repeated while looping, in samples.
+    pub fn loop_start(&self) -> Option<usize> {
+        self.loop_range.map(|(start, _)| start)
+    }
+
     /// The beat that a sample of the arrangement falls on.
     pub fn beat_at(&self, position: usize) -> f64 {
         samples_to_beats(position, self.bpm, self.sample_rate)

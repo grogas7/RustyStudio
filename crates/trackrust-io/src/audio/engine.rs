@@ -125,6 +125,10 @@ impl Loan {
         let before = state.playhead.load(Ordering::Relaxed);
         let was_recording = state.recording.load(Ordering::Relaxed);
         state.apply(command);
+        if command == RtCommand::Stop && state.looping.load(Ordering::Relaxed) {
+            let start = self.snapshot.loop_start().unwrap_or(0);
+            state.playhead.store(start, Ordering::Relaxed);
+        }
         match (was_recording, state.recording.load(Ordering::Relaxed)) {
             (false, true) => {
                 let beat = self
@@ -931,6 +935,28 @@ mod tests {
         engine.send(RtCommand::Stop).unwrap();
         assert_eq!(device.run(), [0.0; 2]);
         assert_eq!(telemetry.read().position, 0);
+    }
+
+    #[test]
+    fn pausing_stays_in_place_and_stopping_goes_back() {
+        let (mut engine, device, mut telemetry) = started(&SOURCE);
+        engine.send(RtCommand::Play).unwrap();
+        device.run::<2>();
+        engine.send(RtCommand::Pause).unwrap();
+        device.run::<2>();
+        let now = *telemetry.read();
+        assert_eq!((now.position, now.playing), (2, false));
+        // It goes on from there.
+        engine.send(RtCommand::Play).unwrap();
+        assert_eq!(device.run(), [0.3]);
+        // Stopping goes back, also a second time, and after a pause.
+        for before in [RtCommand::Play, RtCommand::Pause, RtCommand::Stop] {
+            engine.send(before).unwrap();
+            engine.send(RtCommand::Stop).unwrap();
+            assert_eq!(device.run(), [0.0; 2]);
+            let now = *telemetry.read();
+            assert_eq!((now.position, now.playing), (0, false));
+        }
     }
 
     #[test]

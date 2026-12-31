@@ -19,7 +19,9 @@ but no package for macOS yet.
 
 - **The mouse wheel scrolls in time if all tracks are in view.** Otherwise, it goes through the tracks as
   before, now over the ruler as well. Shift and Ctrl with the wheel still scroll in time and zoom.
-- **One button to play and to stop**, instead of two. Pausing still has its own.
+- **One button to play and to pause**, instead of two, like the space key. The playhead stays where it is.
+- **Stop is a button of its own**, with a square, next to the one for recording. It goes back to the start, or
+  to the beginning of the loop if that is on. Before, it always went to the very beginning.
 - **A track that is armed for audio can be heard**, through its plugin, gain, pan and sends. There is no
   loudspeaker to click any more. Disarming the track or choosing another input ends it. Use headphones, or
   there will be feedback.

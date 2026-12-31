@@ -143,8 +143,6 @@ later. Please report anything else as an
 - **Undo does not remove the star for unsaved changes**, not even back to the state that was saved.
 - While playing with **Follow** on, the timeline returns to the playhead when the middle mouse button is
   released. Turn Follow off to look somewhere else.
-- The button at the bottom only stops while something plays. After a pause, W or a click on the ruler goes
-  back to the start.
 - Where clips overlap, all of them are heard, but only the newest one is seen.
 - Copying clips also writes their names to the clipboard of the system.
 - The time signature is always 4/4.

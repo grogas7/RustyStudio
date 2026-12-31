@@ -964,48 +964,64 @@ fn tracks_are_resized_live() {
     assert!(!window.app.view.can_undo);
 }
 
-/// The first button in the bar at the bottom plays or stops, whatever the engine does right now.
+/// The transport bar has a button to play and pause, one to record, one to stop, and one for the loop.
 #[test]
-fn one_button_plays_and_stops() {
+fn one_button_plays_and_pauses_and_another_one_stops() {
     let mut window = Window::new();
-    let button = window.record_button() - vec2(52.0 + 8.0, 0.0);
-    // Whether the button shows a triangle, and whether it shows a square on a green background.
-    let looks = |window: &Window| {
-        let is_here = |rect: &Rect| rect.contains(button) && rect.width() < 60.0;
-        let shows = |shapes: &[(Color32, Rect)], wanted| {
-            let mut shapes = shapes.iter();
-            shapes.any(|(color, rect)| *color == wanted && is_here(rect))
-        };
-        (
-            shows(&window.polygons, colors().green),
-            shows(&window.fills, colors().green) && shows(&window.fills, Color32::WHITE),
-        )
+    let record = window.record_button();
+    let next = vec2(52.0 + 8.0, 0.0);
+    let (play, stop, looping) = (record - next, record + next, record + 2.0 * next);
+    // How often a colour is on a button, as a polygon or a filled rectangle that is smaller than that.
+    let icons = |window: &Window, button: Pos2, wanted: Color32| {
+        let shapes = window.polygons.iter().chain(&window.fills);
+        let on_button = Rect::from_center_size(button, vec2(30.0, 30.0));
+        let shapes =
+            shapes.filter(|(color, rect)| *color == wanted && on_button.contains_rect(*rect));
+        shapes.count()
     };
-    assert_eq!(looks(&window), (true, false));
-    window.click_at(button);
+    // Whether the first button shows a triangle, or the two bars.
+    let shows_play = |window: &Window| {
+        let play = icons(window, play, colors().green) == 1;
+        let pause = icons(window, record - next, Color32::WHITE) == 2;
+        assert_ne!(play, pause);
+        play
+    };
+    let set_playing = |window: &mut Window, playing| {
+        window.playing(playing);
+        window.frame(Vec::new());
+    };
+    assert!(shows_play(&window));
+    // The square is always there.
+    assert_eq!(icons(&window, stop, colors().text), 1);
+    window.click_at(play);
     assert_eq!(window.carry_out(), [AudioCommand::Play]);
     // Only once it really plays.
-    assert_eq!(looks(&window), (true, false));
-    window.playing(true);
-    window.frame(Vec::new());
-    assert_eq!(looks(&window), (false, true));
-    window.click_at(button);
-    assert_eq!(window.carry_out(), [AudioCommand::Stop]);
-    window.playing(false);
-    window.frame(Vec::new());
-    assert_eq!(looks(&window), (true, false));
+    assert!(shows_play(&window));
+    set_playing(&mut window, true);
+    assert!(!shows_play(&window));
+    assert_eq!(icons(&window, stop, colors().text), 1);
 
-    // Pausing has its own button, two to the right, after which this one plays on.
-    window.playing(true);
-    window.frame(Vec::new());
-    window.click_at(button + vec2(2.0 * 60.0, 0.0));
+    // It never rewinds, and plays on afterwards.
+    window.click_at(play);
     assert_eq!(window.carry_out(), [AudioCommand::Pause]);
-    window.playing(false);
-    window.frame(Vec::new());
-    window.click_at(button);
+    set_playing(&mut window, false);
+    assert!(shows_play(&window));
+    window.click_at(play);
     assert_eq!(window.carry_out(), [AudioCommand::Play]);
-    // The one after that is for the loop, so there is no other one for stopping.
-    window.click_at(button + vec2(3.0 * 60.0, 0.0));
+    // The space key does the same.
+    window.key(Modifiers::NONE, Key::Space);
+    assert_eq!(window.carry_out(), [AudioCommand::Play]);
+    set_playing(&mut window, true);
+    window.key(Modifiers::NONE, Key::Space);
+    assert_eq!(window.carry_out(), [AudioCommand::Pause]);
+
+    // Stopping works while playing, and after a pause to go back to the start.
+    for playing in [true, false] {
+        set_playing(&mut window, playing);
+        window.click_at(stop);
+        assert_eq!(window.carry_out(), [AudioCommand::Stop]);
+    }
+    window.click_at(looping);
     assert_eq!(window.carry_out(), [AudioCommand::SetLoop(true)]);
 }
 
