@@ -415,7 +415,7 @@ fn paint_plugin_chip(ui: &Ui, rect: Rect, id: Id, owner: &str, plugin: Option<&s
     let painter = ui.painter();
     painter.rect(rect, 6.0, fill, stroke, StrokeKind::Inside);
     let name = plugin.unwrap_or("None").to_owned();
-    let font = FontId::proportional(11.5);
+    let font = FontId::proportional(11.5_f32.min(rect.height() * 0.9));
     let mut job = LayoutJob::simple(name, font, text, rect.width() - 10.0);
     // Ends with dots if there is not enough room, such as in the mixer.
     job.wrap.max_rows = (rect.height() / 15.0).max(1.0) as usize;
@@ -462,7 +462,7 @@ pub(crate) fn instrument_chip(
     let painter = ui.painter();
     painter.rect(rect, 6.0, fill, stroke, StrokeKind::Inside);
     let painter = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
-    let font = FontId::proportional(11.0);
+    let font = FontId::proportional(11.0_f32.min(rect.height() * 0.9));
     // The note tells it apart from the plugin.
     let left = rect.left_center() + vec2(6.0, 0.0);
     painter.text(left, Align2::LEFT_CENTER, icon::NOTE, font.clone(), text);
