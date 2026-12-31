@@ -56,6 +56,15 @@ clack-plugin = "=0.2.0"
 vst3 = "=0.3.0"
 libloading = "=0.8.9"
 
+# Updates: asking GitHub for the latest release, and downloading and checking its installer. No newer reqwest
+# than 0.12, because later ones have no `rustls-tls` and need more tools to build.
+reqwest = { version = "=0.12.28", default-features = false, features = ["blocking", "rustls-tls", "system-proxy"] }
+serde_json = "=1.0.158"
+semver = "=1.0.28"
+sha2 = "=0.11.3"
+hex = "=0.4.3"
+tempfile = "=3.27.0"
+
 # The icon and the version of the Windows program.
 winresource = "=0.1.34"
 

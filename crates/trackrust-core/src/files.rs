@@ -42,6 +42,11 @@ impl AppFolders {
         self.data.join("recordings")
     }
 
+    /// Where the installers of updates are downloaded to, see [`updater`](crate::updater).
+    pub fn updates(&self) -> PathBuf {
+        self.data.join("updates")
+    }
+
     pub fn settings_file(&self) -> PathBuf {
         self.config.join("settings.ron")
     }

@@ -519,7 +519,7 @@ mod tests {
         // Whatever a device says, nothing fails.
         assert_eq!(mixed(2, &[0.5, 0.5, 0.7]), [0.5]);
         assert_eq!(mixed(0, &[0.5]), [0.5]);
-        assert_eq!(mixed(2, &[]), []);
+        assert_eq!(mixed(2, &[]), Vec::<f32>::new());
     }
 
     #[test]

@@ -63,6 +63,32 @@ pub struct Settings {
     pub midi_input: Option<String>,
     /// An audio input. By default there is none, because the microphone is a private matter.
     pub input_device: Option<String>,
+    pub(crate) updates: UpdateSettings,
+}
+
+/// What the program remembers about its updates.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct UpdateSettings {
+    pub check_on_startup: bool,
+    /// When GitHub has told the latest version for the last time, in seconds since 1970. Until a day later, the
+    /// program does not ask again by itself, see [`updater`](trackrust_core::updater).
+    pub last_check: Option<u64>,
+    /// The latest version at that time, which may be the one that is running.
+    pub last_seen_version: Option<String>,
+    /// The user does not want to hear of this version again.
+    pub skipped_version: Option<String>,
+}
+
+impl Default for UpdateSettings {
+    fn default() -> Self {
+        Self {
+            check_on_startup: true,
+            last_check: None,
+            last_seen_version: None,
+            skipped_version: None,
+        }
+    }
 }
 
 impl Default for Settings {
@@ -88,6 +114,7 @@ impl Default for Settings {
             buffer_frames: None,
             midi_input: None,
             input_device: None,
+            updates: UpdateSettings::default(),
         }
     }
 }
@@ -218,6 +245,12 @@ mod tests {
             midi_input: Some("Keyboard".into()),
             input_device: Some("Mikrofon (2- \"USB\")".into()),
             input_latency: LatencyCompensation::Manual(12.5),
+            updates: UpdateSettings {
+                check_on_startup: false,
+                last_check: Some(1_798_722_000),
+                last_seen_version: Some("0.6.0".into()),
+                skipped_version: Some("0.5.1".into()),
+            },
         };
         settings.save(&file).unwrap();
         assert_eq!(Settings::load(&file), (settings, None));
@@ -235,6 +268,11 @@ mod tests {
             ..Settings::default()
         };
         assert_eq!(Settings::load(&file), (expected, None));
+        // Only a part of the settings for updates is there.
+        fs::write(&file, "(updates: (last_check: Some(5)))").unwrap();
+        let (settings, problem) = Settings::load(&file);
+        assert_eq!((settings.updates.last_check, problem), (Some(5), None));
+        assert!(settings.updates.check_on_startup);
 
         // Values that make no sense do not make the window useless.
         let text = "(display_scale: 0, autosave_seconds: 0, input_latency: Manual(-5.0))";

@@ -19,3 +19,4 @@ pub mod plugin;
 pub mod project;
 pub mod recovery;
 pub mod undo;
+pub mod updater;

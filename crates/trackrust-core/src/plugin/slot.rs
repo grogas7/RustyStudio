@@ -652,7 +652,7 @@ mod tests {
             // From live input: at the start of the next block, and as long as it takes.
             processor.note_on(60, 127);
             processor.note_on(64, 127);
-            assert_eq!(played(&mut processor, 0), []);
+            assert_eq!(played(&mut processor, 0), Vec::<f32>::new());
             assert_eq!(played(&mut processor, 2), [2.0 * full; 2]);
             assert_eq!(played(&mut processor, 2), [2.0 * full; 2]);
             processor.advance(1);
