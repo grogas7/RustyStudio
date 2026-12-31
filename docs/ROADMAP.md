@@ -506,7 +506,7 @@ Not in scope: other modes of monitoring, zooming in height, heights for buses an
 
 0.5 — Updates (M10)
 
-Status: complete on 2026-12-31, not released yet. Windows only; macOS packaging still pending runner availability.
+Status: released on 2026-12-31 with the tag v0.5.0, see https://github.com/grogas7/TrackRust/releases/tag/v0.5.0. Windows only; macOS packaging still pending runner availability.
 
 Depends on: 0.4
 
@@ -528,7 +528,9 @@ Acceptance criteria: nothing on the network or the disk blocks the window or the
 
 Not in scope: updates on macOS and Linux, pre-releases, going back to an older version, signed installers, updates in the background without a question.
 
-Not tested yet: a whole update from one published version to the next, because 0.5.0 is the first one that can do it.
+Update trial on 2026-12-31: on a computer with Windows 11, an installed 0.5.0 updated itself to a trial version 0.5.1 from a local test server. It downloaded and verified the installer, closed after the permission of Windows was given, was replaced, and the new version started by itself. 0.5.1 was only built for this trial and was never released.
+
+Not tested yet: an update from one published version to the next, because 0.5.0 is the first one that can do it.
 
 
 
