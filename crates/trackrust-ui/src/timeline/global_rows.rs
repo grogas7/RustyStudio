@@ -174,7 +174,7 @@ fn show_master(
         track_controls::mark_automated(ui, columns.gain);
     }
     // The slider is small here, so there is a field for exact values as well.
-    let field = columns.toggles.union(columns.input);
+    let field = columns.toggles.union(columns.more_toggles);
     let (field, button) = field.split_left_right_at_x(field.right() - 19.0);
     let field = field.with_max_x(field.right() - 2.0);
     let typed = track_controls::gain_field(ui, field, name, gain);

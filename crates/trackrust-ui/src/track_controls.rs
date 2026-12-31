@@ -1,5 +1,6 @@
-//! The controls at the right end of a track's row: plugin, instrument, pan, gain, level, mute,
-//! solo, automation, and everything about its input: whether the track is armed, and for what. The [mixer](crate::mixer) consists of the same controls.
+//! The controls of a track in its row. At the right end: plugin, instrument, pan, gain, level, mute, solo
+//! and automation. Below its name: whether it is armed, and for what. The [mixer](crate::mixer) consists
+//! of the same controls.
 
 use egui::text::LayoutJob;
 use egui::{
@@ -7,7 +8,7 @@ use egui::{
     Role, ScrollArea, Sense, Shape, Stroke, StrokeKind, Ui, UiBuilder, WidgetInfo, accesskit, pos2,
     vec2,
 };
-use trackrust_core::arrangement::{MAX_GAIN, Track};
+use trackrust_core::arrangement::{MAX_GAIN, MIN_TRACK_HEIGHT, Track};
 use trackrust_core::automation::AutomationTarget;
 use trackrust_core::input::InputSource;
 use trackrust_core::instrument::{InstrumentKind, Sample};
@@ -25,15 +26,15 @@ use crate::widgets::icon;
 pub(crate) const WIDTH: f32 = 268.0;
 
 const MARGIN: f32 = 3.0;
-const CHIP_WIDTH: f32 = 80.0;
-const GAIN_WIDTH: f32 = 83.0;
-const TOGGLE_WIDTH: f32 = 26.0;
+const CHIP_WIDTH: f32 = 88.0;
+const GAIN_WIDTH: f32 = 91.0;
+const TOGGLE_WIDTH: f32 = 35.0;
+const ARM_WIDTH: f32 = 22.0;
 const PAN_HEIGHT: f32 = 9.0;
 /// Both sides together.
 const LEVELS_HEIGHT: f32 = 7.0;
 /// In a row that is higher than this, the controls stay at the top.
 const MAX_HEIGHT: f32 = 76.0;
-const INPUT_METER_HEIGHT: f32 = 4.0;
 
 /// Where the controls are. The master has the same columns, so that they line up.
 pub(crate) struct Columns {
@@ -42,8 +43,6 @@ pub(crate) struct Columns {
     pub gain: Rect,
     pub toggles: Rect,
     pub more_toggles: Rect,
-    /// What is left at the right end. For the input of a track.
-    pub input: Rect,
 }
 
 impl Columns {
@@ -60,7 +59,6 @@ impl Columns {
             gain: next(GAIN_WIDTH),
             toggles: next(TOGGLE_WIDTH),
             more_toggles: next(TOGGLE_WIDTH),
-            input: Rect::from_min_max(pos2(left, area.top()), area.max),
         }
     }
 }
@@ -109,7 +107,6 @@ pub(crate) fn show(
         gain,
         toggles,
         more_toggles,
-        input,
     } = Columns::new(rect.with_max_y(rect.bottom().min(rect.top() + MAX_HEIGHT)));
     let id = Id::unique("track controls").with(track.id);
     let (plugin, instrument) = plugin.split_top_bottom_at_fraction(0.5);
@@ -168,34 +165,69 @@ pub(crate) fn show(
         });
     }
 
-    let (button, arm) = more_toggles.split_top_bottom_at_fraction(0.5);
+    let (button, loudspeaker) = more_toggles.split_top_bottom_at_fraction(0.5);
     let name = format!("Automation of {}", track.name);
     if toggle(ui, button, id.with("automation"), "A", &name, automation) {
         request = Some(Request::ToggleAutomation);
     }
-    commands.extend(arm_button(ui, arm, id.with("arm"), track));
-    let (loudspeaker, source) = input.split_top_bottom_at_fraction(0.5);
-    let meter = loudspeaker.with_min_y(loudspeaker.bottom() - INPUT_METER_HEIGHT);
-    let loudspeaker = loudspeaker.with_max_y(meter.top());
     if view.settings.show_track_outputs {
         let audible = view.arrangement.is_audible(track);
-        speaker(
-            ui,
-            loudspeaker,
-            id.with("speaker"),
-            "track",
-            audible,
-            track.mute,
-        );
+        let id = id.with("speaker");
+        speaker(ui, loudspeaker, id, "track", audible, track.mute);
     }
-    if track.takes_audio() {
-        input_meter(ui, meter, id.with("input level"), view, track);
-    }
-    commands.extend(source_chip(ui, source, id.with("source"), track));
     request
 }
 
-/// The level of the audio input, next to the controls of a track that is armed for it. It is that before
+/// The buttons of [`show_name_and_input`].
+pub(crate) fn input_buttons(track_id: u64) -> [Id; 2] {
+    let id = Id::unique("track input").with(track_id);
+    [id.with("arm"), id.with("source")]
+}
+
+/// The name of a track, and everything about its input below it: the button to arm it, its source, and
+/// the level while it is armed for audio. All of it moves closer together in a row that is lower than
+/// `usual`, and stays at the top of a higher one.
+pub(crate) fn show_name_and_input(
+    ui: &Ui,
+    header: Rect,
+    usual: f32,
+    view: &ViewState,
+    track: &Track,
+    commands: &mut Vec<AudioCommand>,
+) {
+    let room = egui::remap_clamp(header.height(), MIN_TRACK_HEIGHT..=usual, 0.0..=1.0);
+    let between = |low: f32, usual: f32| egui::lerp(low..=usual, room);
+    let name = header.left_top() + vec2(2.0, between(1.0, 5.0));
+    let font = FontId::proportional(between(10.5, 13.0));
+    let anchor = Align2::LEFT_TOP;
+    let painter = ui.painter_at(header);
+    painter.text(name, anchor, &track.name, font, colors().text);
+
+    let area = header.with_max_x(header.right() - 4.0);
+    let part = |top: f32, height: f32| {
+        let top = area.top() + top;
+        Rect::from_x_y_ranges(area.x_range(), top..=top + height)
+    };
+    let buttons = part(between(14.0, 23.0), between(12.0, 19.0));
+    let meter = part(between(26.5, 44.0), between(2.5, 4.0));
+    let (arm, source) = buttons.split_left_right_at_x(buttons.left() + ARM_WIDTH);
+    let source = source.with_min_x(source.left() + MARGIN);
+    let [arm_id, source_id] = input_buttons(track.id);
+    commands.extend(arm_button(ui, arm, arm_id, track));
+    if !track.armed {
+        // The name of a selected track is on the same colour as the button.
+        let outline = Stroke::new(1.0, colors().button);
+        let edge = arm.shrink2(vec2(0.0, 1.0));
+        painter.rect_stroke(edge, 3.0, outline, StrokeKind::Inside);
+    }
+    commands.extend(source_chip(ui, source, source_id, track));
+    if track.takes_audio() {
+        let id = Id::unique("input level").with(track.id);
+        input_meter(ui, meter, id, view, track);
+    }
+}
+
+/// The level of the audio input, below the controls of a track that is armed for it. It is that before
 /// the track, so it moves whether the track monitors the input or not.
 fn input_meter(ui: &Ui, rect: Rect, id: Id, view: &ViewState, track: &Track) {
     let level = view.telemetry.input_peak;
@@ -227,11 +259,11 @@ fn source_chip(ui: &Ui, rect: Rect, id: Id, track: &Track) -> Option<AudioComman
     let stroke = if response.hovered() || response.has_focus() {
         Stroke::new(1.0, colors().accent)
     } else {
-        Stroke::new(1.0, colors().raised)
+        Stroke::new(1.0, colors().button)
     };
     let painter = ui.painter();
     painter.rect(rect, 3.0, fill, stroke, StrokeKind::Inside);
-    let font = FontId::proportional(10.5);
+    let font = FontId::proportional(10.5_f32.min(rect.height() * 0.95));
     let center = rect.center();
     painter.text(center, Align2::CENTER_CENTER, source.label(), font, text);
     let mut command = None;
@@ -241,9 +273,9 @@ fn source_chip(ui: &Ui, rect: Rect, id: Id, track: &Track) -> Option<AudioComman
         .show(|ui| {
             ui.set_min_width(130.0);
             for (option, name) in [
-                (InputSource::None, "No Input"),
                 (InputSource::Audio, "Audio Input"),
                 (InputSource::Midi, "MIDI Input"),
+                (InputSource::None, "No Input"),
             ] {
                 if ui.selectable_label(option == source, name).clicked() {
                     ui.close();

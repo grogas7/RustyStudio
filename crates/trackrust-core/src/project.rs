@@ -51,7 +51,9 @@
 //! reason. The same goes for another kind of instrument, such as the sampler, which older versions
 //! of the program do not know: they cannot misunderstand such a file, because they refuse to read it.
 //! The sources of tracks for their input are always written, because a file without them
-//! is from a time when armed tracks and those with an instrument listened to MIDI.
+//! is from a time when armed tracks and those with an instrument listened to MIDI. Until version 0.3,
+//! tracks had no source at first, so nobody has chosen that on purpose. When such a file is opened, they
+//! get audio, like new tracks, or MIDI if they have an instrument.
 
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
@@ -84,7 +86,8 @@ const MAX_BEAT: f64 = 1e10;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Project {
     pub format_version: u32,
-    /// The version of the program that has written the file. Only for people who want to know.
+    /// The version of the program that has written the file. For people who want to know, and to find out
+    /// what a track without an input means.
     pub app_version: String,
     /// In seconds since 1970.
     pub saved_at: u64,
@@ -256,6 +259,9 @@ fn migrate(text: &str, version: u32) -> Result<Project, ProjectError> {
         FORMAT_VERSION => {
             let mut project: Project = from_ron(text)?;
             add_input_sources(&mut project.arrangement, text)?;
+            if is_older(&project.app_version, (0, 4)) {
+                replace_missing_sources(&mut project.arrangement);
+            }
             Ok(project)
         }
         0 => Err(ProjectError::Damaged("there is no version 0".into())),
@@ -299,6 +305,30 @@ fn add_input_sources(arrangement: &mut Arrangement, text: &str) -> Result<(), Pr
         }
     }
     Ok(())
+}
+
+/// Whether a version such as "0.3.0" comes before another one, of which only the first two numbers count.
+/// Nothing is known about one that is written in another way.
+fn is_older(version: &str, than: (u32, u32)) -> bool {
+    let mut numbers = version.split('.').map(|number| number.parse().ok());
+    match (numbers.next().flatten(), numbers.next().flatten()) {
+        (Some(major), Some(minor)) => (major, minor) < than,
+        _ => false,
+    }
+}
+
+/// Until version 0.3, having no source was where every track began. The input cannot be heard because of
+/// this, even on tracks that are armed.
+fn replace_missing_sources(arrangement: &mut Arrangement) {
+    for track in &mut arrangement.tracks {
+        if track.input_source == InputSource::None {
+            track.input_source = match track.instrument {
+                Some(_) => InputSource::Midi,
+                None => InputSource::Audio,
+            };
+            track.monitor = false;
+        }
+    }
 }
 
 /// Puts everything in the order that the rest of the program relies on, and keeps values within

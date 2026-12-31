@@ -40,7 +40,15 @@ impl Window {
     /// source. The first track has the number 0.
     fn input_controls(&self, index: usize) -> [Pos2; 2] {
         let arm = self.places("R")[index];
-        [arm, arm + vec2(33.0, 0.0)]
+        [arm, arm + vec2(43.0, 0.0)]
+    }
+
+    /// Which source the button next to that for arming shows.
+    fn source(&self, index: usize) -> String {
+        let [_, source] = self.input_controls(index);
+        let mut texts = self.texts.iter();
+        let shown = texts.find(|(_, rect)| (rect.center() - source).length() < 4.0);
+        shown.expect("a source").0.clone()
     }
 
     /// Clicks the button to arm a track.
@@ -65,9 +73,12 @@ impl Window {
 
     /// The filled parts of meters that are as high as those for the input of a track.
     fn input_meters(&self) -> Vec<Rect> {
+        // They begin where the buttons to arm the tracks do.
+        let arm = self.find("R").x;
         let fills = self.fills.iter();
         let fills = fills.filter(|(color, rect)| {
-            *color == colors().green && (rect.height() - 3.0).abs() < 0.1 && rect.width() < 36.0
+            let is_below = (rect.left() - arm).abs() < 14.0;
+            *color == colors().green && (rect.height() - 3.0).abs() < 0.1 && is_below
         });
         fills.map(|(_, rect)| *rect).collect()
     }
@@ -193,12 +204,8 @@ fn arming_a_track_for_audio_is_all_it_takes_to_hear_it() {
     let mut window = Window::new();
     let source = |track_id, source| AudioCommand::SetTrackInputSource { track_id, source };
     let armed = |track_id, armed| AudioCommand::SetTrackArmed { track_id, armed };
-    assert_eq!(
-        window.choose_source(1, "Audio Input"),
-        [source(2, InputSource::Audio)]
-    );
-    assert!(window.shows("Audio"));
-    // The same again is no change.
+    // That is what a track listens to from the start, so there is no change.
+    assert_eq!(window.source(1), "Audio");
     assert!(window.choose_source(1, "Audio Input").is_empty());
     assert_eq!(window.monitored()[1], (false, false));
 
@@ -234,21 +241,24 @@ fn arming_a_track_for_audio_is_all_it_takes_to_hear_it() {
 #[test]
 fn there_is_no_button_for_monitoring() {
     let mut window = Window::new();
-    window.choose_source(1, "Audio Input");
     window.arm(1);
     window.key(Modifiers::NONE, Key::M);
     window.frame(Vec::new());
-    // All over the controls of the track, in the timeline and in the mixer.
+    // In the timeline and in the mixer.
     let accents = |window: &Window| {
         let fills = window.fills.iter();
         fills.filter(|(color, _)| *color == colors().accent).count()
     };
     let before = accents(&window);
-    let [arm, _] = window.input_controls(1);
-    let [_, in_mixer, ..] = window.places("R")[4..] else {
-        panic!("{:?}", window.places("R"));
+    let [_, automation, ..] = window.places("A")[..] else {
+        panic!("{:?}", window.places("A"));
     };
-    for place in [arm + vec2(33.0, -25.0), in_mixer + vec2(-10.0, 21.0)] {
+    let mut in_mixer = window.places("R")[4..].to_vec();
+    in_mixer.sort_by(|a, b| a.x.total_cmp(&b.x));
+    for place in [
+        automation + vec2(0.0, 23.0),
+        in_mixer[1] + vec2(-10.0, 21.0),
+    ] {
         window.click_at(place);
         let sent = window.sent_commands();
         let is_monitor = |command: &AudioCommand| {
@@ -266,13 +276,55 @@ fn there_is_no_button_for_monitoring() {
 #[test]
 fn an_instrument_makes_a_track_listen_to_midi() {
     let mut window = Window::new();
-    assert!(!window.shows("MIDI"));
-    window.app.send(vec![AudioCommand::SetTrackInstrument {
-        track_id: 1,
-        instrument: Some(InstrumentKind::Synth),
-    }]);
+    let set = |window: &mut Window, instrument| {
+        window.app.send(vec![AudioCommand::SetTrackInstrument {
+            track_id: 1,
+            instrument,
+        }]);
+        window.frame(Vec::new());
+        window.source(0)
+    };
+    assert_eq!(window.source(0), "Audio");
+    assert_eq!(set(&mut window, Some(InstrumentKind::Synth)), "MIDI");
+    assert_eq!(set(&mut window, None), "Audio");
+    window.carry_out();
+
+    // With MIDI, armed tracks are played and recorded, but not heard through the microphone.
+    set(&mut window, Some(InstrumentKind::Synth));
+    window.carry_out();
+    window.arm(0);
+    assert!(window.arrangement.tracks[0].takes_midi());
+    assert_eq!(window.monitored()[0], (true, false));
+    window.tell(AudioEvent::MidiInputsChanged {
+        ports: vec!["Keys".into()],
+        open: Some("Keys".into()),
+    });
+    let button = window.record_button();
+    window.click_at(button);
+    assert_eq!(window.carry_out(), [AudioCommand::StartRecord]);
+}
+
+#[test]
+fn the_button_to_arm_a_track_is_below_its_name() {
+    let mut window = Window::new();
+    window.click("Insert new track");
+    window.carry_out();
+    let shown = window.places("R");
+    assert_eq!(shown.len(), 5);
+    for (index, arm) in shown.into_iter().enumerate() {
+        let name = window.find(&format!("Track {}", index + 1));
+        assert!(arm.x < 100.0 + name.x && (arm.y - name.y - 20.0).abs() < 4.0);
+        assert_eq!(window.source(index), "Audio");
+    }
+    // Clicking it does not select the track, or whatever is below it.
+    assert_eq!(window.arm(4).len(), 1);
+    // There is some text left for a very low row.
+    window.arrangement.tracks[0].set_height(Some(1.0));
+    window.report();
     window.frame(Vec::new());
-    assert!(window.shows("MIDI"));
+    let (name, [arm, _]) = (window.find("Track 1"), window.input_controls(0));
+    assert!(arm.y - name.y > 10.0 && arm.y < window.find("Track 2").y - 12.0);
+    assert_eq!(window.source(0), "Audio");
 }
 
 #[test]
@@ -281,15 +333,13 @@ fn the_level_of_the_input_is_next_to_the_tracks_that_are_armed_for_it() {
     window.input_changed(Some(MICROPHONE), None);
     window.input_level(0.5);
     assert!(window.input_meters().is_empty());
-    window.choose_source(1, "Audio Input");
-    assert!(window.input_meters().is_empty());
     window.arm(1);
     window.input_level(0.5);
     let [loud] = window.input_meters()[..] else {
         panic!("{:?}", window.input_meters());
     };
     let [_, source] = window.input_controls(1);
-    assert!(loud.top() > source.y - 25.0 && loud.bottom() < source.y);
+    assert!(loud.top() > source.y + 9.0 && loud.bottom() < source.y + 18.0);
     window.input_level(0.05);
     let quiet = window.input_meters()[0];
     assert!(quiet.width() > 5.0 && quiet.width() < loud.width() - 5.0);
@@ -315,7 +365,6 @@ fn the_level_of_the_input_is_next_to_the_tracks_that_are_armed_for_it() {
 #[test]
 fn the_arm_button_warns_about_feedback() {
     let mut window = Window::new();
-    window.choose_source(0, "Audio Input");
     let hint = |window: &mut Window| -> String {
         let [arm, _] = window.input_controls(0);
         window.frame(vec![Event::PointerMoved(Pos2::ZERO)]);
@@ -379,9 +428,9 @@ fn the_record_button_knows_what_tracks_listen_to() {
     let says = |text: &str, starts| (text.to_owned(), starts);
 
     let (text, starts) = press(&mut window, &[]);
-    assert!(text.starts_with(NO_PORTS) && text.contains("arm a track with MIDI or audio input"));
-    assert!(!starts);
-    assert_eq!(press(&mut window, &[Nothing; 4]), (text, false));
+    assert!(text.starts_with("No track is armed with audio or MIDI input.") && !starts);
+    assert!(text.contains("next to R, below the name"));
+    assert_eq!(press(&mut window, &[Nothing; 4]), (text.clone(), false));
     assert_eq!(press(&mut window, &[Audio, Nothing]), says(NO_AUDIO, false));
     let both = format!("{NO_PORTS} {NO_AUDIO}");
     assert_eq!(press(&mut window, &[Audio, Midi]), (both, false));
@@ -400,8 +449,7 @@ fn the_record_button_knows_what_tracks_listen_to() {
     window.input_changed(None, None);
     let only_midi = (format!("{NO_AUDIO} Only MIDI is recorded."), true);
     assert_eq!(press(&mut window, &[Audio, Midi]), only_midi);
-    let (text, starts) = press(&mut window, &[Nothing; 4]);
-    assert!(text.starts_with("No track is armed with MIDI or audio input.") && !starts);
+    assert_eq!(press(&mut window, &[Nothing; 4]), (text, false));
 }
 
 /// From the button to the clip, with the control thread played by the test.

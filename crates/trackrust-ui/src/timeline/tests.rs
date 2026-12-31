@@ -405,13 +405,14 @@ fn track_controls_send_commands_for_their_track() {
     let second_row = TRACKS_TOP + ROW_HEIGHT + ROW_SPACING;
     let mute = second_row + ROW_HEIGHT * 0.25;
     let solo = second_row + ROW_HEIGHT * 0.75;
-    screen.click(1_105.0, mute);
-    screen.click(1_105.0, solo);
+    screen.click(1_125.0, mute);
+    screen.click(1_125.0, solo);
     // The right end of the gain, and the left end of the pan above it.
-    screen.click(1_089.0, second_row + 26.0);
-    screen.click(1_008.0, second_row + 7.0);
-    // The plugin is above the instrument, and automation above the button to arm the track.
-    screen.click(1_134.0, solo);
+    screen.click(1_105.0, second_row + 26.0);
+    screen.click(1_016.0, second_row + 7.0);
+    // The button to arm the track is below its name.
+    screen.click(19.0, second_row + 32.0);
+    // The plugin is above the instrument.
     screen.click(978.0, solo);
     screen.choose("TrackRust Synth");
     screen.click(978.0, mute);
@@ -449,8 +450,17 @@ fn track_controls_send_commands_for_their_track() {
 fn a_right_click_offers_to_remove_the_track() {
     let mut screen = Screen::new(4);
     let third_row = TRACKS_TOP + 2.5 * (ROW_HEIGHT + ROW_SPACING);
-    screen.click_with(PointerButton::Secondary, 40.0, third_row);
-    assert!(matches!(screen.request, Some(Request::SelectTrack(3))));
+    // On the buttons for the input, on their edge, and on the name.
+    for (x, y) in [(19.0, 0.0), (60.0, 4.0), (40.0, -14.0)] {
+        screen.request = None;
+        screen.click_with(PointerButton::Secondary, x, third_row + y);
+        assert!(matches!(screen.request, Some(Request::SelectTrack(3))));
+        if y >= 0.0 {
+            screen.text_position("Remove Track");
+            screen.key(Modifiers::NONE, Key::Escape);
+        }
+    }
+    assert!(screen.commands.is_empty());
     screen.choose("Remove Track");
     let remove = EditCommand::RemoveTrack { track_id: 3 };
     assert_eq!(screen.carry_out(), [AudioCommand::Edit(remove)]);
@@ -1283,8 +1293,11 @@ fn everything_fits_into_rows_of_any_height() {
             (1, TRACKS_TOP, controls),
             (2, TRACKS_TOP + height + ROW_SPACING, ROW_HEIGHT),
         ] {
-            screen.click(1_105.0, top + height * 0.3);
-            screen.click(1_105.0, top + height * 0.7);
+            screen.click(1_125.0, top + height * 0.3);
+            screen.click(1_125.0, top + height * 0.7);
+            // Below the name, which is where it always is in higher rows.
+            let arm = if height < ROW_HEIGHT { 20.0 } else { 32.0 };
+            screen.click(19.0, top + arm);
             let sent = std::mem::take(&mut screen.commands);
             let expected = [
                 AudioCommand::SetTrackMute {
@@ -1294,6 +1307,10 @@ fn everything_fits_into_rows_of_any_height() {
                 AudioCommand::SetTrackSolo {
                     track_id: track,
                     solo: true,
+                },
+                AudioCommand::SetTrackArmed {
+                    track_id: track,
+                    armed: true,
                 },
             ];
             assert_eq!(sent, expected);

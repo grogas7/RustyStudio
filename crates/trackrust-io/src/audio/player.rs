@@ -2431,12 +2431,14 @@ mod tests {
         assert!(!now.recording && !now.playing);
 
         // Tracks can be armed and disarmed while recording. An instrument is not needed, but the track
-        // has to listen to MIDI.
+        // has to listen to MIDI. At first, it is audio, for which there is no input here.
         fixture.player.arm_track(1, true).unwrap();
-        assert_eq!(
-            fixture.player.start_recording(),
-            Err(AudioError::NothingArmed)
-        );
+        let result = fixture.player.start_recording();
+        assert_eq!(result, Err(AudioError::InputNotFound));
+        let none = InputSource::None;
+        fixture.player.set_input_source(1, none).unwrap();
+        let result = fixture.player.start_recording();
+        assert_eq!(result, Err(AudioError::NothingArmed));
         for track_id in [1, 3] {
             let midi = InputSource::Midi;
             fixture.player.set_input_source(track_id, midi).unwrap();

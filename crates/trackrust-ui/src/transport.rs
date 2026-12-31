@@ -24,15 +24,11 @@ const DISPLAY_WIDTH: f32 = 216.0;
 /// How long a hint stays, in seconds. Enough to read it twice.
 const HINT_TIME: f64 = 6.0;
 
-/// What recording needs. The first two are about MIDI, and come with some help if no track is armed.
+/// What recording needs.
 const NO_PORTS: &str = "No MIDI input ports found on this system.";
 const NO_INPUT: &str = "No MIDI input selected. Choose a port in Settings > MIDI Devices.";
-const NO_PORTS_NOR_TRACK: &str = "No MIDI input ports found on this system. \
-    To record, arm a track with MIDI or audio input.";
-const NO_INPUT_NOR_TRACK: &str = "No MIDI input selected. Choose a port in Settings > MIDI Devices, \
-    and arm a track with MIDI or audio input.";
-const NOTHING_ARMED: &str = "No track is armed with MIDI or audio input. \
-    Choose the input next to R on a track, and click R to arm it.";
+const NOTHING_ARMED: &str = "No track is armed with audio or MIDI input. \
+    Choose the input next to R, below the name of a track, and click R to arm it.";
 const NO_AUDIO_INPUT: &str =
     "No audio input selected. Choose a device in Settings > Audio Devices.";
 
@@ -122,12 +118,7 @@ fn check_recording(view: &ViewState) -> (bool, String) {
     let (has_port, has_input) = (view.open_midi_port.is_some(), view.input.is_some());
     let no_ports = view.midi_ports.is_empty();
     if !takes_midi && !takes_audio {
-        let hint = match (has_port, no_ports) {
-            (true, _) => NOTHING_ARMED,
-            (false, true) => NO_PORTS_NOR_TRACK,
-            (false, false) => NO_INPUT_NOR_TRACK,
-        };
-        return (false, hint.into());
+        return (false, NOTHING_ARMED.into());
     }
     let mut hints = Vec::new();
     if takes_midi && !has_port {

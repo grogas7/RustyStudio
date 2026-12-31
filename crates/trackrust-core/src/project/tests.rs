@@ -730,7 +730,7 @@ fn tracks_of_older_projects_listen_to_midi() {
         tracks.iter().map(|track| track.input_source).collect()
     };
     use InputSource::{Audio, Midi, None};
-    assert_eq!(sources(&old.join("\n")), [None, Midi, Midi, Midi, None]);
+    assert_eq!(sources(&old.join("\n")), [Audio, Midi, Midi, Midi, Audio]);
 
     // Newer files say what they mean, even if it is unusual.
     for (track, source) in
@@ -738,6 +738,7 @@ fn tracks_of_older_projects_listen_to_midi() {
     {
         track.input_source = source;
     }
+    project.app_version = "0.4.0".into();
     let text = to_ron(&project).unwrap();
     assert_eq!(sources(&text), [Audio, None, None, Midi, Midi]);
 }
@@ -792,4 +793,45 @@ fn opening_a_project_never_turns_monitoring_on() {
     let tracks: Vec<_> = tracks.map(|t| (t.armed, t.monitor)).collect();
     let expected = [(true, true), (true, false), (false, false), (true, false)];
     assert_eq!(tracks, expected);
+}
+
+#[test]
+fn tracks_without_an_input_get_one_in_older_projects() {
+    let mut project = Project::new(Arrangement::default());
+    use InputSource::{Audio, Midi, None};
+    for id in 1..=5 {
+        project.arrangement.add_track(id);
+    }
+    project
+        .arrangement
+        .set_instrument(2, Some(InstrumentKind::Sampler));
+    for (track, source) in
+        (project.arrangement.tracks.iter_mut()).zip([None, None, None, Midi, Audio])
+    {
+        track.input_source = source;
+    }
+    // The button for monitoring was on, but it did nothing.
+    let track = &mut project.arrangement.tracks[2];
+    (track.armed, track.monitor) = (true, true);
+
+    let mut open = |version: &str| {
+        project.app_version = version.into();
+        let opened = Project::parse(&to_ron(&project).unwrap()).unwrap();
+        assert_eq!(opened.format_version, 1);
+        let tracks = opened.arrangement.tracks;
+        assert!(tracks[2].armed && !tracks.iter().any(|track| track.monitors_input()));
+        let sources = tracks.iter().map(|track| track.input_source);
+        sources.collect::<Vec<_>>()
+    };
+    for version in ["0.1.1", "0.2.0", "0.3.0", "0.3.17"] {
+        assert_eq!(
+            open(version),
+            [Audio, Midi, Audio, Midi, Audio],
+            "{version}"
+        );
+    }
+    // Since then, the user has to choose it.
+    for version in ["0.4.0", "0.10.0", "1.0.0", "", "new"] {
+        assert_eq!(open(version), [None, None, None, Midi, Audio], "{version}");
+    }
 }

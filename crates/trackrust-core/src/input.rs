@@ -17,9 +17,10 @@
 //! track, or by choosing `Audio` for one that is armed, and off by the opposite. Nothing else ever turns
 //! it on, because an open microphone next to loudspeakers is not a nice surprise.
 //!
-//! A track that gets an [instrument](crate::instrument) while it has no source listens to MIDI from
-//! then on, and stops doing so when the instrument is taken away. A source that the user has
-//! chosen stays. See [`Arrangement::set_instrument`](crate::arrangement::Arrangement::set_instrument).
+//! New tracks have the source `Audio`. One that gets its first [instrument](crate::instrument) listens to
+//! MIDI from then on, and to audio again when the instrument is taken away. What the user chooses after
+//! that stays, also with another instrument. See
+//! [`Arrangement::set_instrument`](crate::arrangement::Arrangement::set_instrument).
 //!
 //! None of these settings can be undone, like the gain and pan of a track.
 
@@ -28,8 +29,9 @@ use serde_derive::{Deserialize, Serialize};
 /// What a track gets while it is armed. See the [module](self).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum InputSource {
-    #[default]
     None,
+    /// What new tracks have.
+    #[default]
     Audio,
     Midi,
 }

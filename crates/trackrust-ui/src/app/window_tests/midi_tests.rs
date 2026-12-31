@@ -565,10 +565,8 @@ fn the_mixer_shows_and_changes_the_instrument() {
 fn the_record_button_says_what_is_missing() {
     const NO_PORTS: &str = "No MIDI input ports found on this system.";
     const NO_INPUT: &str = "No MIDI input selected. Choose a port in Settings > MIDI Devices.";
-    const NO_INPUT_NOR_TRACK: &str = "No MIDI input selected. Choose a port in \
-        Settings > MIDI Devices, and arm a track with MIDI or audio input.";
-    const NOTHING_ARMED: &str = "No track is armed with MIDI or audio input. \
-        Choose the input next to R on a track, and click R to arm it.";
+    const NOTHING_ARMED: &str = "No track is armed with audio or MIDI input. \
+        Choose the input next to R, below the name of a track, and click R to arm it.";
     let mut window = Window::new();
     window.listen_to_midi();
     let button = window.record_button();
@@ -593,7 +591,7 @@ fn the_record_button_says_what_is_missing() {
     window.key(Modifiers::ALT, Key::R);
     window.carry_out();
     window.click_at(button);
-    assert!(window.carry_out().is_empty() && window.shows(NO_INPUT_NOR_TRACK));
+    assert!(window.carry_out().is_empty() && window.shows(NOTHING_ARMED));
     inputs(&mut window, Some("Keys"));
     window.click_at(button);
     assert!(window.carry_out().is_empty() && window.shows(NOTHING_ARMED));
@@ -658,14 +656,15 @@ fn the_record_button_starts_and_stops() {
 #[test]
 fn the_button_to_arm_a_track_explains_itself() {
     let mut window = Window::new();
+    window.listen_to_midi();
     let button = window.find("R");
     window.frame(vec![Event::PointerMoved(button)]);
     for _ in 0..90 {
         window.frame(Vec::new());
     }
     let mut texts = window.texts.iter().map(|(text, _)| text);
-    let hint = texts.find(|text| text.starts_with("Arm track for input recording (source: None)"));
-    assert!(hint.expect("a hint").contains("Choose audio or MIDI first"));
+    let hint = texts.find(|text| text.starts_with("Arm track for input recording (source: MIDI)"));
+    assert!(hint.expect("a hint").contains("what the MIDI input sends"));
 }
 
 /// A recording becomes a clip that is selected, but it does not open by itself.

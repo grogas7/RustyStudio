@@ -164,7 +164,7 @@ impl fmt::Display for AudioError {
             Self::EditError(error) => error.fmt(f),
             Self::MixerError(error) => error.fmt(f),
             Self::PluginError(error) => error.fmt(f),
-            Self::NothingArmed => write!(f, "no track is armed to record MIDI"),
+            Self::NothingArmed => write!(f, "no track is armed to record audio or MIDI"),
             Self::MidiError(reason) | Self::RecordingError(reason) => reason.fmt(f),
             Self::ProjectError(error) => error.fmt(f),
         }

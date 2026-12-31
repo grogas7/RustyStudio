@@ -56,7 +56,7 @@ pub struct Track {
     /// Whether it gets what arrives from its `input_source`, for playing and for recording.
     pub armed: bool,
     /// What `armed` is about, see [`input`](crate::input). In project files that do not have it yet,
-    /// it was always MIDI.
+    /// arming was always about MIDI.
     #[serde(default)]
     pub input_source: InputSource,
     /// Whether the audio input can be heard through the track while it is armed for that. Arming the
@@ -96,7 +96,7 @@ impl Track {
             mute: false,
             solo: false,
             armed: false,
-            input_source: InputSource::None,
+            input_source: InputSource::default(),
             monitor: false,
             instrument: None,
             instrument_params: SynthParams::default(),
@@ -631,9 +631,10 @@ impl Arrangement {
     /// whether that changes anything. If so, everything about the previous one is gone: what the user has set,
     /// and the automation of its parameters.
     ///
-    /// An instrument is there to be played, so a track without a source for its input gets MIDI
-    /// together with it. When the instrument is taken away, there is nothing left that could play
-    /// MIDI, so the track has no source again. If the user has chosen audio, that stays.
+    /// An instrument is there to be played, so the source of a track becomes MIDI together with its first
+    /// one. When the instrument is taken away, there is nothing left that could play MIDI, so the track
+    /// gets audio again. If it already has an instrument, audio was chosen by the user, and stays. The
+    /// input cannot be heard just because of that, even if the track is armed.
     pub fn set_instrument(&mut self, track_id: u64, instrument: Option<InstrumentKind>) -> bool {
         let is_new = |track: &Track| track.instrument != instrument;
         // A plugin takes more than that.
@@ -656,15 +657,21 @@ impl Arrangement {
         let Some(track) = self.track_mut(track_id) else {
             return false;
         };
+        let is_first = track.instrument.is_none();
         track.instrument = instrument;
         track.instrument_plugin = plugin;
         track.instrument_params = SynthParams::default();
         track.sampler = SamplerSettings::default();
-        track.input_source = match (instrument, track.input_source) {
+        let source = match (instrument, track.input_source) {
             (Some(_), InputSource::None) => InputSource::Midi,
-            (None, InputSource::Midi) => InputSource::None,
+            (Some(_), InputSource::Audio) if is_first => InputSource::Midi,
+            (None, InputSource::Midi) => InputSource::Audio,
             (_, source) => source,
         };
+        if source != track.input_source {
+            track.input_source = source;
+            track.monitor = false;
+        }
         self.remove_automation(|target| target.is_of_instrument(track_id));
         true
     }
@@ -1003,25 +1010,46 @@ mod tests {
         let track = &arrangement.tracks[0];
         assert_eq!(
             (track.input_source, track.monitor),
-            (InputSource::None, false)
+            (InputSource::Audio, false)
         );
-        for (chosen, with_synth, without) in [
-            (InputSource::None, InputSource::Midi, InputSource::None),
-            (InputSource::Midi, InputSource::Midi, InputSource::None),
-            (InputSource::Audio, InputSource::Audio, InputSource::Audio),
-        ] {
+        let sampler = Some(InstrumentKind::Sampler);
+        for chosen in InputSource::ALL {
             arrangement.tracks[0].input_source = chosen;
             arrangement.set_instrument(1, synth);
-            assert_eq!(arrangement.tracks[0].input_source, with_synth);
+            assert_eq!(arrangement.tracks[0].input_source, InputSource::Midi);
             // The same one again does not change what the user has chosen since then.
             arrangement.tracks[0].input_source = InputSource::None;
             arrangement.set_instrument(1, synth);
             assert_eq!(arrangement.tracks[0].input_source, InputSource::None);
-            arrangement.tracks[0].input_source = with_synth;
+            // Another one only does if there was nothing.
+            arrangement.set_instrument(1, sampler);
+            assert_eq!(arrangement.tracks[0].input_source, InputSource::Midi);
+            arrangement.tracks[0].input_source = InputSource::Audio;
+            arrangement.set_instrument(1, synth);
+            assert_eq!(arrangement.tracks[0].input_source, InputSource::Audio);
+            arrangement.tracks[0].input_source = chosen;
             arrangement.set_instrument(1, None);
-            assert_eq!(arrangement.tracks[0].input_source, without);
+            let expected = match chosen {
+                InputSource::None => InputSource::None,
+                InputSource::Audio | InputSource::Midi => InputSource::Audio,
+            };
+            assert_eq!(arrangement.tracks[0].input_source, expected);
         }
         assert!(!arrangement.tracks[0].armed);
+
+        // An armed track does not open the microphone just because it has lost its instrument.
+        arrangement.set_instrument(1, synth);
+        arrangement.tracks[0].set_input_source(InputSource::Midi);
+        arrangement.tracks[0].set_armed(true);
+        arrangement.set_instrument(1, None);
+        let track = &arrangement.tracks[0];
+        assert!(track.takes_audio() && !track.monitors_input());
+        // The other way round, it is closed.
+        arrangement.tracks[0].set_armed(true);
+        assert!(arrangement.tracks[0].monitors_input());
+        arrangement.set_instrument(1, synth);
+        let track = &arrangement.tracks[0];
+        assert!(track.takes_midi() && !track.monitor);
     }
 
     #[test]

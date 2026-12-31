@@ -1073,26 +1073,6 @@ fn show_row(
     let id = Id::unique("track").with(track.id);
     let header_response = ui.interact(header, id, Sense::click());
     header_response.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, &track.name));
-    header_response.context_menu(|ui| {
-        let is_open = automation.is_open(owner);
-        let verb = if is_open { "Hide" } else { "Show" };
-        if ui.button(format!("{verb} Automation")).clicked() {
-            automation.toggle(owner);
-        }
-        ui.menu_button("Automate", |ui| {
-            let shown = is_open.then(|| automation.target(owner, arrangement));
-            if let Some(target) = automation::show_parameters(ui, view, owner, shown) {
-                automation.open(target);
-            }
-        });
-        ui.separator();
-        if ui.button("Remove Track").clicked() {
-            let track_id = track.id;
-            let command = EditCommand::RemoveTrack { track_id };
-            commands.push(AudioCommand::Edit(command));
-        }
-    });
-
     let painter = ui.painter_at(row);
     let header_color = if selected {
         colors().raised
@@ -1128,13 +1108,34 @@ fn show_row(
             }
         }
     }
-    painter.with_clip_rect(header.shrink2(vec2(2.0, 0.0))).text(
-        header.min + vec2(COLOR_STRIP + 6.0, 5.0),
-        Align2::LEFT_TOP,
-        &track.name,
-        FontId::proportional(13.0),
-        colors().text,
-    );
+    let name_and_input = header.with_min_x(header.left() + COLOR_STRIP + 4.0);
+    track_controls::show_name_and_input(ui, name_and_input, ROW_HEIGHT, view, track, commands);
+    // The buttons take up most of the header, so a right click on them is one on the track as well.
+    let buttons = track_controls::input_buttons(track.id);
+    let buttons = buttons.map(|button| ui.ctx().read_response(button));
+    let whole_header = buttons
+        .into_iter()
+        .flatten()
+        .fold(header_response.clone(), |all, button| all.union(button));
+    whole_header.context_menu(|ui| {
+        let is_open = automation.is_open(owner);
+        let verb = if is_open { "Hide" } else { "Show" };
+        if ui.button(format!("{verb} Automation")).clicked() {
+            automation.toggle(owner);
+        }
+        ui.menu_button("Automate", |ui| {
+            let shown = is_open.then(|| automation.target(owner, arrangement));
+            if let Some(target) = automation::show_parameters(ui, view, owner, shown) {
+                automation.open(target);
+            }
+        });
+        ui.separator();
+        if ui.button("Remove Track").clicked() {
+            let track_id = track.id;
+            let command = EditCommand::RemoveTrack { track_id };
+            commands.push(AudioCommand::Edit(command));
+        }
+    });
     if selected {
         let outline = row.with_max_x(lanes.max);
         let stroke = Stroke::new(1.0, colors().accent);
@@ -1150,7 +1151,7 @@ fn show_row(
         painter.rect_filled(strip, 1.0, color);
     }
 
-    touched |= header_response.clicked() || header_response.secondary_clicked();
+    touched |= header_response.clicked() || whole_header.secondary_clicked();
     match request {
         Some(track_controls::Request::Do(action)) => return Some(Request::Do(action)),
         Some(track_controls::Request::ShowInstrument) => {
