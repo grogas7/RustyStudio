@@ -476,7 +476,7 @@ Not in scope: controllers and pitch bend, plugins with several outputs or channe
 
 0.4 — Timeline and Recording Workflow
 
-Status: complete on 2026-12-31, not released yet. Windows installer only; macOS packaging still pending runner availability.
+Status: released on 2026-12-31 with the tag v0.4.0, see https://github.com/grogas7/TrackRust/releases/tag/v0.4.0. Windows installer only; macOS packaging still pending runner availability.
 
 Depends on: 0.3
 
