@@ -1,14 +1,14 @@
 //! The effects of a track or bus as chips on top of each other, in the order that the sound goes through them.
 //! The timeline and the mixer show the same ones.
 //!
-//! A click on a chip opens the window of the plugin, or brings it to the front. The cross at the top right
-//! closes that window. Neither has anything to do with whether the plugin is loaded: everything else that can
+//! A click on a chip opens the window of the plugin, or brings it to the front. While that is open, there is a
+//! cross at the right end, which closes it. Neither has anything to do with whether the plugin is loaded: everything else that can
 //! be done to it is in the menu of a right click.
 
 use egui::text::LayoutJob;
 use egui::{
-    Align2, Button, FontId, Id, Popup, Rangef, Rect, Response, Role, ScrollArea, Sense, Stroke,
-    StrokeKind, Ui, WidgetInfo, vec2,
+    Align2, Button, Color32, FontId, Id, Popup, Rangef, Rect, RectAlign, Response, Role,
+    ScrollArea, Sense, Stroke, StrokeKind, Tooltip, Ui, WidgetInfo,
 };
 use trackrust_core::mixer::{Effect, MAX_EFFECTS_PER_STRIP, PluginPlace, StripId};
 use trackrust_core::plugin::{EditorState, PluginDescriptor};
@@ -23,7 +23,8 @@ use crate::widgets::icon;
 pub(crate) const LINE: f32 = 15.0;
 const MAX_LINE: f32 = 23.0;
 const SPACING: f32 = 1.0;
-const CROSS_WIDTH: f32 = 14.0;
+/// Wide enough to be hit without aiming, although the chips are low.
+const CROSS_WIDTH: f32 = 20.0;
 const ADD_WIDTH: f32 = 15.0;
 
 /// How high the chips of a track with `count` effects have to be, so that all of them can be seen.
@@ -150,38 +151,41 @@ fn show_effect(
         let label = format!("Plugin of {owner}: {name}{state}");
         WidgetInfo::labeled(Role::Button, true, label)
     });
-    // It is there all the time, so that nothing moves, but only does something while there is a window.
-    let size = vec2(CROSS_WIDTH, CROSS_WIDTH.min(rect.height()));
-    let corner = Rect::from_min_size(rect.right_top() - vec2(CROSS_WIDTH, 0.0), size);
-    let cross = ui.interact(corner, id.with("close"), Sense::click());
-    cross.widget_info(|| {
-        let label = format!("Close the window of {name} on {owner}");
-        WidgetInfo::labeled(Role::Button, is_open, label)
-    });
+    // Comes after the chip, so that it gets the clicks and the chip does not. Without a window, there is
+    // nothing to close, and a cross that does nothing would only be confusing.
+    let (body, corner) = rect.split_left_right_at_x(rect.right() - CROSS_WIDTH);
+    let cross = is_open.then(|| ui.interact(corner, id.with("close"), Sense::click()));
+    if let Some(cross) = &cross {
+        cross.widget_info(|| {
+            let label = format!("Close the window of {name} on {owner}");
+            WidgetInfo::labeled(Role::Button, true, label)
+        });
+    }
 
     let look = match (effect.bypass, is_open) {
         (true, _) => Look::Bypassed,
         (false, true) => Look::Open,
         (false, false) => Look::Loaded,
     };
-    let text = Rangef::new(rect.left() + 3.0, corner.left());
-    paint_chip(ui, rect, &response, text, name, look);
-    let color = match (is_open, cross.hovered()) {
-        (true, true) => colors().accent,
-        (true, false) => colors().strong_text,
-        (false, _) => colors().weak_text,
-    };
-    let font = FontId::proportional(12.0);
-    let painter = ui.painter();
-    painter.text(
-        corner.center(),
-        Align2::CENTER_CENTER,
-        icon::CLOSE,
-        font,
-        color,
-    );
+    let text = if is_open { body } else { rect }.x_range();
+    paint_chip(ui, rect, &response, text.shrink(2.0), name, look);
+    if let Some(cross) = &cross {
+        let is_lit = cross.hovered() || cross.has_focus();
+        let painter = ui.painter();
+        if is_lit {
+            painter.rect_filled(corner.shrink(1.0), 4.0, colors().accent);
+        }
+        let color = if is_lit {
+            Color32::WHITE
+        } else {
+            colors().strong_text
+        };
+        let font = FontId::proportional(13.0);
+        let anchor = Align2::CENTER_CENTER;
+        painter.text(corner.center(), anchor, icon::CLOSE, font, color);
+    }
     if view.has_automated_params(place) {
-        // The other corner belongs to the cross.
+        // The other end belongs to the cross.
         mark_automated(ui, rect.with_max_x(rect.left() + 8.0));
     }
 
@@ -191,20 +195,29 @@ fn show_effect(
     });
     let has_window = editor.is_some_and(|editor| editor != EditorState::Unavailable);
     let what = match (is_open, has_window) {
-        (true, _) => "Brings the window of this plugin to the front",
-        (false, true) => "Opens the window of this plugin",
-        (false, false) => "Shows the parameters of this plugin",
+        (true, _) => "Click: bring its window to the front",
+        (false, true) => "Click: open its window",
+        (false, false) => "Click: show its parameters",
     };
     let state = if effect.bypass { " (bypassed)" } else { "" };
-    response.on_hover_text(format!("{name}{state}\n{what}. Right-click for more."));
-    let hint = match is_open {
-        true => "Closes the window of this plugin. The plugin stays loaded.",
-        false => "The window of this plugin is not open",
-    };
-    if cross.on_hover_text(hint).clicked() && is_open {
-        return Some(Action::ClosePlugin(place));
+    hint_beside(
+        &response,
+        &format!("{name}{state}\n{what}\nRight-click: more"),
+    );
+    if let Some(cross) = cross {
+        hint_beside(&cross, "Closes the window. The plugin stays loaded.");
+        if cross.clicked() {
+            return Some(Action::ClosePlugin(place));
+        }
     }
     action
+}
+
+/// Shows a text on the left of a chip. Below it, it would cover the next ones.
+fn hint_beside(response: &Response, text: &str) {
+    let mut hint = Tooltip::for_enabled(response);
+    hint.popup = hint.popup.align(RectAlign::LEFT);
+    hint.show(|ui| ui.label(text));
 }
 
 /// Everything that can be done to an effect.
@@ -413,7 +426,7 @@ fn paint_chip(ui: &Ui, rect: Rect, response: &Response, text: Rangef, name: &str
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui::pos2;
+    use egui::{pos2, vec2};
 
     #[test]
     fn the_instrument_stays_below_all_effects() {

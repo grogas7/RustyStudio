@@ -582,12 +582,46 @@ impl Window {
     }
 }
 
-/// From the middle of a chip in the timeline to its cross.
-fn cross_of(chip: Pos2) -> Pos2 {
-    egui::pos2(
-        SIZE.x - browser::WIDTH - crate::track_controls::WIDTH - 12.0 + 84.0,
-        chip.y,
-    )
+impl Window {
+    /// The crosses on the chips from `left` to `right`, from the top to the bottom.
+    fn crosses(&self, left: f32, right: f32) -> Vec<Pos2> {
+        let mut crosses = self.places(crate::widgets::icon::CLOSE);
+        // Not those in the bar with the open plugins, nor those of tabs and panels.
+        crosses.retain(|cross| (left..right).contains(&cross.x) && cross.y > 200.0);
+        let bar = self
+            .places("Open plugins")
+            .first()
+            .map_or(SIZE.y, |bar| bar.y);
+        crosses.retain(|cross| (cross.y - bar).abs() > 20.0);
+        crosses
+    }
+
+    /// Those in the timeline.
+    fn crosses_of_tracks(&self) -> Vec<Pos2> {
+        let right = SIZE.x - browser::WIDTH;
+        self.crosses(right - crate::track_controls::WIDTH - 12.0, right)
+    }
+
+    /// Clicks like a hand: the pointer rests for a while, and the button stays down for some frames.
+    fn click_slowly(&mut self, pos: Pos2) {
+        self.frame(vec![Event::PointerMoved(pos - vec2(9.0, 4.0))]);
+        self.frame(vec![Event::PointerMoved(pos)]);
+        for _ in 0..50 {
+            self.frame(Vec::new());
+        }
+        for pressed in [true, false] {
+            self.frame(vec![Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            }]);
+            for _ in 0..5 {
+                self.frame(Vec::new());
+            }
+        }
+        self.time += 1.0;
+    }
 }
 
 #[test]
@@ -637,42 +671,84 @@ fn another_plugin_joins_the_first_one() {
     assert!(window.carry_out().contains(&open));
 }
 
+/// In the timeline and in the mixer, wherever the cross is hit, and with other windows open.
 #[test]
 fn the_cross_on_a_chip_only_closes_its_window() {
+    for in_mixer in [false, true] {
+        let mut window = Window::new();
+        window.open_device();
+        let names = ["Aa", "Bb", "Cc"];
+        let places = names.map(|name| window.add_effect(TRACK, name));
+        if in_mixer {
+            window.key(Modifiers::NONE, Key::M);
+            window.frame(Vec::new());
+        }
+        let crosses = |window: &Window| match in_mixer {
+            true => window.crosses(0.0, 400.0),
+            false => window.crosses_of_tracks(),
+        };
+        // Without a window there is nothing to close, and no cross that would do nothing.
+        assert!(crosses(&window).is_empty());
+
+        let offsets = [(0.0, 0.0), (-9.0, 0.0), (8.0, 0.0), (0.0, -6.0), (0.0, 6.0)];
+        for (index, offset) in offsets.into_iter().enumerate() {
+            for place in places {
+                window.editor_is(place, EditorState::Open);
+            }
+            window.sent_commands();
+            assert_eq!(
+                (crosses(&window).len(), window.open_plugins().len()),
+                (3, 3)
+            );
+            let closed = index % 3;
+            let cross = crosses(&window)[closed] + egui::Vec2::from(offset);
+            window.click_slowly(cross);
+            // Nothing but that: the chip below it has not noticed.
+            let close = AudioCommand::ClosePluginEditor {
+                place: places[closed],
+            };
+            assert_eq!(window.sent_commands(), [close], "{in_mixer} {offset:?}");
+            assert_eq!(
+                (crosses(&window).len(), window.open_plugins().len()),
+                (2, 2)
+            );
+            assert_eq!(window.effects(TRACK), "AaBbCc");
+            assert_eq!(window.app.view.loaded_plugins.len(), 3);
+
+            // The chip opens it again, also where the cross was.
+            let chip = window.places(names[closed]);
+            let chip = if in_mixer {
+                chip[chip.len() - 1]
+            } else {
+                chip[0]
+            };
+            window.click_slowly(if index % 2 == 0 { chip } else { cross });
+            let open = AudioCommand::OpenPluginEditor {
+                place: places[closed],
+            };
+            assert!(window.sent_commands().contains(&open));
+        }
+    }
+}
+
+/// Everybody can see that it is a button.
+#[test]
+fn the_cross_lights_up_under_the_pointer() {
     let mut window = Window::new();
     window.open_device();
-    let places = ["Aa", "Bb"].map(|name| window.add_effect(TRACK, name));
-    let chips = ["Aa", "Bb"].map(|name| window.find(name));
-    window.sent_commands();
-    // While there is no window, it does nothing: it neither opens one nor unloads the plugin.
-    window.click_at(cross_of(chips[0]));
-    assert!(window.sent_commands().is_empty());
-    for place in places {
-        window.editor_is(place, EditorState::Open);
-    }
-    window.click_at(cross_of(chips[0]));
-    let close = AudioCommand::ClosePluginEditor { place: places[0] };
-    assert_eq!(window.sent_commands(), [close]);
-    let state = |window: &Window, place| window.app.view.loaded_plugins[&place].editor;
-    assert_eq!(state(&window, places[0]), EditorState::Closed);
-    assert_eq!(state(&window, places[1]), EditorState::Open);
-    assert_eq!(window.effects(TRACK), "AaBb");
-    assert_eq!(window.owners(), ["Track 2"]);
-
-    // The same in the mixer, whose chips come last.
-    window.key(Modifiers::NONE, Key::M);
+    let place = window.add_effect(TRACK, "Aa");
+    window.editor_is(place, EditorState::Open);
+    let cross = window.crosses_of_tracks()[0];
+    let is_lit = |window: &Window| {
+        let mut fills = window.fills.iter();
+        fills.any(|(color, rect)| *color == colors().accent && rect.contains(cross))
+    };
+    window.frame(vec![Event::PointerMoved(cross - vec2(40.0, 0.0))]);
     window.frame(Vec::new());
-    window.sent_commands();
-    let chip = window.places("Bb").pop().unwrap();
-    let mut crosses = window.places(crate::widgets::icon::CLOSE);
-    crosses.retain(|cross| {
-        (cross.y - chip.y).abs() < 5.0 && (1.0..60.0).contains(&(cross.x - chip.x))
-    });
-    assert_eq!(crosses.len(), 1);
-    window.click_at(crosses[0]);
-    let close = AudioCommand::ClosePluginEditor { place: places[1] };
-    assert_eq!(window.sent_commands(), [close]);
-    assert!(window.open_plugins().is_empty() && window.effects(TRACK) == "AaBb");
+    assert!(!is_lit(&window));
+    window.frame(vec![Event::PointerMoved(cross)]);
+    window.frame(Vec::new());
+    assert!(is_lit(&window));
 }
 
 #[test]

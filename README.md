@@ -279,8 +279,8 @@ Plugins that have been removed from the computer disappear from the list by them
 - A track or bus can have up to 8 effects. They are on top of each other, and the sound goes through them from
   the top to the bottom. A track gets higher by itself to show all of them. If you have chosen a lower
   height, the last field has a menu with the rest.
-- Click the name of an effect to open its own window, or to bring it to the front. The **X** next to the name
-  closes the window. The plugin stays loaded.
+- Click the name of an effect to open its own window, or to bring it to the front. While it is open, there is an
+  **X** next to the name, which closes the window. The plugin stays loaded.
 - Right-click an effect to **bypass** it, to move it up or down, to see its parameters, or to **unload** it. None
   of this can be undone.
 - V shows the panel **Plugins** with a card for every plugin in use. Click a card to select its track

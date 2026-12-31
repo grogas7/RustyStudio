@@ -18,8 +18,8 @@ an installer for Windows, but no package for macOS yet.
   and controls follow at once. A double click brings the usual height back. Heights are saved with the
   project.
 - **List of open plugins.** A bar above the transport shows every plugin whose own window is open. A click on
-  an entry brings the window to the front, and its X closes it. The plugin stays loaded. The X on an effect
-  in the timeline and in the mixer does the same.
+  an entry brings the window to the front, and its X closes it. The plugin stays loaded. While its
+  window is open, an effect in the timeline and in the mixer has an X that does the same.
 
 ### Changed
 
