@@ -31,7 +31,7 @@ use std::time::Duration;
 use crate::arrangement::{Arrangement, Snap};
 use crate::edit::EditCommand;
 use crate::input::{InputDeviceInfo, InputSource, InputStatus, LatencyCompensation};
-use crate::instrument::InstrumentRef;
+use crate::instrument::InstrumentKind;
 use crate::midi::{MAX_MIDI_QUEUE, MidiEvent};
 use crate::mixer::{MAX_BUSES, MAX_TRACKS, StripId};
 use crate::plugin::{EditorState, ParamInfo, PluginDescriptor, SkippedPlugin};
@@ -121,7 +121,7 @@ pub enum AudioCommand {
     },
     SetTrackInstrument {
         track_id: u64,
-        instrument: Option<InstrumentRef>,
+        instrument: Option<InstrumentKind>,
     },
     /// Changes a parameter of the instrument of a track. Not an edit, like those of plugins.
     SetInstrumentParam {
@@ -866,7 +866,7 @@ mod tests {
             AudioCommand::ListInputDevices,
             AudioCommand::SetTrackInstrument {
                 track_id: 1,
-                instrument: Some(InstrumentRef::Synth),
+                instrument: Some(InstrumentKind::Synth),
             },
             AudioCommand::SetMasterGain(0.5),
             AudioCommand::SetLimiter(true),

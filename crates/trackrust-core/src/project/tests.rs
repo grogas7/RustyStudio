@@ -8,7 +8,7 @@ use crate::automation::{AutomationLane, AutomationPoint, AutomationTarget};
 use crate::files::tests::TestFolder;
 use crate::input::InputSource;
 use crate::instrument::synth::CUTOFF;
-use crate::instrument::{InstrumentRef, Waveform};
+use crate::instrument::{InstrumentKind, Waveform};
 use crate::midi::MidiClip;
 use crate::mixer::Send;
 use crate::plugin::{PluginDescriptor, PluginFormat};
@@ -57,7 +57,7 @@ fn arrangement(audio: PathBuf) -> Arrangement {
     let track = &mut arrangement.tracks[1];
     track.mute = true;
     track.armed = true;
-    track.instrument = Some(InstrumentRef::Synth);
+    track.instrument = Some(InstrumentKind::Synth);
     track.instrument_params = SynthParams {
         waveform: Waveform::Square,
         attack: 0.05,
@@ -412,7 +412,7 @@ fn projects_without_settings_for_instruments_have_the_defaults() {
     let old = format!("{}{}", &text[..start], &text[end..]);
     let project = Project::parse(&old).unwrap();
     let track = &project.arrangement.tracks[1];
-    assert_eq!(track.instrument, Some(InstrumentRef::Synth));
+    assert_eq!(track.instrument, Some(InstrumentKind::Synth));
     assert_eq!(track.instrument_params, SynthParams::default());
     // The same goes for a single one.
     let project = with("sustain: 0.45,", "").unwrap();
@@ -490,8 +490,8 @@ fn tracks_of_older_projects_listen_to_midi() {
         arrangement.add_track(id);
     }
     arrangement.tracks[1].armed = true;
-    arrangement.set_instrument(3, Some(InstrumentRef::Synth));
-    arrangement.set_instrument(4, Some(InstrumentRef::Synth));
+    arrangement.set_instrument(3, Some(InstrumentKind::Synth));
+    arrangement.set_instrument(4, Some(InstrumentKind::Synth));
     let text = to_ron(&project).unwrap();
     let is_new = |line: &&str| line.contains("input_source:") || line.contains("monitor:");
     let old: Vec<&str> = text.lines().filter(|line| !is_new(line)).collect();

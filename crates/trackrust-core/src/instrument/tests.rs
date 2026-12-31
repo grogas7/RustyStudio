@@ -5,7 +5,7 @@ const RATE: u32 = 48_000;
 const BLOCK: usize = 128;
 
 fn instrument(params: &SynthParams) -> (InstrumentControl, Box<InstrumentProcessor>) {
-    InstrumentProcessor::new(InstrumentRef::Synth, params, RATE)
+    InstrumentProcessor::new(&(*params).into(), RATE)
 }
 
 /// Renders a block and returns the left side.
@@ -58,12 +58,12 @@ fn values_come_through_the_queue() {
     assert_eq!(values(&processor), params);
     params.set(CUTOFF, 440.0);
     params.set(WAVEFORM, 2.0);
-    control.send(&params);
+    control.send(&params.into());
     assert_ne!(values(&processor), params);
     block(&mut processor);
     assert_eq!(values(&processor), params);
     // Nothing is sent twice.
-    control.send(&params);
+    control.send(&params.into());
     assert_eq!(processor.changes.slots(), 0);
 }
 
@@ -75,12 +75,12 @@ fn the_latest_value_arrives_after_a_full_queue() {
     for step in 0..PARAM_QUEUE_CAPACITY + 500 {
         params.set(GAIN, 0.9 * step as f64 / 2_000.0);
         params.set(CUTOFF, 1_000.0 + step as f64);
-        control.send(&params);
+        control.send(&params.into());
     }
     block(&mut processor);
     assert_ne!(values(&processor), params);
     // The control thread tries again.
-    control.send(&params);
+    control.send(&params.into());
     block(&mut processor);
     assert_eq!(values(&processor), params);
 }
@@ -95,7 +95,7 @@ fn automation_wins_and_the_manual_value_returns() {
     assert_eq!(gain(&processor), 0.2);
     // What the user does in the meantime waits.
     params.set(GAIN, 0.6);
-    control.send(&params);
+    control.send(&params.into());
     processor.automate(GAIN, 0.3, None);
     block(&mut processor);
     assert_eq!(gain(&processor), 0.3);

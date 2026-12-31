@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use egui::{CentralPanel, Context, Frame, MouseWheelSource, MouseWheelUnit, RawInput, TouchPhase};
 use trackrust_core::arrangement::{Clip, SnapGrid};
-use trackrust_core::instrument::InstrumentRef;
+use trackrust_core::instrument::InstrumentKind;
 use trackrust_core::midi::{MidiClip, MidiNote};
 use trackrust_core::undo::UndoStack;
 
@@ -426,7 +426,7 @@ fn track_controls_send_commands_for_their_track() {
         },
         AudioCommand::SetTrackInstrument {
             track_id,
-            instrument: Some(InstrumentRef::Synth),
+            instrument: Some(InstrumentKind::Synth),
         },
     ];
     assert_eq!(screen.commands, expected);

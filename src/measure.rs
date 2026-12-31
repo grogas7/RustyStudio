@@ -21,7 +21,7 @@ use trackrust_core::arrangement::Arrangement;
 use trackrust_core::automation::AutomationTarget;
 use trackrust_core::edit::EditCommand;
 use trackrust_core::error::{AudioError, TrackRustError};
-use trackrust_core::instrument::InstrumentRef;
+use trackrust_core::instrument::InstrumentKind;
 use trackrust_core::instrument::synth;
 use trackrust_core::message::{
     AudioCommand, AudioEvent, CommandSender, EventReceiver, Preferences, TelemetryReader,
@@ -372,7 +372,7 @@ impl Rig {
             self.send([
                 AudioCommand::SetTrackInstrument {
                     track_id,
-                    instrument: Some(InstrumentRef::Synth),
+                    instrument: Some(InstrumentKind::Synth),
                 },
                 AudioCommand::SetInstrumentParam {
                     track_id,
@@ -781,7 +781,7 @@ const STEPS: [Step; 14] = [
         let is_lost = |target| matches!(target, AutomationTarget::InstrumentParam { track_id: id, .. } if id == track_id);
         let lanes = rig.arrangement.automation.iter();
         let lost: Vec<_> = lanes.filter(|lane| is_lost(lane.target)).cloned().collect();
-        for instrument in [None, Some(InstrumentRef::Synth)] {
+        for instrument in [None, Some(InstrumentKind::Synth)] {
             rig.send([AudioCommand::SetTrackInstrument {
                 track_id,
                 instrument,

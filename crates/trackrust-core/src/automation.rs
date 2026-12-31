@@ -23,7 +23,7 @@ use std::fmt;
 use serde_derive::{Deserialize, Serialize};
 
 use crate::arrangement::Arrangement;
-use crate::instrument::{InstrumentParamInfo, SynthParams};
+use crate::instrument::{InstrumentKind, InstrumentParamInfo};
 use crate::mixer::{MAX_DB, SILENCE_DB, StripId};
 
 /// The limits of automation. They keep the time and the memory that a snapshot needs within
@@ -126,7 +126,9 @@ impl AutomationTarget {
     /// What is known about the parameter, if it is one of an instrument.
     pub fn instrument_param(self) -> Option<&'static InstrumentParamInfo> {
         match self {
-            Self::InstrumentParam { param_id, .. } => SynthParams::info(param_id),
+            Self::InstrumentParam { param_id, .. } => {
+                InstrumentKind::of_param(param_id).map(|(_, info)| info)
+            }
             _ => None,
         }
     }
@@ -383,7 +385,7 @@ impl Arrangement {
 mod tests {
     use super::*;
     use crate::edit::{EditCommand, EditError};
-    use crate::instrument::InstrumentRef;
+    use crate::instrument::InstrumentKind;
     use crate::undo::UndoStack;
 
     use AutomationTarget::{BusGain, MasterGain, TrackGain, TrackPan, TrackSendLevel};
@@ -452,12 +454,12 @@ mod tests {
         // Without an instrument, there is no such parameter.
         assert!(add(&mut arrangement, 1).is_err());
         for track_id in [1, 2] {
-            assert!(arrangement.set_instrument(track_id, Some(InstrumentRef::Synth)));
+            assert!(arrangement.set_instrument(track_id, Some(InstrumentKind::Synth)));
             add(&mut arrangement, track_id).unwrap();
         }
         assert!(arrangement.tracks[0].instrument_params.set(CUTOFF, 900.0));
         // The same one again is no change.
-        assert!(!arrangement.set_instrument(1, Some(InstrumentRef::Synth)));
+        assert!(!arrangement.set_instrument(1, Some(InstrumentKind::Synth)));
         assert_eq!(arrangement.tracks[0].instrument_params.cutoff, 900.0);
         assert!(arrangement.set_instrument(1, None));
         assert!(arrangement.tracks[0].instrument_params.is_default());

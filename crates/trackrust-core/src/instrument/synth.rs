@@ -21,6 +21,7 @@ use std::f64::consts::PI;
 use serde_derive::{Deserialize, Serialize};
 
 use super::InstrumentParamInfo;
+use super::ramp::Ramp;
 use crate::midi::MAX_VELOCITY;
 
 /// The IDs of the parameters.
@@ -155,6 +156,7 @@ impl SynthParams {
                 default,
                 unit: "",
                 choices: &[],
+                stepped: false,
                 logarithmic: false,
             }
         }
@@ -171,6 +173,7 @@ impl SynthParams {
             InstrumentParamInfo {
                 max: 3.0,
                 choices: &Waveform::NAMES,
+                stepped: true,
                 ..number(WAVEFORM, "Waveform", 0.0)
             },
             time(ATTACK, "Attack", 2.0, 0.005),
@@ -248,49 +251,6 @@ const MAX_CUTOFF: f64 = 0.45;
 /// The damping of the filter without any resonance, which leaves everything below the cutoff as it
 /// is, and at full resonance. That raises the cutoff by 15 dB.
 const DAMPING: (f64, f64) = (std::f64::consts::SQRT_2, 1.0 / 6.0);
-
-/// A value that goes to another one on a straight line within a block.
-#[derive(Debug, Clone, Copy)]
-struct Ramp {
-    now: f64,
-    target: f64,
-    /// Per frame.
-    step: f64,
-    /// The frames that are left of the block.
-    remaining: usize,
-}
-
-impl Ramp {
-    fn new(value: f64) -> Self {
-        Self {
-            now: value,
-            target: value,
-            step: 0.0,
-            remaining: 0,
-        }
-    }
-
-    fn begin(&mut self, frames: usize) {
-        self.remaining = if self.now == self.target { 0 } else { frames };
-        self.step = (self.target - self.now) / frames.max(1) as f64;
-    }
-
-    fn next(&mut self) -> f64 {
-        match self.remaining {
-            0 => {}
-            1 => (self.now, self.remaining) = (self.target, 0),
-            _ => {
-                self.now += self.step;
-                self.remaining -= 1;
-            }
-        }
-        self.now
-    }
-
-    fn is_moving(&self) -> bool {
-        self.remaining > 0
-    }
-}
 
 /// What all voices need to know for one frame.
 #[derive(Debug, Clone, Copy, Default)]

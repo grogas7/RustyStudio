@@ -17,7 +17,10 @@ use trackrust_core::arrangement::{
 use trackrust_core::automation::AutomationTarget;
 use trackrust_core::edit::{Clipboard, EditCommand};
 use trackrust_core::input::InputSource;
-use trackrust_core::instrument::{InstrumentProcessor, InstrumentRef, SynthParams, synth};
+use trackrust_core::instrument::{
+    InstrumentKind, InstrumentProcessor, InstrumentSettings, Sample, SampleAudio, SamplerSettings,
+    SynthParams, sampler, synth,
+};
 use trackrust_core::master::LIMITER_CEILING;
 use trackrust_core::message::{
     MidiInputSender, Recorded, RtCommand, TelemetryReader, midi_input_channel, telemetry_channel,
@@ -596,7 +599,7 @@ fn midi_does_not_allocate() {
 
     let (mut slot, plugin) = test_plugin::slot::<2>(RATE, 1024);
     slot.set_param(GAIN_ID, 2.0).unwrap();
-    let synth = || InstrumentProcessor::new(InstrumentRef::Synth, &SynthParams::default(), RATE).1;
+    let synth = || InstrumentProcessor::new(&SynthParams::default().into(), RATE).1;
     // The instrument is `None` if the audio thread has it already.
     let snapshot = |input: &(Arrangement, ClipSamples), plugin, synth, leaving| {
         let mut snapshot = ArrangementSnapshot::new(&input.0, &input.1, RATE).unwrap();
@@ -604,7 +607,7 @@ fn midi_does_not_allocate() {
         snapshot.set_instrument(1, 8, synth, leaving);
         snapshot
     };
-    input.0.tracks[0].instrument = Some(InstrumentRef::Synth);
+    input.0.tracks[0].instrument = Some(InstrumentKind::Synth);
     let first = snapshot(&input, Some(plugin), Some(synth()), false);
     let (mut engine, mut callback, mut telemetry, mut keyboard) = playing_with_midi(first);
     engine.send(RtCommand::SetLoop(true)).unwrap();
@@ -684,7 +687,7 @@ fn midi_does_not_allocate() {
         // Goes away and comes back.
         let removed = call % 10 == 9;
         let returning = (call % 10 == 0 && call > 0).then(synth);
-        input.0.tracks[0].instrument = (!removed).then_some(InstrumentRef::Synth);
+        input.0.tracks[0].instrument = (!removed).then_some(InstrumentKind::Synth);
         engine.set_snapshot(snapshot(&input, None, returning, removed));
         assert_no_alloc(|| {
             keyboard.inject(&live);
@@ -741,7 +744,7 @@ fn monitoring_and_recording_an_input_does_not_allocate() {
         (track.armed, track.monitor) = (true, true);
         track.input_source = InputSource::Audio;
     }
-    mixer.set_instrument(3, Some(InstrumentRef::Synth));
+    mixer.set_instrument(3, Some(InstrumentKind::Synth));
     let clips = vec![MidiClip {
         id: mixer.new_clip_id(),
         track_id: 3,
@@ -759,7 +762,7 @@ fn monitoring_and_recording_an_input_does_not_allocate() {
     EditCommand::AddMidiClips { clips }.apply(mixer).unwrap();
 
     let (slot, plugin) = test_plugin::slot::<2>(RATE, 1024);
-    let (_, synth) = InstrumentProcessor::new(InstrumentRef::Synth, &SynthParams::default(), RATE);
+    let (_, synth) = InstrumentProcessor::new(&SynthParams::default().into(), RATE);
     let snapshot = |input: &(Arrangement, ClipSamples), plugin, synth| {
         let mut snapshot = ArrangementSnapshot::new(&input.0, &input.1, RATE).unwrap();
         snapshot.set_plugin(StripId::Track(1), 7, plugin);
@@ -884,7 +887,7 @@ fn the_synthesizer_with_automation_does_not_allocate() {
         start: 0.0,
         end: 4.0,
     }));
-    mixer.set_instrument(1, Some(InstrumentRef::Synth));
+    mixer.set_instrument(1, Some(InstrumentKind::Synth));
     let notes = (0..64).map(|index| MidiNote {
         pitch: 36 + index as u8 % 48,
         velocity: 100,
@@ -921,7 +924,7 @@ fn the_synthesizer_with_automation_does_not_allocate() {
     }
 
     let mut params = SynthParams::default();
-    let (mut control, instrument) = InstrumentProcessor::new(InstrumentRef::Synth, &params, RATE);
+    let (mut control, instrument) = InstrumentProcessor::new(&params.into(), RATE);
     let (slot, plugin) = test_plugin::slot::<2>(RATE, 1024);
     let snapshot = |input: &(Arrangement, ClipSamples), plugin, instrument| {
         let mut snapshot = ArrangementSnapshot::new(&input.0, &input.1, RATE).unwrap();
@@ -947,7 +950,7 @@ fn the_synthesizer_with_automation_does_not_allocate() {
             let part = (call as f64 * 0.37 + f64::from(info.id)).sin().abs();
             params.set(info.id, info.min + part * (info.max - info.min));
         }
-        control.send(&params);
+        control.send(&params.into());
         if call % 5 == 0 {
             let switch = EditCommand::SetAutomationEnabled {
                 target: target(synth::CUTOFF),
@@ -955,6 +958,160 @@ fn the_synthesizer_with_automation_does_not_allocate() {
             };
             switch.apply(&mut input.0).unwrap();
             engine.set_snapshot(snapshot(&input, None, None));
+        }
+        assert_no_alloc(|| {
+            callback(&mut out);
+            callback(&mut out);
+        });
+        assert!(out.iter().all(|sample| sample.abs() <= LIMITER_CEILING));
+        drop(engine.take_retired());
+    }
+
+    engine.set_snapshot(ArrangementSnapshot::empty());
+    assert_no_alloc(|| callback(&mut out));
+    let mut retired = engine.take_retired().remove(0);
+    let last = Arc::get_mut(&mut retired).unwrap();
+    assert_eq!(last.take_instruments().len(), 1);
+    slot.close(last.take_plugins().remove(0).1);
+}
+
+/// The same for the sampler, with automation of its gain and release. Another sample, and another
+/// instrument in its place, get to the audio thread and back while it plays.
+#[test]
+fn the_sampler_with_automation_does_not_allocate() {
+    let mut input = arrangement();
+    let mixer = &mut input.0;
+    for track_id in 2..=TRACKS {
+        mixer.remove_track(track_id);
+    }
+    mixer.clips.clear();
+    mixer.master.limiter = true;
+    mixer.add_bus(1, "Reverb").unwrap();
+    mixer.add_send(1, 1).unwrap();
+    mixer.set_loop_range(Some(TimeSelection {
+        start: 0.0,
+        end: 4.0,
+    }));
+    mixer.set_instrument(1, Some(InstrumentKind::Sampler));
+    // More than there are voices, and longer than the sample as well as shorter.
+    let notes = (0..64).map(|index| MidiNote {
+        pitch: 36 + index as u8 % 48,
+        velocity: 100,
+        start_beat: f64::from(index) / 16.0,
+        length_beats: if index % 2 == 0 { 2.0 } else { 0.1 },
+        channel: 0,
+    });
+    let clips = vec![MidiClip {
+        id: mixer.new_clip_id(),
+        track_id: 1,
+        start_beat: 0.0,
+        length_beats: 4.0,
+        name: "Notes".into(),
+        notes: notes.collect(),
+    }];
+    EditCommand::AddMidiClips { clips }.apply(mixer).unwrap();
+    let target = |param_id| AutomationTarget::InstrumentParam {
+        track_id: 1,
+        param_id,
+    };
+    for (param_id, beat, value) in [
+        (sampler::GAIN, 0.0, 0.2),
+        (sampler::GAIN, 4.0, 1.0),
+        (sampler::RELEASE, 0.0, 0.001),
+        (sampler::RELEASE, 2.0, 1.5),
+        (sampler::RELEASE, 4.0, 0.01),
+    ] {
+        let add = EditCommand::AddAutomationPoint {
+            target: target(param_id),
+            beat,
+            value,
+        };
+        add.apply(mixer).unwrap();
+    }
+
+    // Any sample rate will do.
+    let sample = |sample_rate: u32| {
+        let wave = (0..sample_rate).map(|frame| [(frame as f32 * 0.05).sin(), 0.5]);
+        Some(Sample {
+            path: "a.wav".into(),
+            audio: Some(Arc::new(SampleAudio {
+                frames: wave.collect(),
+                sample_rate,
+                channels: 2,
+            })),
+        })
+    };
+    let settings = SamplerSettings {
+        sample: sample(44_100),
+        ..SamplerSettings::default()
+    };
+    let mut settings = InstrumentSettings::from(settings);
+    let (mut control, instrument) = InstrumentProcessor::new(&settings, RATE);
+    let (slot, plugin) = test_plugin::slot::<2>(RATE, 1024);
+    let snapshot = |input: &(Arrangement, ClipSamples), plugin, instance, instrument, leaving| {
+        let mut snapshot = ArrangementSnapshot::new(&input.0, &input.1, RATE).unwrap();
+        snapshot.set_plugin(StripId::Track(1), 7, plugin);
+        snapshot.set_instrument(1, instance, instrument, leaving);
+        snapshot
+    };
+    let first = snapshot(&input, Some(plugin), 8, Some(instrument), false);
+    let (mut engine, mut callback, mut telemetry) = playing(first);
+    engine.send(RtCommand::SetLoop(true)).unwrap();
+    let mut out = [0.0_f32; FRAMES * 2];
+    assert_no_alloc(|| {
+        for _ in 0..CALLS {
+            callback(&mut out);
+        }
+    });
+    let now = *telemetry.read();
+    assert!(now.levels.get(0)[0] > 0.05 && now.bus_levels.get(0)[0] > 0.05);
+
+    let mut instance = 8;
+    for call in 0..CALLS {
+        for info in SamplerSettings::INFO {
+            let part = (call as f64 * 0.37 + f64::from(info.id)).sin().abs();
+            settings.set(info.id, info.min + part * (info.max - info.min));
+        }
+        control.send(&settings);
+        if call % 5 == 0 {
+            let switch = EditCommand::SetAutomationEnabled {
+                target: target(sampler::RELEASE),
+                enabled: call % 10 != 0,
+            };
+            switch.apply(&mut input.0).unwrap();
+            // The notes go on with the same sample.
+            engine.set_snapshot(snapshot(&input, None, instance, None, false));
+        }
+        if call % 20 == 10 {
+            // The old one fades out, and the next one follows.
+            assert_no_alloc(|| callback(&mut out));
+            engine.take_retired().clear();
+            engine.set_snapshot(snapshot(&input, None, instance, None, true));
+            assert_no_alloc(|| callback(&mut out));
+            engine.take_retired().clear();
+            let next = match call % 40 {
+                10 => SynthParams::default().into(),
+                _ => SamplerSettings {
+                    sample: sample(48_000),
+                    ..SamplerSettings::default()
+                }
+                .into(),
+            };
+            let (next_control, next_instrument) = InstrumentProcessor::new(&next, RATE);
+            (control, settings) = (next_control, next);
+            instance += 1;
+            engine.set_snapshot(snapshot(
+                &input,
+                None,
+                instance,
+                Some(next_instrument),
+                false,
+            ));
+            assert_no_alloc(|| callback(&mut out));
+            // The sample comes back in one piece, and is dropped here.
+            let mut retired = engine.take_retired();
+            let old = Arc::get_mut(&mut retired[0]).unwrap();
+            assert_eq!(old.take_instruments().len(), 1);
         }
         assert_no_alloc(|| {
             callback(&mut out);
@@ -1098,7 +1255,7 @@ fn saving_the_states_of_plugins_does_not_make_the_callback_allocate() {
         start: 0.0,
         end: 4.0,
     }));
-    mixer.tracks[0].instrument = Some(InstrumentRef::Synth);
+    mixer.tracks[0].instrument = Some(InstrumentKind::Synth);
     mixer.tracks[0].plugin = Some(test_plugin::descriptor::<2>());
     let target = AutomationTarget::param(StripId::Track(1), GAIN_ID);
     for (beat, value) in [(0.0, 0.5), (2.0, 1.5)] {
@@ -1114,7 +1271,7 @@ fn saving_the_states_of_plugins_does_not_make_the_callback_allocate() {
     clap.set_param(GAIN_ID, 0.75).unwrap();
     let mut first = with_plugins(&input, [Some(clap_processor), Some(vst3_processor)]);
     let params = SynthParams::default();
-    let (_control, synth) = InstrumentProcessor::new(InstrumentRef::Synth, &params, RATE);
+    let (_control, synth) = InstrumentProcessor::new(&params.into(), RATE);
     first.set_instrument(1, 8, Some(synth), false);
     let (mut engine, mut callback, mut telemetry) = playing(first);
     engine.send(RtCommand::SetLoop(true)).unwrap();

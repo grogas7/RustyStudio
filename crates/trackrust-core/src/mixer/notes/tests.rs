@@ -6,7 +6,7 @@ use crate::automation::AutomationTarget;
 use crate::edit::EditCommand;
 use crate::input::InputSource;
 use crate::instrument::synth::{CUTOFF, GAIN, Synth, WAVEFORM};
-use crate::instrument::{InstrumentRef, SynthParams};
+use crate::instrument::{InstrumentKind, SynthParams};
 use crate::midi::{MidiClip, MidiNote};
 use crate::mixer::{ArrangementSnapshot, ClipSamples, StripId, Transport};
 use crate::undo::UndoStack;
@@ -42,7 +42,7 @@ fn arrangement(clips: Vec<MidiClip>) -> Arrangement {
     let mut arrangement = Arrangement::default();
     arrangement.add_track(1);
     arrangement.add_track(2);
-    arrangement.set_instrument(1, Some(InstrumentRef::Synth));
+    arrangement.set_instrument(1, Some(InstrumentKind::Synth));
     arrangement.tracks[0].pan = -1.0;
     arrangement.midi_clips = clips;
     arrangement
@@ -64,7 +64,7 @@ struct Player {
 }
 
 fn synth() -> Box<InstrumentProcessor> {
-    InstrumentProcessor::new(InstrumentRef::Synth, &SynthParams::default(), RATE).1
+    InstrumentProcessor::new(&SynthParams::default().into(), RATE).1
 }
 
 /// The audio of clips with the source 1.
@@ -335,7 +335,7 @@ fn two_tracks() -> Arrangement {
             ..clip(3, 0.0, 8.0, &[note(67, 0.0, 6.0)])
         },
     ]);
-    arrangement.set_instrument(2, Some(InstrumentRef::Synth));
+    arrangement.set_instrument(2, Some(InstrumentKind::Synth));
     arrangement.clips.push(audio(1, 4.0));
     arrangement.add_bus(1, "").unwrap();
     arrangement.add_send(1, 1).unwrap();

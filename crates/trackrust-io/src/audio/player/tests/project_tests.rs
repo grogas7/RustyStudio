@@ -114,7 +114,7 @@ fn fill(fixture: &mut Fixture, audio: &Path) -> u64 {
     });
 
     player
-        .set_instrument(2, Some(InstrumentRef::Synth))
+        .set_instrument(2, Some(InstrumentKind::Synth))
         .unwrap();
     for (param_id, value) in [(WAVEFORM, 1.0), (CUTOFF, 900.0), (RESONANCE, 0.4)] {
         player.set_instrument_param(2, param_id, value);

@@ -4,7 +4,7 @@
 use egui::pos2;
 use trackrust_core::arrangement::{AnyClip, SnapGrid, beats_to_samples};
 use trackrust_core::input::InputSource;
-use trackrust_core::instrument::InstrumentRef;
+use trackrust_core::instrument::InstrumentKind;
 use trackrust_core::midi::{MidiClip, MidiNote};
 
 use super::automation_tests::edit;
@@ -35,7 +35,7 @@ impl Window {
             name: "Melody".into(),
             notes: notes.to_vec(),
         });
-        window.arrangement.tracks[2].instrument = Some(InstrumentRef::Synth);
+        window.arrangement.tracks[2].instrument = Some(InstrumentKind::Synth);
         window.report();
         window.frame(Vec::new());
         window.double_click("Melody");
@@ -137,7 +137,7 @@ fn a_new_clip_gets_an_instrument_and_opens() {
     };
     let instrument = AudioCommand::SetTrackInstrument {
         track_id: 2,
-        instrument: Some(InstrumentRef::Synth),
+        instrument: Some(InstrumentKind::Synth),
     };
     assert_eq!(window.carry_out(), [instrument, add("MIDI 1")]);
     let clip = &window.app.view.arrangement.midi_clips[0];
@@ -156,7 +156,7 @@ fn a_new_clip_gets_an_instrument_and_opens() {
     assert!(!window.app.piano_roll.is_open());
     assert!(!window.shows("Double-click to add a note"));
     let track = window.app.view.arrangement.track(2).unwrap();
-    assert_eq!(track.instrument, Some(InstrumentRef::Synth));
+    assert_eq!(track.instrument, Some(InstrumentKind::Synth));
 }
 
 #[test]
@@ -549,7 +549,7 @@ fn the_mixer_shows_and_changes_the_instrument() {
         instrument,
     };
     let chosen = window.carry_out();
-    assert_eq!(chosen.last(), Some(&set(Some(InstrumentRef::Synth))));
+    assert_eq!(chosen.last(), Some(&set(Some(InstrumentKind::Synth))));
     // In both places.
     assert_eq!(window.places("Synth").len(), 2);
     // From now on, the chip opens the window of the instrument, where it can be changed.

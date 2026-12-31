@@ -13,7 +13,7 @@ use serde_derive::{Deserialize, Serialize};
 
 use crate::automation::AutomationLane;
 use crate::input::InputSource;
-use crate::instrument::{InstrumentRef, SynthParams};
+use crate::instrument::{InstrumentKind, InstrumentSettings, SamplerSettings, SynthParams};
 use crate::master::Master;
 use crate::midi::MidiClip;
 use crate::mixer::{Bus, Send, StripId};
@@ -59,11 +59,14 @@ pub struct Track {
     #[serde(default)]
     pub monitor: bool,
     /// What plays the MIDI clips of the track. Its sound goes through the plugin.
-    pub instrument: Option<InstrumentRef>,
-    /// What the user has set for the instrument. A new instrument begins with the defaults. These
-    /// are left out of project files.
+    pub instrument: Option<InstrumentKind>,
+    /// What the user has set for the synthesizer. A new instrument begins with the defaults. These
+    /// are left out of project files. The name of this field is older than all other instruments.
     #[serde(default, skip_serializing_if = "SynthParams::is_default")]
     pub instrument_params: SynthParams,
+    /// The same for the sampler, including its sample.
+    #[serde(default, skip_serializing_if = "SamplerSettings::is_default")]
+    pub sampler: SamplerSettings,
     pub plugin: Option<PluginRef>,
     /// To different buses, and at most
     /// [`MAX_SENDS_PER_TRACK`](crate::mixer::MAX_SENDS_PER_TRACK).
@@ -84,6 +87,7 @@ impl Track {
             monitor: false,
             instrument: None,
             instrument_params: SynthParams::default(),
+            sampler: SamplerSettings::default(),
             plugin: None,
             sends: Vec::new(),
         }
@@ -100,6 +104,32 @@ impl Track {
     pub fn set_pan(&mut self, pan: f32) {
         if pan.is_finite() {
             self.pan = pan.clamp(-1.0, 1.0);
+        }
+    }
+
+    /// Everything that the user has set for its instrument. `None` if it has none.
+    pub fn instrument_settings(&self) -> Option<InstrumentSettings> {
+        Some(match self.instrument? {
+            InstrumentKind::Synth => self.instrument_params.into(),
+            InstrumentKind::Sampler => self.sampler.clone().into(),
+        })
+    }
+
+    /// The value of a parameter of its instrument, or `None` if that has no such parameter.
+    pub fn instrument_param(&self, param_id: u32) -> Option<f64> {
+        match self.instrument? {
+            InstrumentKind::Synth => self.instrument_params.get(param_id),
+            InstrumentKind::Sampler => self.sampler.get(param_id),
+        }
+    }
+
+    /// Sets a parameter of its instrument to the nearest valid value. Returns `false` and changes
+    /// nothing if there is none, or if this is not a number.
+    pub fn set_instrument_param(&mut self, param_id: u32, value: f64) -> bool {
+        match self.instrument {
+            Some(InstrumentKind::Synth) => self.instrument_params.set(param_id, value),
+            Some(InstrumentKind::Sampler) => self.sampler.set(param_id, value),
+            None => false,
         }
     }
 
@@ -559,7 +589,7 @@ impl Arrangement {
     /// An instrument is there to be played, so a track without a source for its input gets MIDI
     /// together with it. When the instrument is taken away, there is nothing left that could play
     /// MIDI, so the track has no source again. If the user has chosen audio, that stays.
-    pub fn set_instrument(&mut self, track_id: u64, instrument: Option<InstrumentRef>) -> bool {
+    pub fn set_instrument(&mut self, track_id: u64, instrument: Option<InstrumentKind>) -> bool {
         let Some(track) = self.track_mut(track_id) else {
             return false;
         };
@@ -568,6 +598,7 @@ impl Arrangement {
         }
         track.instrument = instrument;
         track.instrument_params = SynthParams::default();
+        track.sampler = SamplerSettings::default();
         track.input_source = match (instrument, track.input_source) {
             (Some(_), InputSource::None) => InputSource::Midi,
             (None, InputSource::Midi) => InputSource::None,
@@ -895,7 +926,7 @@ mod tests {
 
     #[test]
     fn the_source_of_a_track_follows_its_instrument() {
-        let synth = Some(InstrumentRef::Synth);
+        let synth = Some(InstrumentKind::Synth);
         let mut arrangement = Arrangement::default();
         arrangement.add_track(1);
         let track = &arrangement.tracks[0];

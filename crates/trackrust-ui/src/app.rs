@@ -9,7 +9,7 @@ use trackrust_core::arrangement::{Arrangement, Track, samples_to_beats};
 use trackrust_core::edit::EditCommand;
 use trackrust_core::files::AppFolders;
 use trackrust_core::input::{InputDeviceInfo, InputStatus, estimated_latency_ms};
-use trackrust_core::instrument::InstrumentRef;
+use trackrust_core::instrument::InstrumentKind;
 use trackrust_core::message::{
     AudioCommand, AudioEvent, BackendKind, CommandSender, DeviceInfo, EventReceiver, Preferences,
     ProjectStatus, Telemetry, TelemetryReader,
@@ -415,7 +415,7 @@ impl TrackRustApp {
             Some(_) => None,
             None => Some(AudioCommand::SetTrackInstrument {
                 track_id,
-                instrument: Some(InstrumentRef::Synth),
+                instrument: Some(InstrumentKind::Synth),
             }),
         };
         let insert = AudioCommand::Edit(EditCommand::AddMidiClip {

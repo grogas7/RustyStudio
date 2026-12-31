@@ -2,7 +2,7 @@
 
 use trackrust_core::automation::AutomationTarget;
 use trackrust_core::instrument::synth::{ATTACK, CUTOFF, GAIN, WAVEFORM};
-use trackrust_core::instrument::{InstrumentRef, SynthParams, Waveform};
+use trackrust_core::instrument::{InstrumentKind, SynthParams, Waveform};
 
 use super::*;
 
@@ -25,7 +25,7 @@ impl Window {
     fn with_synths() -> Self {
         let mut window = Window::new();
         for track_id in [1, 2] {
-            let synth = Some(InstrumentRef::Synth);
+            let synth = Some(InstrumentKind::Synth);
             window.arrangement.set_instrument(track_id, synth);
         }
         window.report();
@@ -190,7 +190,7 @@ fn a_track_without_an_instrument_offers_a_choice() {
     window.click("TrackRust Synth");
     let choose = AudioCommand::SetTrackInstrument {
         track_id: 1,
-        instrument: Some(InstrumentRef::Synth),
+        instrument: Some(InstrumentKind::Synth),
     };
     assert_eq!(window.carry_out().last(), Some(&choose));
     window.open_instrument(1);

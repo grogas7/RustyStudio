@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 use egui::{Button, ComboBox, Grid, Id, LayerId, Order, Slider, Ui, Window, vec2};
 use trackrust_core::arrangement::Track;
 use trackrust_core::automation::AutomationTarget;
-use trackrust_core::instrument::{InstrumentParamInfo, InstrumentRef};
+use trackrust_core::instrument::{InstrumentKind, InstrumentParamInfo};
 use trackrust_core::message::AudioCommand;
 
 use crate::action::Action;
@@ -90,7 +90,7 @@ fn window_id(track_id: u64) -> Id {
 fn show_header(
     ui: &mut Ui,
     track: &Track,
-    instrument: InstrumentRef,
+    instrument: InstrumentKind,
     commands: &mut Vec<AudioCommand>,
 ) {
     ui.horizontal(|ui| {
@@ -123,9 +123,9 @@ fn show_header(
 /// Lists all instruments. Returns a command if the user chooses another one.
 pub(crate) fn choose_instrument(ui: &mut Ui, track: &Track) -> Option<AudioCommand> {
     let mut chosen = None;
-    let instruments = InstrumentRef::ALL.into_iter().map(Some);
+    let instruments = InstrumentKind::ALL.into_iter().map(Some);
     for option in [None].into_iter().chain(instruments) {
-        let name = option.map_or("No Instrument", InstrumentRef::name);
+        let name = option.map_or("No Instrument", InstrumentKind::name);
         let button = Button::new(name).selected(option == track.instrument);
         if ui.add(button).clicked() && option != track.instrument {
             chosen = Some(option);

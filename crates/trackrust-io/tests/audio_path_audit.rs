@@ -34,7 +34,7 @@ use std::path::Path;
 /// Everything that runs on the audio thread is in these files, starting from the callback in
 /// `engine.rs`, which `backend.rs` gives to the device. The two about MIDI also run on the thread of
 /// the MIDI driver, and the one about the audio input on that of the input device.
-const FILES: [&str; 23] = [
+const FILES: [&str; 25] = [
     "trackrust-io/src/audio/engine.rs",
     "trackrust-io/src/audio/backend.rs",
     "trackrust-io/src/audio/input.rs",
@@ -47,6 +47,8 @@ const FILES: [&str; 23] = [
     "trackrust-core/src/input.rs",
     "trackrust-core/src/arrangement.rs",
     "trackrust-core/src/instrument.rs",
+    "trackrust-core/src/instrument/ramp.rs",
+    "trackrust-core/src/instrument/sampler.rs",
     "trackrust-core/src/instrument/synth.rs",
     "trackrust-core/src/message.rs",
     "trackrust-core/src/midi.rs",
@@ -98,7 +100,7 @@ const FORBIDDEN: [&str; 30] = [
 
 /// The exceptions, with the reason why they are none. Each stands for all places in its file that
 /// contain this text.
-const ALLOWED: [(&str, &str, &str); 16] = [
+const ALLOWED: [(&str, &str, &str); 17] = [
     (
         "engine.rs",
         ".chunks_mut(MAX_BLOCK_FRAMES * self.channels)",
@@ -122,6 +124,7 @@ const ALLOWED: [(&str, &str, &str); 16] = [
     ),
     ("input.rs", ".chunks(scratch.len().max(1))", "at least 1"),
     ("synth.rs", ".chunks_mut(STRIDE)", "a constant"),
+    ("sampler.rs", ".chunks_mut(STRIDE)", "a constant"),
     ("plugin/mod.rs", ".chunks(size.max(1))", "at least 1"),
     (
         "clap.rs",

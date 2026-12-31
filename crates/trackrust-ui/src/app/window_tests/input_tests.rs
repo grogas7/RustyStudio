@@ -1,7 +1,7 @@
 //! The audio input: the settings of the device, and what tracks do with it.
 
 use trackrust_core::input::{InputDeviceInfo, InputSource, InputStatus, LatencyCompensation};
-use trackrust_core::instrument::InstrumentRef;
+use trackrust_core::instrument::InstrumentKind;
 
 use super::project_tests::TestFolder;
 use super::*;
@@ -232,7 +232,7 @@ fn an_instrument_makes_a_track_listen_to_midi() {
     assert!(!window.shows("MIDI"));
     window.app.send(vec![AudioCommand::SetTrackInstrument {
         track_id: 1,
-        instrument: Some(InstrumentRef::Synth),
+        instrument: Some(InstrumentKind::Synth),
     }]);
     window.frame(Vec::new());
     assert!(window.shows("MIDI"));

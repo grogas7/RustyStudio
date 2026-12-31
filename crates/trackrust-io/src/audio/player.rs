@@ -17,7 +17,9 @@ use trackrust_core::automation::AutomationTarget;
 use trackrust_core::edit::EditCommand;
 use trackrust_core::error::TrackRustError;
 use trackrust_core::input::{InputSource, InputStatus};
-use trackrust_core::instrument::{InstrumentControl, InstrumentProcessor, InstrumentRef};
+use trackrust_core::instrument::{
+    InstrumentControl, InstrumentKind, InstrumentProcessor, InstrumentSettings,
+};
 use trackrust_core::master::Master;
 use trackrust_core::message::{
     BackendKind, DeviceInfo, Preferences, Recorded, RtCommand, TelemetryWriter, midi_input_channel,
@@ -123,7 +125,8 @@ pub struct AudioInputChange {
 struct LoadedInstrument {
     /// Tells the instrument apart from others that were on the same track before.
     instance: u64,
-    kind: InstrumentRef,
+    /// What it was created with. Only the parameters can have changed since then.
+    settings: InstrumentSettings,
     /// Sends the values of its parameters to the audio thread.
     control: InstrumentControl,
     /// While it is not in a snapshot.
@@ -406,7 +409,7 @@ impl Player {
     pub fn set_instrument(
         &mut self,
         track_id: u64,
-        instrument: Option<InstrumentRef>,
+        instrument: Option<InstrumentKind>,
     ) -> Result<(), AudioError> {
         self.change_source(track_id, |player| {
             if player.arrangement.set_instrument(track_id, instrument) {
@@ -424,7 +427,7 @@ impl Player {
         let Some(track) = self.arrangement.track_mut(track_id) else {
             return;
         };
-        if track.instrument.is_some() && track.instrument_params.set(param_id, value) {
+        if track.set_instrument_param(param_id, value) {
             self.project.touch();
             self.arrangement_changed = true;
             self.send_instrument_params();
@@ -434,8 +437,9 @@ impl Player {
     /// Sends all values that the audio thread does not know yet.
     fn send_instrument_params(&mut self) {
         for (track_id, instrument) in &mut self.instruments {
-            if let Some(track) = self.arrangement.track(*track_id) {
-                instrument.control.send(&track.instrument_params);
+            let track = self.arrangement.track(*track_id);
+            if let Some(settings) = track.and_then(Track::instrument_settings) {
+                instrument.control.send(&settings);
             }
         }
     }
@@ -875,18 +879,22 @@ impl Player {
     ///
     /// If something has been removed from the mixer, this one still contains it, but lets it fade out. It has
     /// gone from the next one, which cannot be sent before the audio thread has begun with
-    /// this one.
+    /// this one. A track has room for a single instrument, so one that takes the place of another has to
+    /// wait for the next one as well.
     fn send_snapshot(&mut self) -> Result<(), SampleRateMismatch> {
         let sample_rate = self.engine.device_info().sample_rate;
         self.update_instruments(sample_rate);
         let arrangement = self.leaving.with_what_fades(&self.arrangement);
         let mut snapshot = ArrangementSnapshot::new(&arrangement, &self.samples, sample_rate)?;
-        for (track_id, instrument) in &mut self.instruments {
-            let processor = instrument.processor.take();
-            snapshot.set_instrument(*track_id, instrument.instance, processor, false);
-        }
         for (track_id, instance) in self.leaving.instruments() {
             snapshot.set_instrument(track_id, instance, None, true);
+        }
+        for (track_id, instrument) in &mut self.instruments {
+            if self.leaving.instruments().any(|(id, _)| id == *track_id) {
+                continue;
+            }
+            let processor = instrument.processor.take();
+            snapshot.set_instrument(*track_id, instrument.instance, processor, false);
         }
         for (strip, plugin) in self.plugins.iter_mut().chain(self.leaving.plugins_mut()) {
             snapshot.set_plugin(*strip, plugin.instance, plugin.processor.take());
@@ -903,9 +911,9 @@ impl Player {
     /// go of those that are not wanted any more.
     fn update_instruments(&mut self, sample_rate: u32) {
         let arrangement = &self.arrangement;
-        let wanted = |track_id: u64| arrangement.track(track_id)?.instrument;
+        let wanted = |track_id: u64| arrangement.track(track_id)?.instrument_settings();
         let is_gone = |track_id: &u64, instrument: &mut LoadedInstrument| {
-            wanted(*track_id) != Some(instrument.kind)
+            wanted(*track_id).is_none_or(|wanted| !wanted.is_same_sound(&instrument.settings))
         };
         for (track_id, instrument) in self.instruments.extract_if(.., is_gone) {
             // If its track is gone as well, there is nothing left that it could fade out in. If
@@ -915,14 +923,13 @@ impl Player {
             }
         }
         for track in &self.arrangement.tracks {
-            if let Some(kind) = track.instrument {
+            if let Some(settings) = track.instrument_settings() {
                 self.instruments.entry(track.id).or_insert_with(|| {
                     self.next_instance += 1;
-                    let params = &track.instrument_params;
-                    let (control, processor) = InstrumentProcessor::new(kind, params, sample_rate);
+                    let (control, processor) = InstrumentProcessor::new(&settings, sample_rate);
                     LoadedInstrument {
                         instance: self.next_instance - 1,
-                        kind,
+                        settings,
                         control,
                         processor: Some(processor),
                     }
@@ -2184,7 +2191,7 @@ mod tests {
         /// Gives a track the synthesizer, and arms it if that is wanted.
         fn add_synth(&mut self, track_id: u64, armed: bool) {
             self.player
-                .set_instrument(track_id, Some(InstrumentRef::Synth))
+                .set_instrument(track_id, Some(InstrumentKind::Synth))
                 .unwrap();
             self.player.arm_track(track_id, armed).unwrap();
             self.settle();
@@ -2677,7 +2684,7 @@ mod tests {
         fixture.player.set_instrument(1, None).unwrap();
         fixture
             .player
-            .set_instrument(1, Some(InstrumentRef::Synth))
+            .set_instrument(1, Some(InstrumentKind::Synth))
             .unwrap();
         assert!(params(&fixture).is_default());
         let targets = |fixture: &Fixture| -> Vec<AutomationTarget> {
@@ -2699,7 +2706,7 @@ mod tests {
         fixture.player.set_instrument_param(1, GAIN, 0.4);
         fixture
             .player
-            .set_instrument(1, Some(InstrumentRef::Synth))
+            .set_instrument(1, Some(InstrumentKind::Synth))
             .unwrap();
         assert_eq!(params(&fixture).gain, 0.4);
     }

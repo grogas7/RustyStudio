@@ -11,7 +11,7 @@ use egui::{
 use trackrust_core::arrangement::{MAX_GAIN, Track};
 use trackrust_core::automation::AutomationTarget;
 use trackrust_core::input::InputSource;
-use trackrust_core::instrument::InstrumentRef;
+use trackrust_core::instrument::InstrumentKind;
 use trackrust_core::message::AudioCommand;
 use trackrust_core::mixer::{MAX_DB, SILENCE_DB, StripId, db_to_gain, gain_to_db};
 use trackrust_core::plugin::{EditorState, PluginDescriptor};
@@ -448,7 +448,7 @@ pub(crate) fn instrument_chip(
     track: &Track,
     commands: &mut Vec<AudioCommand>,
 ) -> bool {
-    let name = track.instrument.map_or("None", InstrumentRef::name);
+    let name = track.instrument.map_or("None", InstrumentKind::name);
     let response = ui.interact(rect, id, Sense::click());
     response.widget_info(|| {
         let label = format!("Instrument of {}: {name}", track.name);
@@ -471,7 +471,7 @@ pub(crate) fn instrument_chip(
     let left = rect.left_center() + vec2(6.0, 0.0);
     painter.text(left, Align2::LEFT_CENTER, icon::NOTE, font.clone(), text);
     let left = left + vec2(12.0, 0.0);
-    let name = track.instrument.map_or("None", InstrumentRef::short_name);
+    let name = track.instrument.map_or("None", InstrumentKind::short_name);
     painter.text(left, Align2::LEFT_CENTER, name, font, text);
     if view.has_automated_instrument(track.id) {
         mark_automated(ui, rect);
