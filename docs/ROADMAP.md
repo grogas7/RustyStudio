@@ -274,7 +274,7 @@ Acceptance criteria: A project saved and reopened after an app restart comes bac
 
 M7 — Built-in Instruments (optional)
 
-Status: M7a complete (subtractive synth with parameters, instrument window, automation, saved settings). M7b is post-0.1, see there (WAV sampler, hosting of CLAP and VST3 instrument plugins)
+Status: M7a complete (subtractive synth with parameters, instrument window, automation, saved settings). M7b is next after 0.2.0, see below (WAV sampler, hosting of CLAP and VST3 instrument plugins)
 
 Depends on: M5
 

@@ -2,8 +2,8 @@
 
 [![License: GPL v3 or later](https://img.shields.io/badge/License-GPLv3%2B-blue.svg)](LICENSE)
 
-TrackRust is a free digital audio workstation (DAW) for Windows, written from scratch in Rust. A
-package for macOS follows later. It arranges audio and MIDI clips on a timeline, mixes them with
+TrackRust is a free digital audio workstation (DAW) for Windows, written from scratch in Rust. There
+is no package for macOS yet. It arranges audio and MIDI clips on a timeline, mixes them with
 effect plugins, buses and automation, records microphones and keyboards, and has a synthesizer of its own.
 
 ![The edit with audio and MIDI clips, automation, the mixer and the plugins panel](docs/images/edit.png)
@@ -49,8 +49,8 @@ To remove TrackRust, use **Settings**, **Apps** in Windows. Your settings stay i
 
 ### macOS
 
-There is no package for macOS yet. It follows later. Until then, see
-[Build from source](#macos-future-and-untested).
+There is no package for macOS yet. It has to wait until GitHub has machines with macOS to build it. Until
+then, see [Build from source](#macos-future-and-untested).
 
 ## Quick start
 
@@ -215,7 +215,8 @@ changing the tempo ends it.
 The recording becomes a clip on every track that was armed for audio when it began, together with one for
 every track that has recorded notes. Ctrl+Z removes all of them at once. The WAV file stays: in the folder
 `Recordings` next to the project, or in `%APPDATA%\TrackRust\recordings` if the project has never been
-saved. So save it first to have everything in one place.
+saved. So save it first to have everything in one place: recordings are not copied when the project is saved
+later, or somewhere else.
 
 **If recordings are late.** What you play arrives later than it was meant to. TrackRust leaves out as much at
 the beginning of a recording as **Input latency compensation** says in **Settings**, **Audio Devices**. *Auto*
@@ -274,9 +275,13 @@ project itself. After a crash, it offers this copy when it starts. The time can 
 
 The most important ones:
 
-- Audio is recorded in mono, from one input for all tracks, and not from ASIO drivers. There is no recording
-  in a loop, over a part of a clip, or in several takes.
-- There is no resampling. Files need the sample rate of the audio device.
+- Audio is recorded in mono, from one input for all tracks. The input always uses WASAPI, not an ASIO driver.
+  There is no recording in a loop, over a part of a clip, or in several takes.
+- The automatic compensation of the latency is often too small, see [Recording audio](#recording-audio).
+- There is no resampling. Files and the audio input need the sample rate of the output.
+- If the input and the output are different devices, their clocks drift apart, which may be heard as a click
+  every now and then.
+- Undoing a recording leaves its WAV file on the disk.
 - There are no instrument plugins and no sampler, and only one effect plugin per track.
 - A plugin that crashes takes TrackRust down with it.
 - The delay of plugins is shown, but not compensated.

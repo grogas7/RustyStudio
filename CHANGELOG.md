@@ -4,8 +4,8 @@ What has changed in each version of TrackRust, for its users.
 
 ## 0.2.0 (2026-12-30)
 
-TrackRust listens: microphones and instruments can be heard through tracks and recorded. The installer for
-Windows is available now, and the package for macOS follows later.
+TrackRust listens: microphones and instruments can be heard through tracks and recorded. There is an
+installer for Windows, but no package for macOS yet.
 
 ### New
 
@@ -35,6 +35,23 @@ Windows is available now, and the package for macOS follows later.
 - The record button says what is missing for audio as well.
 - No copy is saved in the background while recording. That happens right afterwards.
 - The loudspeaker of a track is dimmed while the track is silent, but is a button now.
+
+### What to know before you record
+
+- **The automatic latency compensation only estimates the buffers**, about 20 ms on our computer. USB headsets
+  and the shared mode of WASAPI can add about 70 to 80 ms more. Use *Manual* when recordings land late: on our
+  computer, the right value is about 98 ms.
+- One buffer of the input, about 10 ms, is kept in reserve to avoid gaps. It adds about 10 ms to the latency of
+  monitoring.
+- The input always uses WASAPI, also with an ASIO driver as the output, and needs the sample rate of the output.
+  There is no resampling.
+- Different devices for input and output drift apart, because nothing makes up for their different clocks.
+- There is no punch-in, no overdubbing, no loop recording, and there are no takes.
+- Recordings have the sample rate at which TrackRust runs. Undo leaves their files on the disk, and they are
+  not copied when the project is saved somewhere else.
+
+The full list is in
+[Known issues](https://github.com/grogas7/TrackRust/blob/main/docs/KNOWN_ISSUES.md).
 
 ## 0.1.1 (2026-12-30)
 

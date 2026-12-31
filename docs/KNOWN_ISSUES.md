@@ -1,7 +1,7 @@
 # Known issues and limitations of 0.2.0
 
-What does not work, or not in the way you may expect. Most of this is planned for later, see
-"Post-0.1" in the [roadmap](ROADMAP.md). Please report anything else as an
+What does not work, or not in the way you may expect. The [roadmap](ROADMAP.md) has what is planned for
+later. Please report anything else as an
 [issue](https://github.com/grogas7/TrackRust/issues).
 
 ## Installation
@@ -67,14 +67,14 @@ What does not work, or not in the way you may expect. Most of this is planned fo
 - **Recordings of a project that was never saved stay in a folder of TrackRust**
   (`%APPDATA%\TrackRust\recordings`), also when the project is saved later. They are not copied, and neither are
   others when a project is saved somewhere else.
-- Files have the sample rate that the device had. With a device that has another one, their clips are silent,
-  like all others.
+- Files have the sample rate at which TrackRust runs, which is that of the output. With an output that has
+  another one, their clips are silent, like all others.
 - A recording is kept in memory as well, which takes about 11 MB per minute at 48 kHz. A single file can be up to
   4 GB, which is six hours.
 - If TrackRust crashes while recording, the file is there up to the last second or so, but no clip refers to it.
 - Choosing another output ends the recording.
-- Two inputs or devices at the same time, and unplugging a microphone while recording, were only tested with
-  simulated devices.
+- Recording audio and MIDI at the same time, and unplugging a microphone while recording, were only tested
+  with simulated devices.
 
 ## Plugins
 
