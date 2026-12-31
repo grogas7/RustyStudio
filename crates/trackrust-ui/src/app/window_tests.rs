@@ -963,6 +963,51 @@ fn tracks_are_resized_live() {
     assert!(!window.app.view.can_undo);
 }
 
+/// The first button in the bar at the bottom plays or stops, whatever the engine does right now.
+#[test]
+fn one_button_plays_and_stops() {
+    let mut window = Window::new();
+    let button = window.record_button() - vec2(52.0 + 8.0, 0.0);
+    // Whether the button shows a triangle, and whether it shows a square on a green background.
+    let looks = |window: &Window| {
+        let is_here = |rect: &Rect| rect.contains(button) && rect.width() < 60.0;
+        let shows = |shapes: &[(Color32, Rect)], wanted| {
+            let mut shapes = shapes.iter();
+            shapes.any(|(color, rect)| *color == wanted && is_here(rect))
+        };
+        (
+            shows(&window.polygons, colors().green),
+            shows(&window.fills, colors().green) && shows(&window.fills, Color32::WHITE),
+        )
+    };
+    assert_eq!(looks(&window), (true, false));
+    window.click_at(button);
+    assert_eq!(window.carry_out(), [AudioCommand::Play]);
+    // Only once it really plays.
+    assert_eq!(looks(&window), (true, false));
+    window.playing(true);
+    window.frame(Vec::new());
+    assert_eq!(looks(&window), (false, true));
+    window.click_at(button);
+    assert_eq!(window.carry_out(), [AudioCommand::Stop]);
+    window.playing(false);
+    window.frame(Vec::new());
+    assert_eq!(looks(&window), (true, false));
+
+    // Pausing has its own button, two to the right, after which this one plays on.
+    window.playing(true);
+    window.frame(Vec::new());
+    window.click_at(button + vec2(2.0 * 60.0, 0.0));
+    assert_eq!(window.carry_out(), [AudioCommand::Pause]);
+    window.playing(false);
+    window.frame(Vec::new());
+    window.click_at(button);
+    assert_eq!(window.carry_out(), [AudioCommand::Play]);
+    // The one after that is for the loop, so there is no other one for stopping.
+    window.click_at(button + vec2(3.0 * 60.0, 0.0));
+    assert_eq!(window.carry_out(), [AudioCommand::SetLoop(true)]);
+}
+
 fn is_purple(color: Color32) -> bool {
     let [r, g, b, _] = color.to_array();
     b > r && r > g

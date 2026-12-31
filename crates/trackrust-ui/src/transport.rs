@@ -1,4 +1,4 @@
-//! The bar at the bottom: play, record, pause, stop, loop, tempo and position.
+//! The bar at the bottom: play or stop, record, pause, loop, tempo and position.
 
 use egui::{
     Align2, Area, Color32, DragValue, FontId, Frame, Id, Label, Margin, Order, Painter, Pos2, Rect,
@@ -59,23 +59,17 @@ pub(crate) fn show(
 ) {
     let telemetry = &view.telemetry;
     let spacing = ui.spacing().item_spacing.x;
-    let width = 5.0 * (BUTTON_WIDTH + spacing) + 12.0 + DISPLAY_WIDTH;
+    let width = 4.0 * (BUTTON_WIDTH + spacing) + 12.0 + DISPLAY_WIDTH;
     ui.horizontal_centered(|ui| {
         let room = ((ui.available_width() - width) / 2.0).max(0.0);
         ui.add_space(room);
         if telemetry.recording && room >= ELAPSED_WIDTH {
             show_elapsed(ui, telemetry.recorded_samples, telemetry.sample_rate);
         }
-        let playing = Some((telemetry.playing, colors().green));
-        if button(ui, "Play", icons::play, colors().green, playing).clicked() {
-            commands.push(AudioCommand::Play);
-        }
+        commands.extend(play_button(ui, telemetry.playing));
         commands.extend(record_button(ui, view, hint));
         if button(ui, "Pause", icons::pause, colors().text, None).clicked() {
             commands.push(AudioCommand::Pause);
-        }
-        if button(ui, "Stop", icons::stop, colors().text, None).clicked() {
-            commands.push(AudioCommand::Stop);
         }
         let looping = Some((telemetry.looping, colors().accent));
         if button(ui, "Loop", icons::repeat, colors().text, looping).clicked() {
@@ -85,6 +79,21 @@ pub(crate) fn show(
         ui.add_space(12.0);
         display(ui, view, commands);
     });
+}
+
+/// Starts playback, or stops it and goes back to the start. Which of them depends on what the engine
+/// does, so it is right as well if that was started in another way.
+fn play_button(ui: &mut Ui, playing: bool) -> Option<AudioCommand> {
+    let (name, icon, command, hint): (_, Icon, _, _) = if playing {
+        let hint = "Stops playback and any recording, and goes back to the start";
+        ("Stop", icons::stop, AudioCommand::Stop, hint)
+    } else {
+        let hint = "Plays from the playhead (Space plays and pauses)";
+        ("Play", icons::play, AudioCommand::Play, hint)
+    };
+    let state = Some((playing, colors().green));
+    let response = button(ui, name, icon, colors().green, state);
+    response.on_hover_text(hint).clicked().then_some(command)
 }
 
 /// How long the recording is so far. Takes no space, so that the buttons stay where they are.
