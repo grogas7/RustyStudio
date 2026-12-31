@@ -125,7 +125,7 @@ impl Action {
 }
 
 /// Every shortcut that works, for the settings page.
-pub(crate) const SHORTCUTS: [(&str, &str); 31] = [
+pub(crate) const SHORTCUTS: [(&str, &str); 32] = [
     ("Ctrl+N", "New project"),
     ("Ctrl+O", "Open a project"),
     ("Ctrl+S", "Save the project"),
@@ -164,7 +164,11 @@ pub(crate) const SHORTCUTS: [(&str, &str); 31] = [
     ("F5", "Zoom to fit"),
     ("Ctrl+wheel", "Zoom around the pointer"),
     ("Shift+wheel", "Scroll in time"),
-    ("Wheel", "Scroll through the tracks"),
+    (
+        "Wheel",
+        "Scroll through the tracks, or in time if all are in view",
+    ),
+    ("Middle button", "Drag to move the view of the timeline"),
     ("B", "Show or hide the browser"),
     ("M", "Show or hide the mixer"),
     ("V", "Show or hide the plugins"),

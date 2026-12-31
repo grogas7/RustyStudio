@@ -1027,3 +1027,136 @@ fn clips_can_be_moved_past_an_open_lane() {
     screen.drag((left, top - 20.0), (right, bottom + 20.0));
     assert_eq!(screen.selection(), [3]);
 }
+
+impl Screen {
+    /// Drags with the middle button, and leaves it pressed.
+    fn begin_pan(&mut self, from: (f32, f32), to: (f32, f32)) {
+        self.move_to(from);
+        self.button(PointerButton::Middle, true, from);
+        for step in 1..=4 {
+            let part = step as f32 / 4.0;
+            let x = egui::lerp(from.0..=to.0, part);
+            self.move_to((x, egui::lerp(from.1..=to.1, part)));
+        }
+    }
+
+    fn pan(&mut self, from: (f32, f32), to: (f32, f32)) {
+        self.begin_pan(from, to);
+        self.button(PointerButton::Middle, false, to);
+        self.time += 1.0;
+    }
+
+    /// Asserts that nothing has happened apart from scrolling.
+    #[track_caller]
+    fn assert_untouched(&mut self) {
+        assert!(self.commands.is_empty(), "{:?}", self.commands);
+        assert!(self.request.is_none() && self.selection().is_empty());
+        assert!(!self.timeline.is_dragging());
+        assert_eq!(self.timeline.editor.time_selection, None);
+        assert!(!self.history.can_undo());
+    }
+}
+
+#[test]
+fn dragging_with_the_middle_button_moves_the_view() {
+    let mut screen = Screen::with_clips();
+    for id in 5..=20 {
+        screen.view.arrangement.add_track(id);
+    }
+    screen.frame(Vec::new());
+    screen.request = None;
+    let limit = screen.timeline.rows.limit;
+    assert!(limit > 300.0);
+
+    // On a clip, along with the pointer in both directions.
+    screen.pan((700.0, 350.0), (700.0 - 10.0 * BEAT, 250.0));
+    assert!((screen.timeline.scroll - 10.0).abs() < 1e-3);
+    assert_eq!(screen.timeline.rows.offset, 100.0);
+    screen.assert_untouched();
+    // It has ended, so nothing follows the pointer any more.
+    screen.move_to((100.0, 100.0));
+    screen.move_to((900.0, 390.0));
+    assert!((screen.timeline.scroll - 10.0).abs() < 1e-3);
+    assert_eq!(screen.timeline.rows.offset, 100.0);
+
+    // Back again, from the ruler. It does not go on before the start.
+    screen.pan((300.0, 12.0), (300.0 + 4.0 * BEAT, 42.0));
+    assert!((screen.timeline.scroll - 6.0).abs() < 1e-3);
+    assert_eq!(screen.timeline.rows.offset, 70.0);
+    screen.pan((200.0, 200.0), (1_190.0, 399.0));
+    assert_eq!(
+        (screen.timeline.scroll, screen.timeline.rows.offset),
+        (0.0, 0.0)
+    );
+    // Nor beyond the last track.
+    for _ in 0..8 {
+        screen.pan((500.0, 380.0), (500.0, 130.0));
+    }
+    assert_eq!(screen.timeline.rows.offset, limit);
+    screen.assert_untouched();
+}
+
+#[test]
+fn moving_the_view_leaves_everything_else_alone() {
+    let mut screen = Screen::with_clips();
+    screen.request = None;
+    // A click without moving, on a clip, on an empty lane, and on the ruler.
+    for (x, y) in [at(2.0, 0), at(20.0, 3), (START + 3.0 * BEAT, 12.0)] {
+        screen.click_with(PointerButton::Middle, x, y);
+    }
+    // On a clip and its edge.
+    screen.pan(at(3.0, 0), at(3.0, 2));
+    screen.pan(at(8.0 - 3.0 / BEAT, 0), at(8.0, 0));
+    assert_eq!(screen.view(), (32.0, 0.0));
+    screen.assert_untouched();
+    assert_eq!(screen.clips(), [FIRST, SECOND, THIRD]);
+
+    // Not from the names and the controls.
+    screen.pan((40.0, 200.0), (10.0, 200.0));
+    screen.pan((1_060.0, 200.0), (700.0, 200.0));
+    assert_eq!(screen.timeline.scroll, 0.0);
+
+    // A drag with the other button goes on, and the view stays.
+    screen.press(at(3.0, 0), at(5.0, 1));
+    screen.begin_pan(at(5.0, 1), at(6.0, 1));
+    assert_eq!(screen.timeline.scroll, 0.0);
+    screen.button(PointerButton::Middle, false, at(6.0, 1));
+    screen.button(PointerButton::Primary, false, at(6.0, 1));
+    assert_eq!(screen.clips()[0], (1, 2, 3.0, 8.0));
+
+    // Following the playhead waits until the button is released.
+    screen.view.telemetry.playing = true;
+    screen.begin_pan(at(20.0, 3), at(8.0, 3));
+    assert!((screen.timeline.scroll - 12.0).abs() < 1e-3);
+    screen.button(PointerButton::Middle, false, at(8.0, 3));
+    screen.frame(Vec::new());
+    assert_eq!(screen.timeline.scroll, 0.0);
+}
+
+#[test]
+fn the_plain_wheel_scrolls_in_time_if_all_tracks_are_in_view() {
+    let mut screen = Screen::new(4);
+    assert_eq!(screen.timeline.rows.limit, 0.0);
+    for y in [12.0, 200.0] {
+        screen.wheel(500.0, y, -3.0, Modifiers::NONE);
+        assert!(screen.timeline.scroll > 0.5);
+        screen.wheel(500.0, y, 9.0, Modifiers::NONE);
+        assert_eq!(screen.view(), (32.0, 0.0));
+    }
+
+    // With more of them, the wheel scrolls through the tracks, over the ruler as well.
+    let mut screen = Screen::new(20);
+    screen.wheel(500.0, 12.0, -3.0, Modifiers::NONE);
+    let offset = screen.timeline.rows.offset;
+    assert!(offset > 20.0);
+    screen.wheel(500.0, 200.0, -3.0, Modifiers::NONE);
+    assert!((screen.timeline.rows.offset - 2.0 * offset).abs() < 1.0);
+    assert_eq!(screen.view(), (32.0, 0.0));
+    // The keys still mean the same.
+    screen.wheel(500.0, 200.0, -3.0, Modifiers::SHIFT);
+    assert!(screen.timeline.scroll > 0.5);
+    let (zoom, _) = screen.view();
+    screen.wheel(500.0, 200.0, 3.0, CTRL);
+    assert!(screen.view().0 > zoom);
+    assert!((screen.timeline.rows.offset - 2.0 * offset).abs() < 1.0);
+}

@@ -1,7 +1,8 @@
 //! The timeline: a ruler, a row for each track with its clips, and the playhead.
 //!
 //! Rows scroll vertically with egui's scroll area. Time scrolls and zooms on its own, because
-//! track names on the left and controls on the right have to stay where they are.
+//! track names on the left and controls on the right have to stay where they are. Dragging with the
+//! middle button of the mouse moves both at once, and never does anything else.
 //!
 //! This is where the pointer meets the clips. What it does to them is up to the
 //! [editor](crate::editor).
@@ -62,6 +63,12 @@ const PREVIEW_OPACITY: f32 = 0.7;
 const EMPTY_BARS_FIT: f64 = 8.0;
 const EMPTY_BARS_SCROLL: f64 = 64.0;
 
+/// How to get around, for the ruler and the scroll bar.
+const NAVIGATION: &str = "Wheel: scroll through the tracks, or in time if all of them are in view\n\
+    Shift+wheel: scroll in time\n\
+    Ctrl+wheel: zoom around the pointer\n\
+    Drag with the middle button: move the view";
+
 /// What the timeline asks for, apart from the commands.
 pub(crate) enum Request {
     SelectTrack(u64),
@@ -91,10 +98,38 @@ pub(crate) struct Timeline {
     scroll: f64,
     /// The width of the lanes when they were last drawn.
     width: f32,
+    rows: RowScroll,
+    /// Where the pointer was in the last frame, while the middle button moves the view.
+    pan: Option<Pos2>,
     /// Whether to keep the playhead in view while it moves.
     pub follow: bool,
     pub editor: Editor,
     pub automation: AutomationLanes,
+}
+
+/// How far the rows of the tracks are scrolled. That is up to the scroll area, unless the user does it
+/// somewhere else.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct RowScroll {
+    /// How much is out of view at the top, in points.
+    offset: f32,
+    /// The most that this can be. Zero if there is room for all rows.
+    limit: f32,
+    /// Whether the scroll area has yet to go to `offset`.
+    moved: bool,
+}
+
+impl RowScroll {
+    fn scroll_by(&mut self, distance: f32) {
+        let offset = (self.offset + distance).clamp(0.0, self.limit);
+        self.moved |= offset != self.offset;
+        self.offset = offset;
+    }
+
+    /// Whether any row is out of view.
+    fn is_possible(&self) -> bool {
+        self.limit > 0.5
+    }
 }
 
 impl Default for Timeline {
@@ -103,6 +138,8 @@ impl Default for Timeline {
             pixels_per_beat: 32.0,
             scroll: 0.0,
             width: 800.0,
+            rows: RowScroll::default(),
+            pan: None,
             follow: true,
             editor: Editor::default(),
             automation: AutomationLanes::default(),
@@ -212,8 +249,9 @@ impl Timeline {
         }
         let editor = &mut self.editor;
         let automation = &mut self.automation;
+        let scroll = &mut self.rows;
         let request = show_rows(
-            ui, &areas, &scale, view, selected, editor, automation, commands,
+            ui, &areas, &scale, scroll, view, selected, editor, automation, commands,
         );
         let (globals, lanes) = (areas.globals, areas.lanes);
         global_rows::show(ui, globals, lanes, &scale, view, automation, commands);
@@ -227,6 +265,9 @@ impl Timeline {
         paint_time_selection(ui, &areas, &scale, editor);
         paint_playhead(ui, &areas, scale.x(playhead));
         self.scroll_with_drag(ui, areas.lanes);
+        if self.pan.is_some() {
+            ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+        }
         ui.allocate_rect(rect, Sense::hover());
         request
     }
@@ -282,11 +323,11 @@ impl Timeline {
     }
 
     /// Turns the page when the playhead reaches the right edge, or if it is somewhere else
-    /// altogether. Not during a drag, which would lose its place.
+    /// altogether. Not during a drag, which would lose its place, or while the user moves the view.
     fn follow_playhead(&mut self, playhead: f64) {
         let visible = self.visible_beats();
         let page = self.scroll..self.scroll + visible * 0.95;
-        if !page.contains(&playhead) && !self.is_dragging() {
+        if !page.contains(&playhead) && !self.is_dragging() && self.pan.is_none() {
             self.scroll = (playhead - visible * 0.05).max(0.0);
         }
     }
@@ -333,7 +374,9 @@ impl Timeline {
     /// scroll in time. The keys + and - zoom as well.
     fn handle_input(&mut self, ui: &Ui, areas: &Areas, playhead: f64) {
         let lanes = Rect::from_x_y_ranges(areas.lanes, areas.ruler.top()..=areas.rows.bottom());
+        self.handle_pan(ui, lanes);
         self.handle_wheel(ui, lanes);
+        self.handle_plain_wheel(ui, lanes, areas.rows);
         if keys_are_free(ui) {
             let pressed =
                 |keys: &[Key]| ui.input(|input| keys.iter().any(|key| input.key_pressed(*key)));
@@ -344,6 +387,54 @@ impl Timeline {
                 self.zoom_by(1.0 / ZOOM_STEP, self.zoom_center(playhead));
             }
         }
+    }
+
+    /// Moves the view along with the pointer while the middle button is down, if that was pressed over
+    /// `lanes`. What is there does not notice: it only cares about the other buttons.
+    fn handle_pan(&mut self, ui: &Ui, lanes: Rect) {
+        const BUTTON: PointerButton = PointerButton::Middle;
+        let (pressed, down, pointer) = ui.input(|input| {
+            let pointer = &input.pointer;
+            (
+                pointer.button_pressed(BUTTON),
+                pointer.button_down(BUTTON),
+                pointer.latest_pos(),
+            )
+        });
+        if pressed && !self.is_dragging() && ui.rect_contains_pointer(lanes) {
+            // The pointer may have moved on since then.
+            let pressed_at = ui.input(|input| {
+                input.events.iter().find_map(|event| match event {
+                    Event::PointerButton { pos, button, .. } if *button == BUTTON => Some(*pos),
+                    _ => None,
+                })
+            });
+            self.pan = pressed_at.or(pointer);
+        }
+        if let (Some(last), Some(pointer)) = (self.pan, pointer) {
+            let moved = pointer - last;
+            self.scroll = (self.scroll - f64::from(moved.x) / self.pixels_per_beat).max(0.0);
+            self.rows.scroll_by(-moved.y);
+        }
+        self.pan = pointer.filter(|_| down && self.pan.is_some());
+    }
+
+    /// The wheel without any key goes through the tracks. The scroll area does that by itself while the
+    /// pointer is over the `rows`. If all of them are in view, the wheel scrolls in time.
+    fn handle_plain_wheel(&mut self, ui: &Ui, lanes: Rect, rows: Rect) {
+        if !ui.rect_contains_pointer(lanes) {
+            return;
+        }
+        let scroll = ui.input(|input| input.smooth_scroll_delta().y);
+        if scroll == 0.0 {
+            return;
+        }
+        if !self.rows.is_possible() {
+            self.scroll = (self.scroll - f64::from(scroll) / self.pixels_per_beat).max(0.0);
+        } else if !ui.rect_contains_pointer(rows) {
+            self.rows.scroll_by(-scroll);
+        }
+        ui.ctx().request_repaint();
     }
 
     /// Zooms and scrolls in time while the pointer is over `lanes`.
@@ -403,6 +494,7 @@ impl Timeline {
         };
         ui.painter().rect_filled(rect, 3.0, colors().background);
         ui.painter().rect_filled(thumb, 3.0, color);
+        response.on_hover_text(NAVIGATION);
     }
 }
 
@@ -533,7 +625,11 @@ fn show_ruler(
         editor.time_selection = editor.time_selection.filter(inside);
         return Some(beat);
     }
-    response.on_hover_cursor(CursorIcon::PointingHand);
+    response
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text(format!(
+            "Click: move the playhead\nDrag: select time\n{NAVIGATION}"
+        ));
     None
 }
 
@@ -623,6 +719,7 @@ fn show_rows(
     ui: &mut Ui,
     areas: &Areas,
     scale: &Scale,
+    scroll: &mut RowScroll,
     view: &ViewState,
     selected: Option<u64>,
     editor: &mut Editor,
@@ -634,7 +731,11 @@ fn show_rows(
     ui.scope_builder(UiBuilder::new().max_rect(areas.rows), |ui| {
         ui.set_clip_rect(areas.rows.intersect(ui.clip_rect()));
         ui.spacing_mut().item_spacing.y = ROW_SPACING;
-        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+        let mut area = ScrollArea::vertical().auto_shrink(false);
+        if std::mem::take(&mut scroll.moved) {
+            area = area.vertical_scroll_offset(scroll.offset);
+        }
+        let shown = area.show(ui, |ui| {
             let arrangement = &view.arrangement;
             let tracks = arrangement.tracks.iter();
             let open = tracks.map(|track| automation.is_open(Some(StripId::Track(track.id))));
@@ -683,6 +784,8 @@ fn show_rows(
             }
             show_drag(ui, areas.rows, &rows, view, editor, commands);
         });
+        scroll.offset = shown.state.clamped_offset().y;
+        scroll.limit = (shown.content_size.y - shown.inner_rect.height()).max(0.0);
     });
     request
 }
