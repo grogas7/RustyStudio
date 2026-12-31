@@ -525,6 +525,7 @@ impl TrackRustApp {
                 StripId::Bus(bus_id) => AudioCommand::ClearBusPlugin { bus_id },
             }),
             Action::ImportWav => return Some(Dialog::ImportWav),
+            Action::LoadSample(track_id) => return Some(Dialog::LoadSample(track_id)),
             Action::OpenTab(Tab::Projects) => self.view.settings.prune_recent(),
             // Only change the window.
             Action::ShowAbout | Action::OpenTab(_) | Action::CloseEdit | Action::Toggle(_) => {}
@@ -658,16 +659,21 @@ impl TrackRustApp {
 
     /// Goes on after a dialog. `path` is what the user has chosen, if anything.
     fn file_chosen(&mut self, dialog: Dialog, path: Option<PathBuf>) {
-        if dialog == Dialog::ImportWav {
-            let command = path.and_then(|path| self.import(path));
-            self.send(command.into_iter().collect());
-            return;
-        }
-        match self.projects.file_chosen(dialog, path) {
-            // Carried out with the next frame.
-            Ok(step) => self.steps.extend(step),
-            Err(error) => self.view.error = Some(error),
-        }
+        let command = match dialog {
+            Dialog::ImportWav => path.and_then(|path| self.import(path)),
+            Dialog::LoadSample(track_id) => {
+                path.map(|path| AudioCommand::LoadSample { track_id, path })
+            }
+            Dialog::OpenProject | Dialog::SaveProject => {
+                match self.projects.file_chosen(dialog, path) {
+                    // Carried out with the next frame.
+                    Ok(step) => self.steps.extend(step),
+                    Err(error) => self.view.error = Some(error),
+                }
+                return;
+            }
+        };
+        self.send(command.into_iter().collect());
     }
 
     /// Saves the settings if they have changed, and tells the control thread what it needs to know.
@@ -963,7 +969,7 @@ impl ViewState {
                 value,
             } => {
                 if let Some(track) = arrangement.track_mut(track_id) {
-                    track.instrument_params.set(param_id, value);
+                    track.set_instrument_param(param_id, value);
                 }
             }
             AudioCommand::SetMasterGain(gain) => arrangement.master.set_gain(gain),
@@ -1096,7 +1102,9 @@ impl eframe::App for TrackRustApp {
             }
         };
         let path = match wanted {
-            Dialog::ImportWav => dialog.add_filter("WAV audio", &["wav"]).pick_file(),
+            Dialog::ImportWav | Dialog::LoadSample(_) => {
+                dialog.add_filter("WAV audio", &["wav"]).pick_file()
+            }
             Dialog::OpenProject => projects(dialog).pick_file(),
             Dialog::SaveProject => {
                 let name = format!("{}.{PROJECT_EXTENSION}", self.projects.status.name());

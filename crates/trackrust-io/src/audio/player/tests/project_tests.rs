@@ -32,7 +32,7 @@ impl TestFolder {
     }
 
     /// Writes a second of a rising line.
-    fn wav(&self, name: &str, sample_rate: u32) -> PathBuf {
+    pub fn wav(&self, name: &str, sample_rate: u32) -> PathBuf {
         let path = self.file(name);
         let spec = hound::WavSpec {
             channels: 1,

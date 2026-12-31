@@ -129,6 +129,16 @@ pub enum AudioCommand {
         param_id: u32,
         value: f64,
     },
+    /// Loads a WAV file into the sampler of a track. Any sample rate will do. Not an edit either, like
+    /// the choice of the instrument.
+    LoadSample {
+        track_id: u64,
+        path: PathBuf,
+    },
+    /// Takes the sample out again.
+    ClearSample {
+        track_id: u64,
+    },
     /// How loud the sum of all tracks is. Not an edit, like the settings of a track.
     SetMasterGain(f32),
     /// Turns the limiter of the master on or off.
@@ -252,6 +262,8 @@ impl AudioCommand {
             | Self::SetTrackMonitor { .. }
             | Self::SetTrackInstrument { .. }
             | Self::SetInstrumentParam { .. }
+            | Self::LoadSample { .. }
+            | Self::ClearSample { .. }
             | Self::SetMasterGain(_)
             | Self::SetLimiter(_)
             | Self::AddBus { .. }
@@ -344,6 +356,8 @@ impl AudioCommand {
             | Self::SetTrackMonitor { .. }
             | Self::SetTrackInstrument { .. }
             | Self::SetInstrumentParam { .. }
+            | Self::LoadSample { .. }
+            | Self::ClearSample { .. }
             | Self::SetMasterGain(_)
             | Self::SetLimiter(_)
             | Self::AddBus { .. }
@@ -868,6 +882,11 @@ mod tests {
                 track_id: 1,
                 instrument: Some(InstrumentKind::Synth),
             },
+            AudioCommand::LoadSample {
+                track_id: 1,
+                path: "kick.wav".into(),
+            },
+            AudioCommand::ClearSample { track_id: 1 },
             AudioCommand::SetMasterGain(0.5),
             AudioCommand::SetLimiter(true),
             AudioCommand::ScanPlugins,

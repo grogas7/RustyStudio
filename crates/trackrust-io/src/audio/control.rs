@@ -456,6 +456,11 @@ impl Control {
                 self.player.set_instrument_param(track_id, param_id, value);
                 Ok(())
             }
+            AudioCommand::LoadSample { track_id, path } => self.player.load_sample(track_id, &path),
+            AudioCommand::ClearSample { track_id } => {
+                self.player.clear_sample(track_id);
+                Ok(())
+            }
             AudioCommand::StartRecord => self.player.start_recording(),
             AudioCommand::SetMidiInputPort { port } => {
                 let result = self.player.select_midi_input(port.as_deref());
@@ -1083,6 +1088,11 @@ mod tests {
                 param_id: 0,
                 value: 1.0,
             },
+            AudioCommand::LoadSample {
+                track_id: NOBODY,
+                path: folder.join("missing.wav"),
+            },
+            AudioCommand::ClearSample { track_id: 1 },
             AudioCommand::SetBusGain {
                 bus_id: 1,
                 gain_db: f32::NAN,

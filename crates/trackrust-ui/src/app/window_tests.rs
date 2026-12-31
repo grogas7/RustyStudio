@@ -374,7 +374,7 @@ impl Window {
                     value,
                 } => {
                     let track = arrangement.track_mut(*track_id).unwrap();
-                    assert!(track.instrument_params.set(*param_id, *value));
+                    assert!(track.set_instrument_param(*param_id, *value));
                 }
                 AudioCommand::RemoveBus { bus_id } => {
                     arrangement.remove_bus(*bus_id).unwrap();
@@ -941,3 +941,4 @@ mod midi_tests;
 mod mixer_tests;
 mod plugin_tests;
 mod project_tests;
+mod sampler_tests;

@@ -8,7 +8,7 @@ use crate::automation::{AutomationLane, AutomationPoint, AutomationTarget};
 use crate::files::tests::TestFolder;
 use crate::input::InputSource;
 use crate::instrument::synth::CUTOFF;
-use crate::instrument::{InstrumentKind, Waveform};
+use crate::instrument::{InstrumentKind, Sample, SampleAudio, Waveform};
 use crate::midi::MidiClip;
 use crate::mixer::Send;
 use crate::plugin::{PluginDescriptor, PluginFormat};
@@ -239,6 +239,101 @@ fn audio_in_the_folder_of_the_project_moves_along() {
     fs::rename(&new, &old).unwrap();
     let loaded = Project::load(&old.join("song.trackrust")).unwrap();
     assert_eq!(loaded.arrangement.clips[0].source_path, outside);
+}
+
+/// A project with a sampler on the second track.
+fn with_sampler(sample: PathBuf) -> Project {
+    let mut arrangement = arrangement("a.wav".into());
+    assert!(arrangement.set_instrument(5, Some(InstrumentKind::Sampler)));
+    let audio = SampleAudio {
+        frames: vec![[0.5; 2]; 100],
+        sample_rate: 44_100,
+        channels: 1,
+    };
+    arrangement.tracks[1].sampler = SamplerSettings {
+        gain: 0.25,
+        root_note: 48,
+        release: 0.3,
+        sample: Some(Sample {
+            path: sample,
+            audio: Some(Arc::new(audio)),
+        }),
+    };
+    Project::new(arrangement)
+}
+
+#[test]
+fn a_sampler_is_saved_with_the_path_of_its_sample() {
+    let folder = TestFolder::new("sampler");
+    let (old, new) = (folder.0.join("old"), folder.0.join("new"));
+    fs::create_dir_all(&old).unwrap();
+    let project = with_sampler(old.join("samples").join("kick.wav"));
+    project.save(&old.join("song.trackrust")).unwrap();
+    let text = fs::read_to_string(old.join("song.trackrust")).unwrap();
+    assert!(text.contains("instrument: Some(Sampler)"), "{text}");
+    // In the folder of the project, like the audio of clips. The audio itself is not in there.
+    assert!(text.contains("\"samples/kick.wav\""), "{text}");
+    assert!(!text.contains("44100"), "{text}");
+
+    fs::rename(&old, &new).unwrap();
+    let loaded = Project::load(&new.join("song.trackrust")).unwrap();
+    let track = &loaded.arrangement.tracks[1];
+    assert_eq!(track.instrument, Some(InstrumentKind::Sampler));
+    let expected = SamplerSettings {
+        sample: Some(Sample {
+            path: new.join("samples").join("kick.wav"),
+            audio: None,
+        }),
+        ..project.arrangement.tracks[1].sampler.clone()
+    };
+    assert_eq!(track.sampler, expected);
+    assert!(track.sampler.sample.as_ref().unwrap().is_missing());
+
+    // Somewhere else, the whole path is saved.
+    let outside = folder.0.join("samples").join("kick.wav");
+    let file = new.join("song.trackrust");
+    with_sampler(outside.clone()).save(&file).unwrap();
+    let loaded = Project::load(&file).unwrap();
+    let sample = loaded.arrangement.tracks[1].sampler.sample.as_ref();
+    assert_eq!(sample.unwrap().path, outside);
+}
+
+#[test]
+fn the_settings_of_a_sampler_are_checked() {
+    let text = to_ron(&with_sampler("kick.wav".into())).unwrap();
+    let with = |old: &str, new: &str| {
+        assert_eq!(text.matches(old).count(), 1, "{old}");
+        let project = Project::parse(&text.replace(old, new));
+        project.map(|project| project.arrangement.tracks[1].sampler.clone())
+    };
+    assert_eq!(with("gain: 0.25", "gain: 9.0").unwrap().gain, 1.0);
+    assert_eq!(
+        with("root_note: 48", "root_note: 200").unwrap().root_note,
+        127
+    );
+    assert_eq!(
+        with("release: 0.3", "release: -1.0").unwrap().release,
+        0.001
+    );
+    // What is left out is the default.
+    assert_eq!(with("root_note: 48,", "").unwrap().root_note, 60);
+    assert!(matches!(
+        with("gain: 0.25", "gain: NaN"),
+        Err(ProjectError::Damaged(_))
+    ));
+    // Without a sampler, there is nothing about it in the file.
+    assert!(!super::tests::text().contains("sampler"));
+}
+
+/// Another kind is only another name, which this version does not know. It has to say so, and not
+/// open the project without the instrument.
+#[test]
+fn unknown_instruments_are_refused() {
+    let unknown = with("Some(TestSynth)", "Some(SomethingNew)");
+    assert!(
+        matches!(unknown, Err(ProjectError::Damaged(_))),
+        "{unknown:?}"
+    );
 }
 
 #[test]

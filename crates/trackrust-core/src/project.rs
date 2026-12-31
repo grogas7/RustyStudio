@@ -20,7 +20,8 @@
 //! Everything that only matters while the program runs: audio and its peaks, what is selected or
 //! open, the history, and the settings of the program. Audio files are only referred to. If they
 //! are in the folder of the project or below it, their paths are relative to it, so that the
-//! folder can be moved or copied as a whole. All other paths are absolute, also those of plugins.
+//! folder can be moved or copied as a whole. That includes the samples of instruments. All other
+//! paths are absolute, also those of plugins.
 //!
 //! A project does not say which sample rate the device should have. As there is no resampling
 //! yet, a clip can only be played if the device has the sample rate of its file, just like when
@@ -35,13 +36,15 @@
 //! Something new does not need another version as long as a file without it still means the same.
 //! That is why the settings of instruments, which version 1 did not have at first, are only
 //! written if they are different from their defaults: without them, an instrument sounds as it
-//! always has. The sources of tracks for their input are always written, because a file without them
+//! always has. The same goes for another kind of instrument, such as the sampler, which older versions
+//! of the program do not know: they cannot misunderstand such a file, because they refuse to read it.
+//! The sources of tracks for their input are always written, because a file without them
 //! is from a time when armed tracks and those with an instrument listened to MIDI.
 
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::hash::Hash;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
@@ -51,7 +54,7 @@ use crate::arrangement::{Arrangement, Clip, ClipRef, MAX_BPM, MIN_BPM};
 use crate::automation::{MAX_AUTOMATION_LANES, MAX_POINTS_PER_LANE};
 use crate::files::{path_inside, to_ron, unix_time, without_mark, write_atomically};
 use crate::input::InputSource;
-use crate::instrument::SynthParams;
+use crate::instrument::{SamplerSettings, SynthParams};
 use crate::midi::{MAX_NOTES_PER_CLIP, MidiNote};
 use crate::mixer::{MAX_BUSES, MAX_SENDS_PER_TRACK, MAX_SENDS_TOTAL, MAX_TRACKS, StripId};
 use crate::plugin::{PluginState, PluginStateData};
@@ -158,11 +161,11 @@ impl Project {
             clip.source_id = *sources.entry(clip.source_id).or_insert(next);
         }
         if let Some(folder) = path.parent() {
-            for clip in &mut project.arrangement.clips {
-                if let Some(inside) = path_inside(&clip.source_path, folder) {
+            for path in audio_paths(&mut project.arrangement) {
+                if let Some(inside) = path_inside(path, folder) {
                     // Slashes work everywhere.
                     let parts = inside.iter().map(|part| part.to_string_lossy());
-                    clip.source_path = parts.collect::<Vec<_>>().join("/").into();
+                    *path = parts.collect::<Vec<_>>().join("/").into();
                 }
             }
         }
@@ -177,10 +180,9 @@ impl Project {
         let text = std::str::from_utf8(&bytes).map_err(|_| ProjectError::NotAProject)?;
         let mut project = Self::parse(without_mark(text))?;
         if let Some(folder) = path.parent() {
-            for clip in &mut project.arrangement.clips {
+            for path in audio_paths(&mut project.arrangement) {
                 // Leaves absolute paths as they are.
-                let path = folder.join(&clip.source_path);
-                clip.source_path = path.components().collect();
+                *path = folder.join(&*path).components().collect();
             }
         }
         Ok(project)
@@ -195,6 +197,15 @@ impl Project {
     pub fn plugin_state(&self, strip: StripId) -> Option<&SavedPluginState> {
         self.plugin_states.iter().find(|saved| saved.strip == strip)
     }
+}
+
+/// The paths of all audio files: those of clips, and the samples of instruments.
+fn audio_paths(arrangement: &mut Arrangement) -> impl Iterator<Item = &mut PathBuf> {
+    let clips = arrangement.clips.iter_mut();
+    let clips = clips.map(|clip| &mut clip.source_path);
+    let samples = arrangement.tracks.iter_mut();
+    let samples = samples.filter_map(|track| Some(&mut track.sampler.sample.as_mut()?.path));
+    clips.chain(samples)
 }
 
 fn io_error(path: &Path, error: &std::io::Error) -> ProjectError {
@@ -291,6 +302,12 @@ fn tidy(arrangement: &mut Arrangement) -> Result<(), String> {
             let value = params.get(info.id).unwrap_or(info.default);
             check(!value.is_nan(), "an instrument")?;
             track.instrument_params.set(info.id, value);
+        }
+        let sampler = &mut track.sampler;
+        for info in SamplerSettings::INFO {
+            let value = sampler.get(info.id).unwrap_or(info.default);
+            check(!value.is_nan(), "an instrument")?;
+            sampler.set(info.id, value);
         }
         check(track.gain.is_finite() && track.pan.is_finite(), "a track")?;
         for send in &mut track.sends {

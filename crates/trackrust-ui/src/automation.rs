@@ -17,6 +17,7 @@ use egui::{
 use trackrust_core::arrangement::Arrangement;
 use trackrust_core::automation::{AutomationLane, AutomationPoint, AutomationTarget};
 use trackrust_core::edit::EditCommand;
+use trackrust_core::instrument::InstrumentKind;
 use trackrust_core::message::AudioCommand;
 use trackrust_core::mixer::{StripId, gain_to_db};
 use trackrust_core::plugin::ParamInfo;
@@ -530,7 +531,7 @@ impl ViewState {
             }
             AutomationTarget::InstrumentParam { track_id, param_id } => {
                 let track = arrangement.track(track_id)?;
-                track.instrument_params.get(param_id)?
+                track.instrument_param(param_id)?
             }
         })
     }
@@ -548,7 +549,7 @@ impl ViewState {
             return Some(ParamRange {
                 min,
                 max,
-                stepped: info.is_some_and(|info| !info.choices.is_empty()),
+                stepped: info.is_some_and(|info| info.stepped),
                 logarithmic: info.is_some_and(|info| info.logarithmic),
             });
         }
@@ -580,9 +581,11 @@ impl ViewState {
                 }
             }
             // Tracks have a gain as well.
-            AutomationTarget::InstrumentParam { .. } => {
-                let name = target.instrument_param().map(|info| info.name);
-                format!("Synth {}", name.unwrap_or_default())
+            AutomationTarget::InstrumentParam { param_id, .. } => {
+                match InstrumentKind::of_param(param_id) {
+                    Some((kind, info)) => format!("{} {}", kind.short_name(), info.name),
+                    None => format!("Parameter {param_id}"),
+                }
             }
         }
     }

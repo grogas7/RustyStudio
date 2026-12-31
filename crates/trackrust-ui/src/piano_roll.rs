@@ -801,12 +801,17 @@ fn is_black(pitch: u8) -> bool {
 }
 
 /// Such as `C4`, which is the pitch 60.
-fn pitch_name(pitch: u8) -> String {
+pub(crate) fn pitch_name(pitch: u8) -> String {
     const NAMES: [&str; 12] = [
         "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
     ];
     let octave = i16::from(pitch) / 12 - 1;
     format!("{}{octave}", NAMES[usize::from(pitch % 12)])
+}
+
+/// The pitch with a name such as `C4` or `f#2`.
+pub(crate) fn pitch_of(name: &str) -> Option<u8> {
+    (0..=MAX_PITCH).find(|pitch| pitch_name(*pitch).eq_ignore_ascii_case(name))
 }
 
 /// A number of beats with at most three decimals.

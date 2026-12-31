@@ -8,15 +8,19 @@
 
 use std::collections::BTreeSet;
 
-use egui::{Button, ComboBox, Grid, Id, LayerId, Order, Slider, Ui, Window, vec2};
+use egui::{
+    Align, Button, ComboBox, Grid, Id, Label, LayerId, Layout, Order, Slider, Ui, Window, vec2,
+};
 use trackrust_core::arrangement::Track;
 use trackrust_core::automation::AutomationTarget;
-use trackrust_core::instrument::{InstrumentKind, InstrumentParamInfo};
+use trackrust_core::instrument::{InstrumentKind, InstrumentParamInfo, Sample};
 use trackrust_core::message::AudioCommand;
 
 use crate::action::Action;
 use crate::app::ViewState;
 use crate::automation::automation_button;
+use crate::piano_roll::{pitch_name, pitch_of};
+use crate::theme::colors;
 
 /// Where the first window opens: above the panel on the left, so that the clips and the automation
 /// of the track can still be seen. The entry for saving is right above it.
@@ -71,6 +75,10 @@ impl InstrumentPanels {
                 .show(ui.ctx(), |ui| {
                     show_header(ui, track, instrument, commands);
                     ui.separator();
+                    if instrument == InstrumentKind::Sampler {
+                        show_sample(ui, track, actions, commands);
+                        ui.separator();
+                    }
                     Grid::new("parameters").num_columns(3).show(ui, |ui| {
                         for info in instrument.params() {
                             show_param(ui, view, track, info, actions, commands);
@@ -102,15 +110,14 @@ fn show_header(
             })
             .response
             .accessible_name("Instrument");
-        let params = &track.instrument_params;
+        let changed = instrument.params().iter();
+        let changed = changed.filter(|info| track.instrument_param(info.id) != Some(info.default));
         let button = Button::new("Reset to defaults");
         if ui
-            .add_enabled(!params.is_default(), button)
+            .add_enabled(changed.clone().next().is_some(), button)
             .on_hover_text("Cannot be undone")
             .clicked()
         {
-            let changed = instrument.params().iter();
-            let changed = changed.filter(|info| params.get(info.id) != Some(info.default));
             commands.extend(changed.map(|info| AudioCommand::SetInstrumentParam {
                 track_id: track.id,
                 param_id: info.id,
@@ -118,6 +125,57 @@ fn show_header(
             }));
         }
     });
+}
+
+/// The file that a sampler plays, and buttons to choose another one or none.
+fn show_sample(
+    ui: &mut Ui,
+    track: &Track,
+    actions: &mut Vec<Action>,
+    commands: &mut Vec<AudioCommand>,
+) {
+    let sample = track.sampler.sample.as_ref();
+    ui.horizontal(|ui| {
+        let hint = "Choose a WAV file. Cannot be undone";
+        if ui.button("Load sample…").on_hover_text(hint).clicked() {
+            actions.push(Action::LoadSample(track.id));
+        }
+        let Some(sample) = sample else {
+            ui.weak("No sample loaded");
+            return;
+        };
+        let clear = Button::new("Clear");
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if ui
+                .add(clear)
+                .on_hover_text("Take the sample out. Cannot be undone")
+                .clicked()
+            {
+                commands.push(AudioCommand::ClearSample { track_id: track.id });
+            }
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                let path = sample.path.display();
+                let about = match &sample.audio {
+                    Some(audio) => {
+                        let channels = match audio.channels {
+                            1 => "mono".into(),
+                            2 => "stereo".into(),
+                            channels => format!("{channels} channels mixed to one"),
+                        };
+                        let (rate, seconds) = (audio.sample_rate, audio.seconds());
+                        format!("{path}\n{channels}, {rate} Hz, {seconds:.2} s")
+                    }
+                    None => path.to_string(),
+                };
+                ui.add(Label::new(sample.name()).truncate())
+                    .on_hover_text(about);
+            });
+        });
+    });
+    if sample.is_some_and(Sample::is_missing) {
+        let text = "The sample is missing, so this track is silent. Load it again.";
+        ui.colored_label(colors().red, text);
+    }
 }
 
 /// Lists all instruments. Returns a command if the user chooses another one.
@@ -151,7 +209,7 @@ fn show_param(
     };
     automation_button(ui, view, target, info.name, actions);
     ui.label(info.name);
-    let manual = track.instrument_params.get(info.id);
+    let manual = track.instrument_param(info.id);
     // What automation does is only shown. The value set by hand returns.
     let shown = view.automated_value(target).or(manual);
     let old = info.limited(shown.unwrap_or(info.default));
@@ -162,6 +220,7 @@ fn show_param(
         let slider = Slider::new(&mut value, info.min..=info.max)
             .logarithmic(info.logarithmic)
             .smallest_positive(info.min.max(0.001))
+            .step_by(if info.stepped { 1.0 } else { 0.0 })
             .custom_formatter(|value, _| format(info, value))
             .custom_parser(|text| parse(info, text));
         ui.add(slider).accessible_name(info.name);
@@ -203,6 +262,7 @@ pub(crate) fn format(info: &InstrumentParamInfo, value: f64) -> String {
         return info.choices.get(index).copied().unwrap_or_default().into();
     }
     match info.unit {
+        "note" => pitch_name(info.limited(value) as u8),
         "s" if value < 0.01 => format!("{:.1} ms", value * 1_000.0),
         "s" if value < 1.0 => format!("{:.0} ms", value * 1_000.0),
         "Hz" if value >= 1_000.0 => format!("{:.2} kHz", value / 1_000.0),
@@ -215,6 +275,11 @@ pub(crate) fn format(info: &InstrumentParamInfo, value: f64) -> String {
 /// The value that the user has typed. A number without a unit is in the one of the parameter.
 fn parse(info: &InstrumentParamInfo, text: &str) -> Option<f64> {
     let text = text.trim().to_lowercase();
+    if info.unit == "note"
+        && let Some(pitch) = pitch_of(&text)
+    {
+        return Some(pitch.into());
+    }
     let number = text.trim_end_matches(|letter: char| letter.is_alphabetic());
     let factor = match (info.unit, text[number.len()..].trim()) {
         ("s", "ms") => 0.001,
@@ -227,8 +292,12 @@ fn parse(info: &InstrumentParamInfo, text: &str) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use trackrust_core::instrument::SynthParams;
+    use trackrust_core::instrument::sampler;
     use trackrust_core::instrument::synth::{ATTACK, CUTOFF, GAIN, WAVEFORM};
+
+    fn info(param_id: u32) -> &'static InstrumentParamInfo {
+        InstrumentKind::of_param(param_id).unwrap().1
+    }
 
     #[test]
     fn values_are_shown_with_their_unit() {
@@ -241,8 +310,11 @@ mod tests {
             (CUTOFF, 440.0, "440 Hz"),
             (CUTOFF, 12_345.0, "12.35 kHz"),
             (GAIN, 0.8, "0.80"),
+            (sampler::ROOT_NOTE, 60.0, "C4"),
+            (sampler::ROOT_NOTE, 0.0, "C-1"),
+            (sampler::RELEASE, 0.05, "50 ms"),
         ] {
-            assert_eq!(format(SynthParams::info(param_id).unwrap(), value), text);
+            assert_eq!(format(info(param_id), value), text);
         }
     }
 
@@ -256,11 +328,15 @@ mod tests {
             (CUTOFF, "2k", 2_000.0),
             (CUTOFF, "440hz", 440.0),
             (GAIN, "0,5", 0.5),
+            (sampler::ROOT_NOTE, "C4", 60.0),
+            (sampler::ROOT_NOTE, " f#2 ", 42.0),
+            (sampler::ROOT_NOTE, "c-1", 0.0),
+            (sampler::ROOT_NOTE, "69", 69.0),
         ] {
-            let typed = parse(SynthParams::info(param_id).unwrap(), text).unwrap();
+            let typed = parse(info(param_id), text).unwrap();
             assert!((typed - value).abs() < 1e-9, "{text}: {typed}");
         }
-        assert_eq!(parse(SynthParams::info(GAIN).unwrap(), "loud"), None);
+        assert_eq!(parse(info(GAIN), "loud"), None);
         assert_eq!((rounded(437.218_309), rounded(0.0)), (437.2, 0.0));
         assert_eq!(rounded(0.012_345_6), 0.012_35);
     }

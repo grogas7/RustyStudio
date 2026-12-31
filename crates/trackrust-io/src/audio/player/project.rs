@@ -17,8 +17,9 @@
 //! audio files and plugins are loaded, and one snapshot with all of them ends the silence.
 //!
 //! What cannot be found does not get in the way of the rest: clips stay as they are but
-//! [silent](trackrust_core::arrangement::Clip::missing), plugins are left out, and there is a
-//! warning about each of them.
+//! [silent](trackrust_core::arrangement::Clip::missing), and so do samplers without their
+//! [sample](trackrust_core::instrument::Sample). Plugins are left out. There is a warning about each
+//! of them.
 //!
 //! # Changes
 //!
@@ -33,6 +34,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use trackrust_core::arrangement::{Arrangement, peaks};
+use trackrust_core::instrument::SampleAudio;
 use trackrust_core::message::{Preferences, ProjectStatus, RtCommand};
 use trackrust_core::mixer::{MAX_BLOCK_FRAMES, StripId};
 use trackrust_core::plugin::{PluginDescriptor, PluginState};
@@ -40,7 +42,7 @@ use trackrust_core::project::{Project, ProjectError, SavedPluginState};
 use trackrust_core::recovery::{Recoverable, Recovery, RecoveryEntry};
 
 use super::{AudioError, INITIAL_TRACKS, LoadedPlugin, Player, is_param_of};
-use crate::audio::load_wav;
+use crate::audio::{load_sample, load_wav};
 
 /// How long to wait for the audio thread, in addition to a few buffers. It only takes that long if
 /// the device has stopped working.
@@ -289,6 +291,7 @@ impl Player {
         let mut warnings = Vec::new();
         self.arrangement = project.arrangement.clone();
         self.load_audio(&mut warnings);
+        self.load_samples(&mut warnings);
         self.load_plugins(&project, &mut warnings);
         self.restore_midi_input(project.midi_input.as_deref(), &mut warnings);
 
@@ -380,6 +383,28 @@ impl Player {
                 clip.missing = true;
                 clip.peak = Arc::default();
                 warnings.push(format!("The clip {} is silent: {problem}", clip.name()));
+            }
+        }
+    }
+
+    /// Loads the samples of all samplers. The others stay silent. Any sample rate will do, unlike with
+    /// clips.
+    fn load_samples(&mut self, warnings: &mut Vec<String>) {
+        let mut files: HashMap<PathBuf, Result<Arc<SampleAudio>, String>> = HashMap::new();
+        for track in &mut self.arrangement.tracks {
+            let Some(sample) = &mut track.sampler.sample else {
+                continue;
+            };
+            let audio = files.entry(sample.path.clone()).or_insert_with(|| {
+                let audio = load_sample(&sample.path).map_err(|error| error.to_string())?;
+                Ok(Arc::new(audio))
+            });
+            match audio {
+                Ok(audio) => sample.audio = Some(Arc::clone(audio)),
+                Err(error) => warnings.push(format!(
+                    "The sampler on {} is silent, because its sample is missing: {error}",
+                    track.name
+                )),
             }
         }
     }

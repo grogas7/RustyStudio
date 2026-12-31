@@ -11,7 +11,7 @@ use egui::{
 use trackrust_core::arrangement::{MAX_GAIN, Track};
 use trackrust_core::automation::AutomationTarget;
 use trackrust_core::input::InputSource;
-use trackrust_core::instrument::InstrumentKind;
+use trackrust_core::instrument::{InstrumentKind, Sample};
 use trackrust_core::message::AudioCommand;
 use trackrust_core::mixer::{MAX_DB, SILENCE_DB, StripId, db_to_gain, gain_to_db};
 use trackrust_core::plugin::{EditorState, PluginDescriptor};
@@ -454,7 +454,13 @@ pub(crate) fn instrument_chip(
         let label = format!("Instrument of {}: {name}", track.name);
         WidgetInfo::labeled(Role::Button, true, label)
     });
+    let is_silent = track
+        .sampler
+        .sample
+        .as_ref()
+        .is_some_and(Sample::is_missing);
     let (fill, text) = match track.instrument {
+        Some(_) if is_silent => (colors().raised, colors().red),
         Some(_) => (colors().raised, colors().strong_text),
         None => (colors().lane, colors().weak_text),
     };
@@ -478,9 +484,11 @@ pub(crate) fn instrument_chip(
     }
 
     if track.instrument.is_some() {
-        return response
-            .on_hover_text("Show the parameters of this instrument, or choose another one")
-            .clicked();
+        let hint = match is_silent {
+            true => "Silent, because the sample is missing",
+            false => "Show the parameters of this instrument, or choose another one",
+        };
+        return response.on_hover_text(hint).clicked();
     }
     Popup::menu(&response)
         .id(id.with("menu"))

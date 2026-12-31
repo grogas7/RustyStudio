@@ -65,6 +65,8 @@ pub(crate) enum Action {
     ShowPluginParams(StripId),
     /// Opens the window for the instrument of a track, or brings it to the front.
     ShowInstrument(u64),
+    /// Asks for a WAV file for the sampler of a track.
+    LoadSample(u64),
     /// Shows or hides the automation lane of a track, a bus or the master.
     ToggleAutomation(Owner),
     /// Shows the automation of a parameter.

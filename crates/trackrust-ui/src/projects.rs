@@ -35,6 +35,8 @@ pub(crate) enum Next {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Dialog {
     ImportWav,
+    /// For the sampler of the track with this ID.
+    LoadSample(u64),
     OpenProject,
     SaveProject,
 }
@@ -135,7 +137,7 @@ impl Projects {
             return Ok(None);
         };
         Ok(match dialog {
-            Dialog::ImportWav => None,
+            Dialog::ImportWav | Dialog::LoadSample(_) => None,
             Dialog::OpenProject => Some(self.open(AudioCommand::OpenProject { path })),
             Dialog::SaveProject => {
                 let path = with_extension(path)?;

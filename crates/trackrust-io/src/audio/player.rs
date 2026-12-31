@@ -18,7 +18,7 @@ use trackrust_core::edit::EditCommand;
 use trackrust_core::error::TrackRustError;
 use trackrust_core::input::{InputSource, InputStatus};
 use trackrust_core::instrument::{
-    InstrumentControl, InstrumentKind, InstrumentProcessor, InstrumentSettings,
+    InstrumentControl, InstrumentKind, InstrumentProcessor, InstrumentSettings, Sample,
 };
 use trackrust_core::master::Master;
 use trackrust_core::message::{
@@ -35,7 +35,7 @@ use trackrust_core::undo::UndoStack;
 
 use super::backend::{Backends, SystemBackends};
 use super::tone::test_tone;
-use super::{AudioBackend, AudioCallback, AudioError, PlaybackEngine, load_wav};
+use super::{AudioBackend, AudioCallback, AudioError, PlaybackEngine, load_sample, load_wav};
 use crate::midi::MidiInputs;
 use capture::Capture;
 use input::AudioInput;
@@ -441,6 +441,34 @@ impl Player {
             if let Some(settings) = track.and_then(Track::instrument_settings) {
                 instrument.control.send(&settings);
             }
+        }
+    }
+
+    /// Loads a WAV file into the sampler of a track, unless that has another instrument by now. If
+    /// the file cannot be read, the sampler keeps the one that it has. Like the choice of an
+    /// instrument, this cannot be undone.
+    ///
+    /// The sampler ends all notes, and plays the next ones with the new sample. The audio thread gets
+    /// a new instrument for that, see [`send_snapshot`](Self::send_snapshot).
+    pub fn load_sample(&mut self, track_id: u64, path: &Path) -> Result<(), AudioError> {
+        let has_sampler = |track: &Track| track.instrument == Some(InstrumentKind::Sampler);
+        if !self.arrangement.track(track_id).is_some_and(has_sampler) {
+            return Ok(());
+        }
+        // The project may be opened from another folder.
+        let path = std::path::absolute(path).unwrap_or(path.to_owned());
+        let audio = Some(Arc::new(load_sample(&path)?));
+        self.edit_track(track_id, |track| {
+            track.sampler.sample = Some(Sample { path, audio });
+        });
+        Ok(())
+    }
+
+    /// Takes the sample out of the sampler of a track. This cannot be undone either.
+    pub fn clear_sample(&mut self, track_id: u64) {
+        let track = self.arrangement.track(track_id);
+        if track.is_some_and(|track| track.sampler.sample.is_some()) {
+            self.edit_track(track_id, |track| track.sampler.sample = None);
         }
     }
 
@@ -1190,6 +1218,7 @@ impl AudioBackend for NoDevice {
 mod tests {
     mod project_tests;
     mod recording_tests;
+    mod sampler_tests;
 
     use super::StripId::{Bus as OnBus, Track as OnTrack};
     use super::*;
