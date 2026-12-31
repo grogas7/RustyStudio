@@ -326,6 +326,137 @@ fn the_settings_of_a_sampler_are_checked() {
     assert!(!super::tests::text().contains("sampler"));
 }
 
+/// The parameters of a plugin with these IDs, in this order.
+fn params(ids: &[u32]) -> Vec<ParamInfo> {
+    let param = |id: &u32| ParamInfo {
+        id: *id,
+        name: format!("Parameter {id}"),
+        min: 0.0,
+        max: 1.0,
+        default: 0.0,
+        current: 0.0,
+        stepped: false,
+    };
+    ids.iter().map(param).collect()
+}
+
+fn saved(params: &[(u32, f64)], known: &[u32], automated: &[usize]) -> SavedPluginState {
+    let state = PluginState {
+        data: PluginStateData::Params(params.to_vec()),
+        manual: Vec::new(),
+    };
+    let known = self::params(known);
+    SavedPluginState::new(StripId::Instrument(5), &state).with_param_ids(&known, automated)
+}
+
+#[test]
+fn parameters_are_found_by_their_ids() {
+    let saved = saved(&[(10, 0.1), (20, 0.2), (30, 0.3)], &[30, 10, 20, 40], &[3]);
+    assert_eq!(saved.param_ids, [(0, 30), (1, 10), (2, 20), (3, 40)]);
+    let values = |known: &[u32]| match saved.to_state(&params(known)).unwrap().data {
+        PluginStateData::Params(values) => values,
+        PluginStateData::Native(_) => panic!("not native"),
+    };
+    // Another version of the plugin has a new one at the beginning, and another order.
+    let newer = [50, 40, 20, 10, 30];
+    assert_eq!(values(&newer), [(10, 0.1), (20, 0.2), (30, 0.3)]);
+    let place = |place, known: &[u32]| saved.find_place(place, &params(known));
+    assert_eq!(place(0, &newer), Some((4, true)));
+    assert_eq!(place(3, &newer), Some((1, true)));
+
+    // All have new IDs, but the order is the same.
+    let renumbered = [1, 2, 3, 4];
+    assert_eq!(values(&renumbered), [(2, 0.1), (3, 0.2), (1, 0.3)]);
+    assert_eq!(place(3, &renumbered), Some((3, false)));
+
+    // One is gone, and the one that is at its place now is another one that the file knows.
+    let shorter = [30, 20, 40];
+    assert_eq!(values(&shorter), [(10, 0.1), (20, 0.2), (30, 0.3)]);
+    assert_eq!(place(1, &shorter), None);
+    assert_eq!(place(2, &shorter), Some((1, true)));
+    // Nothing is known about this one but its place.
+    assert_eq!(place(7, &shorter), None);
+    assert_eq!(place(7, &[0; 9]), Some((7, false)));
+}
+
+#[test]
+fn only_the_ids_that_are_needed_are_saved() {
+    let native = PluginState {
+        data: PluginStateData::Native(vec![1, 2, 3]),
+        manual: vec![(20, 0.5)],
+    };
+    let new = |automated: &[usize]| {
+        let known = params(&[30, 10, 20, 40]);
+        SavedPluginState::new(StripId::Track(1), &native).with_param_ids(&known, automated)
+    };
+    assert_eq!(new(&[]).param_ids, [(2, 20)]);
+    assert_eq!(new(&[0]).param_ids, [(0, 30), (2, 20)]);
+    let state = new(&[]).to_state(&params(&[1, 2, 3])).unwrap();
+    assert_eq!(state.manual, [(3, 0.5)]);
+    // Files without any are the same as before.
+    let state = PluginState {
+        manual: Vec::new(),
+        ..native.clone()
+    };
+    let old = SavedPluginState::new(StripId::Track(1), &state);
+    let text = to_ron(&old).unwrap();
+    assert!(!text.contains("param_ids"), "{text}");
+    assert_eq!(ron::from_str(&text), Ok(old));
+}
+
+#[test]
+fn instruments_can_be_plugins() {
+    let mut arrangement = arrangement("a.wav".into());
+    let instrument = PluginDescriptor {
+        is_instrument: true,
+        ..plugin("Organ")
+    };
+    assert!(arrangement.set_instrument_plugin(5, instrument.clone()));
+    let automated = AutomationTarget::InstrumentParam {
+        track_id: 5,
+        param_id: crate::instrument::plugin_param_id(3).unwrap(),
+    };
+    arrangement
+        .put_lane(AutomationLane {
+            points: vec![AutomationPoint {
+                beat: 1.0,
+                value: 0.5,
+            }],
+            ..AutomationLane::new(automated)
+        })
+        .unwrap();
+    let mut project = Project::new(arrangement);
+    project.plugin_states = vec![saved(&[(10, 0.1)], &[30, 10, 20, 40], &[3])];
+    let text = to_ron(&project).unwrap();
+    for part in [
+        "instrument: Some(Plugin)",
+        "is_instrument: true",
+        "strip: Instrument(5)",
+        "param_ids: [",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    // Effects are written as they always were.
+    assert_eq!(text.matches("is_instrument").count(), 1);
+    let loaded = Project::parse(&text).unwrap();
+    assert_eq!(loaded, project);
+    let track = &loaded.arrangement.tracks[1];
+    assert_eq!(track.instrument_name(), Some("Organ"));
+    assert!(loaded.plugin_state(StripId::Instrument(5)).is_some());
+    assert!(loaded.plugin_state(StripId::Track(5)).is_none());
+
+    // One without the other is no instrument.
+    let broken = text.replace("instrument: Some(Plugin)", "instrument: None");
+    let broken = Project::parse(&broken);
+    assert!(matches!(broken, Err(ProjectError::Damaged(_))));
+    project.arrangement.automation.clear();
+    let text = to_ron(&project).unwrap();
+    let other = text.replace("instrument: Some(Plugin)", "instrument: Some(TestSynth)");
+    let track = &Project::parse(&other).unwrap().arrangement.tracks[1];
+    assert_eq!(track.instrument, Some(InstrumentKind::Synth));
+    assert_eq!(track.instrument_plugin, None);
+}
+
 /// Another kind is only another name, which this version does not know. It has to say so, and not
 /// open the project without the instrument.
 #[test]
@@ -475,7 +606,7 @@ fn plugin_states_survive_either_way() {
     };
     let saved = SavedPluginState::new(strip, &native);
     assert_eq!(saved.state_method, StateMethod::NativeState);
-    assert_eq!(saved.to_state(), Some(native));
+    assert_eq!(saved.to_state(&[]), Some(native));
 
     // The values that the user has set take the place of the automated ones.
     let params = PluginState {
@@ -488,14 +619,14 @@ fn plugin_states_survive_either_way() {
         (&*saved.state, &*saved.params),
         ("", &[(7, 0.1), (8, 0.3)][..])
     );
-    assert!(saved.to_state().unwrap().manual.is_empty());
+    assert!(saved.to_state(&[]).unwrap().manual.is_empty());
 
     let damaged = SavedPluginState {
         state_method: StateMethod::NativeState,
         state: "not Base64!".into(),
         ..saved
     };
-    assert_eq!(damaged.to_state(), None);
+    assert_eq!(damaged.to_state(&[]), None);
 }
 
 /// Instruments did not have any settings when the format was new. Their files still sound the

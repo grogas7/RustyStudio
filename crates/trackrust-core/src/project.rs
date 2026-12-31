@@ -33,6 +33,17 @@
 //! `format_version` goes up whenever the meaning of a file changes. Older versions of the program
 //! refuse to open it then. Newer versions convert older files, see `migrate`.
 //!
+//! Plugins that are instruments have their states in the same list as effects, with the place
+//! `Instrument(1)` for the first track.
+//!
+//! # The parameters of plugins
+//!
+//! A plugin gives an ID to each of its parameters, which should stay the same in all of its versions,
+//! while their order may change. So whatever is about a parameter is saved together with its ID. When
+//! a project is opened, the parameter with this ID gets it, wherever that is by now. If the plugin has
+//! no such parameter any more, the one at the same place gets it, unless that is known to be another
+//! one. See [`SavedPluginState::param_ids`].
+//!
 //! Something new does not need another version as long as a file without it still means the same.
 //! That is why the settings of instruments, which version 1 did not have at first, are only
 //! written if they are different from their defaults: without them, an instrument sounds as it
@@ -54,10 +65,10 @@ use crate::arrangement::{Arrangement, Clip, ClipRef, MAX_BPM, MIN_BPM};
 use crate::automation::{MAX_AUTOMATION_LANES, MAX_POINTS_PER_LANE};
 use crate::files::{path_inside, to_ron, unix_time, without_mark, write_atomically};
 use crate::input::InputSource;
-use crate::instrument::{SamplerSettings, SynthParams};
+use crate::instrument::{InstrumentKind, SamplerSettings, SynthParams};
 use crate::midi::{MAX_NOTES_PER_CLIP, MidiNote};
 use crate::mixer::{MAX_BUSES, MAX_SENDS_PER_TRACK, MAX_SENDS_TOTAL, MAX_TRACKS, StripId};
-use crate::plugin::{PluginState, PluginStateData};
+use crate::plugin::{ParamInfo, PluginState, PluginStateData};
 
 /// The version of the format that this program writes.
 pub const FORMAT_VERSION: u32 = 1;
@@ -83,7 +94,7 @@ pub struct Project {
     pub plugin_states: Vec<SavedPluginState>,
 }
 
-/// The state of the plugin on a track or bus.
+/// The state of the plugin on a track or bus, or of one that is an instrument.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SavedPluginState {
     pub strip: StripId,
@@ -94,6 +105,12 @@ pub struct SavedPluginState {
     /// [`StateMethod::NativeState`], these are only those that followed automation while the
     /// project was saved: the user has set another value than `state` contains.
     pub params: Vec<(u32, f64)>,
+    /// The places of parameters in the plugin's own order, counted from 0, together with their IDs.
+    /// Only those that something in the project is about: `params`, and the automation of an
+    /// instrument, which refers to its parameters by their places. Files from before version 0.3 do
+    /// not have this.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub param_ids: Vec<(u32, u32)>,
 }
 
 /// How the state of a plugin was saved.
@@ -295,6 +312,12 @@ fn tidy(arrangement: &mut Arrangement) -> Result<(), String> {
     arrangement.set_loop_range(arrangement.loop_range);
 
     for track in &mut arrangement.tracks {
+        // Neither means anything without the other.
+        let is_plugin = track.instrument == Some(InstrumentKind::Plugin);
+        if is_plugin != track.instrument_plugin.is_some() {
+            track.instrument_plugin = None;
+            track.instrument = track.instrument.filter(|_| !is_plugin);
+        }
         track.set_gain(track.gain);
         track.set_pan(track.pan);
         let params = track.instrument_params;
@@ -441,18 +464,68 @@ impl SavedPluginState {
             state_method,
             state: text,
             params,
+            param_ids: Vec::new(),
         }
     }
 
-    /// `None` if the text is damaged.
-    pub fn to_state(&self) -> Option<PluginState> {
+    /// Adds the IDs of the parameters that are saved, and of those at the places that are `automated`.
+    /// `known` are all parameters of the plugin, in its own order.
+    pub fn with_param_ids(mut self, known: &[ParamInfo], automated: &[usize]) -> Self {
+        let is_saved = |id: u32| self.params.iter().any(|(saved, _)| *saved == id);
+        let known = (0_u32..).zip(known);
+        let needed = known
+            .filter(|(place, param)| is_saved(param.id) || automated.contains(&(*place as usize)));
+        self.param_ids = needed.map(|(place, param)| (place, param.id)).collect();
+        self
+    }
+
+    /// The parameter that has taken the place of one that does not exist any more. That is the one at
+    /// the same place, unless the file knows it as another one.
+    fn successor(&self, place: u32, known: &[ParamInfo]) -> Option<usize> {
+        let place = place as usize;
+        let id = known.get(place)?.id;
+        let is_another = self.param_ids.iter().any(|(_, saved)| *saved == id);
+        (!is_another).then_some(place)
+    }
+
+    /// Where the parameter of an instrument that was at a `place` is by now, given all parameters of
+    /// the plugin as it is now. Also returns whether that is certain, because it has the same ID.
+    pub fn find_place(&self, place: usize, known: &[ParamInfo]) -> Option<(usize, bool)> {
+        let mut saved = self.param_ids.iter();
+        let Some((place, id)) = saved.find(|(saved, _)| *saved as usize == place) else {
+            // All there is to go by.
+            return (place < known.len()).then_some((place, false));
+        };
+        match known.iter().position(|param| param.id == *id) {
+            Some(place) => Some((place, true)),
+            None => Some((self.successor(*place, known)?, false)),
+        }
+    }
+
+    /// The state to restore, given all parameters of the plugin as it is now. `None` if the text is
+    /// damaged.
+    pub fn to_state(&self, known: &[ParamInfo]) -> Option<PluginState> {
+        let find = |id: u32| {
+            if known.iter().any(|param| param.id == id) {
+                return id;
+            }
+            let mut saved = self.param_ids.iter();
+            let place = saved
+                .find(|(_, saved)| *saved == id)
+                .map(|(place, _)| *place);
+            let successor = place.and_then(|place| self.successor(place, known));
+            // An unknown one stays as it is, so that the plugin can say that there is no such parameter.
+            successor.map_or(id, |place| known[place].id)
+        };
+        let params = self.params.iter().map(|(id, value)| (find(*id), *value));
+        let params = params.collect();
         Some(match self.state_method {
             StateMethod::NativeState => PluginState {
                 data: PluginStateData::Native(BASE64_STANDARD.decode(&self.state).ok()?),
-                manual: self.params.clone(),
+                manual: params,
             },
             StateMethod::ParameterSnapshot => PluginState {
-                data: PluginStateData::Params(self.params.clone()),
+                data: PluginStateData::Params(params),
                 manual: Vec::new(),
             },
         })

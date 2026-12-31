@@ -1287,6 +1287,7 @@ impl AudioBackend for NoDevice {
 
 #[cfg(test)]
 mod tests {
+    mod instrument_tests;
     mod project_tests;
     mod recording_tests;
     mod sampler_tests;

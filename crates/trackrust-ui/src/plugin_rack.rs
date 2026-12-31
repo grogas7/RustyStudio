@@ -1,5 +1,6 @@
 //! The panel with all plugins in use: a card for the plugin of every track and bus, with its delay,
-//! and the parameters of the selected one below its card.
+//! and the parameters of the selected one below its card. Those that are instruments have a card as well,
+//! but their parameters are in the window of the [instrument](crate::instrument_panel).
 //!
 //! Only one card is open, because the audio thread reports the values of one plugin at a time.
 //! While automation has a parameter, its slider shows what automation does. Moving the slider then
@@ -53,7 +54,8 @@ impl PluginRack {
         commands: &mut Vec<AudioCommand>,
     ) {
         let arrangement = &view.arrangement;
-        let tracks = arrangement.tracks.iter().map(|t| StripId::Track(t.id));
+        let tracks = arrangement.tracks.iter();
+        let tracks = tracks.flat_map(|t| [StripId::Instrument(t.id), StripId::Track(t.id)]);
         let buses = arrangement.buses.iter().map(|bus| StripId::Bus(bus.id));
         let has_plugin = |strip: &StripId| view.loaded_plugins.contains_key(strip);
         let strips: Vec<StripId> = tracks.chain(buses).filter(has_plugin).collect();
@@ -156,7 +158,11 @@ fn show_card(
                     }
                     commands.extend(editor_button(ui, plugin.editor, strip));
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        let icon = RichText::new(icon::PLUGIN).size(15.0);
+                        let icon = match strip {
+                            StripId::Instrument(_) => icon::NOTE,
+                            _ => icon::PLUGIN,
+                        };
+                        let icon = RichText::new(icon).size(15.0);
                         ui.add(Label::new(icon.color(colors().accent)).selectable(false));
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 0.0;
@@ -180,7 +186,10 @@ fn show_card(
     });
     let response = response.response;
     if response.clicked() {
-        actions.push(Action::Select(strip));
+        actions.push(match strip {
+            StripId::Instrument(track_id) => Action::ShowInstrument(track_id),
+            _ => Action::Select(strip),
+        });
     }
     if reveal && is_open {
         response.scroll_to_me(Some(Align::Min));
@@ -188,7 +197,11 @@ fn show_card(
 }
 
 /// Opens and closes the plugin's own window.
-fn editor_button(ui: &mut Ui, editor: EditorState, strip: StripId) -> Option<AudioCommand> {
+pub(crate) fn editor_button(
+    ui: &mut Ui,
+    editor: EditorState,
+    strip: StripId,
+) -> Option<AudioCommand> {
     let is_open = editor == EditorState::Open;
     let (hint, command) = if is_open {
         let command = AudioCommand::ClosePluginEditor { strip };
@@ -368,7 +381,7 @@ fn is_switch(param: &ParamInfo) -> bool {
     param.stepped && (param.min, param.max) == (0.0, 1.0)
 }
 
-fn format_value(param: &ParamInfo, value: f64) -> String {
+pub(crate) fn format_value(param: &ParamInfo, value: f64) -> String {
     match value {
         value if is_switch(param) => if value < 0.5 { "Off" } else { "On" }.into(),
         value if param.stepped => format!("{value:.0}"),
@@ -377,7 +390,7 @@ fn format_value(param: &ParamInfo, value: f64) -> String {
     }
 }
 
-fn parse_value(param: &ParamInfo, text: &str) -> Option<f64> {
+pub(crate) fn parse_value(param: &ParamInfo, text: &str) -> Option<f64> {
     let text = text.trim().to_lowercase();
     match &*text {
         "off" if is_switch(param) => Some(0.0),

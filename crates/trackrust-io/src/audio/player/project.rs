@@ -34,14 +34,15 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use trackrust_core::arrangement::{Arrangement, peaks};
-use trackrust_core::instrument::SampleAudio;
+use trackrust_core::automation::AutomationTarget;
+use trackrust_core::instrument::{SampleAudio, plugin_param_id};
 use trackrust_core::message::{Preferences, ProjectStatus, RtCommand};
 use trackrust_core::mixer::{MAX_BLOCK_FRAMES, StripId};
-use trackrust_core::plugin::{PluginDescriptor, PluginState};
+use trackrust_core::plugin::{ParamInfo, PluginDescriptor, PluginError, PluginState};
 use trackrust_core::project::{Project, ProjectError, SavedPluginState};
 use trackrust_core::recovery::{Recoverable, Recovery, RecoveryEntry};
 
-use super::{AudioError, INITIAL_TRACKS, LoadedPlugin, Player, is_param_of};
+use super::{AudioError, INITIAL_TRACKS, LoadedPlugin, Player};
 use crate::audio::{load_sample, load_wav};
 
 /// How long to wait for the audio thread, in addition to a few buffers. It only takes that long if
@@ -256,13 +257,29 @@ impl Player {
                     plugin.is_none_or(|plugin| plugin.slot.is_suspended())
                 });
             }
+            let automated = self.automated_places(strip);
             if let Some(plugin) = self.plugins.get_mut(&strip) {
                 let state = plugin.slot.save_state(!is_in_use || is_responding);
                 plugin.slot.resume();
-                states.push(SavedPluginState::new(strip, &state));
+                let saved = SavedPluginState::new(strip, &state);
+                states.push(saved.with_param_ids(&plugin.slot.params(), &automated));
             }
         }
         states
+    }
+
+    /// The places of the parameters that lanes refer to, if a plugin is the instrument of a track. The
+    /// lanes of effects have their IDs.
+    fn automated_places(&self, strip: StripId) -> Vec<usize> {
+        let StripId::Instrument(instrument) = strip else {
+            return Vec::new();
+        };
+        let lanes = self.arrangement.automation.iter();
+        let params = lanes.filter_map(|lane| lane.target.instrument_plugin_param());
+        params
+            .filter(|(track_id, _)| *track_id == instrument)
+            .map(|(_, place)| place)
+            .collect()
     }
 
     /// Waits until the audio thread has done something. Returns whether it has.
@@ -416,19 +433,25 @@ impl Player {
         let tracks = tracks.map(|track| StripId::Track(track.id));
         let buses = self.arrangement.buses.iter();
         let buses = buses.map(|bus| StripId::Bus(bus.id));
-        let strips: Vec<StripId> = tracks.chain(buses).collect();
+        let instruments = self.arrangement.tracks.iter();
+        let instruments = instruments.map(|track| StripId::Instrument(track.id));
+        let strips: Vec<StripId> = tracks.chain(buses).chain(instruments).collect();
         for strip in strips {
             let place = self.arrangement.strip_plugin_mut(strip);
-            let Some(wanted) = place.and_then(Option::take) else {
+            let Some(wanted) = place.and_then(|place| place.clone()) else {
                 continue;
             };
             let on = self.arrangement.strip_name(strip).unwrap_or_default();
             let about = format!("{} on {on}", wanted.name);
             let saved = project.plugin_state(strip);
             match self.load_with_state(&wanted, saved, &about, warnings) {
-                Ok(plugin) => {
+                Ok(mut plugin) => {
                     if let Some(place) = self.arrangement.strip_plugin_mut(strip) {
                         *place = Some(plugin.slot.descriptor().clone());
+                    }
+                    if let StripId::Instrument(track_id) = strip {
+                        let params = plugin.slot.params();
+                        self.find_automated(track_id, saved, &params, &about, warnings);
                     }
                     self.plugins.insert(strip, plugin);
                 }
@@ -437,9 +460,54 @@ impl Player {
                         "{about} is missing: {error}. The project has been opened without it. If \
                          you save it like this, the settings of the plugin are lost"
                     ));
-                    self.forget_automation(|target| is_param_of(target, strip));
+                    self.clear_place(strip);
                 }
             }
+        }
+    }
+
+    /// Lets the lanes of an instrument refer to the places where its parameters are now. Another
+    /// version of the plugin may have them in another order.
+    fn find_automated(
+        &mut self,
+        track_id: u64,
+        saved: Option<&SavedPluginState>,
+        params: &[ParamInfo],
+        about: &str,
+        warnings: &mut Vec<String>,
+    ) {
+        let Some(saved) = saved else {
+            return;
+        };
+        let (mut lost, mut guessed) = (0, 0);
+        for place in self.automated_places(StripId::Instrument(track_id)) {
+            match saved.find_place(place, params) {
+                Some((_, true)) => {}
+                Some((_, false)) => guessed += 1,
+                None => lost += 1,
+            }
+        }
+        self.arrangement.change_automation_targets(|target| {
+            match target.instrument_plugin_param() {
+                Some((track, place)) if track == track_id => {
+                    let (place, _) = saved.find_place(place, params)?;
+                    let param_id = plugin_param_id(place)?;
+                    Some(AutomationTarget::InstrumentParam { track_id, param_id })
+                }
+                _ => Some(target),
+            }
+        });
+        if guessed > 0 {
+            warnings.push(format!(
+                "{about} has changed. Please check its automation, which may be about other parameters \
+                 now"
+            ));
+        }
+        if lost > 0 {
+            warnings.push(format!(
+                "{about} does not have all parameters any more that were automated. Their automation \
+                 is gone"
+            ));
         }
     }
 
@@ -456,11 +524,17 @@ impl Player {
         };
         // Finds the plugin by its ID.
         let (mut slot, mut processor) = (self.load_plugin)(wanted, sample_rate, MAX_BLOCK_FRAMES)?;
+        if slot.descriptor().is_instrument != wanted.is_instrument {
+            let is_instrument = slot.descriptor().is_instrument;
+            slot.close(processor);
+            return Err(PluginError::WrongKind { is_instrument }.into());
+        }
         let found = &slot.descriptor().name;
         if *found != wanted.name {
             warnings.push(format!("{about} is called {found} now"));
         }
-        let state: Option<PluginState> = saved.and_then(SavedPluginState::to_state);
+        let params = slot.params();
+        let state: Option<PluginState> = saved.and_then(|saved| saved.to_state(&params));
         match state {
             Some(state) => {
                 let (restarted, result) = slot.restore_state(processor, &state)?;

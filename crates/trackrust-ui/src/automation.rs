@@ -14,10 +14,10 @@ use egui::{
     Align2, Button, CursorIcon, FontId, Id, Popup, Pos2, Rangef, Rect, RichText, Role, ScrollArea,
     Sense, Shape, Stroke, Ui, UiBuilder, WidgetInfo, pos2, vec2,
 };
-use trackrust_core::arrangement::Arrangement;
+use trackrust_core::arrangement::{Arrangement, Track};
 use trackrust_core::automation::{AutomationLane, AutomationPoint, AutomationTarget};
 use trackrust_core::edit::EditCommand;
-use trackrust_core::instrument::InstrumentKind;
+use trackrust_core::instrument::{InstrumentKind, plugin_param_id};
 use trackrust_core::message::AudioCommand;
 use trackrust_core::mixer::{StripId, gain_to_db};
 use trackrust_core::plugin::ParamInfo;
@@ -25,6 +25,7 @@ use trackrust_core::plugin::ParamInfo;
 use crate::action::Action;
 use crate::app::ViewState;
 use crate::instrument_panel;
+use crate::plugin_rack;
 use crate::theme::{self, colors};
 use crate::timeline::{COLOR_STRIP, Scale, drag_origin, paint_grid};
 use crate::track_controls::toggle;
@@ -530,13 +531,20 @@ impl ViewState {
                 self.param_info(target)?.current
             }
             AutomationTarget::InstrumentParam { track_id, param_id } => {
-                let track = arrangement.track(track_id)?;
-                track.instrument_param(param_id)?
+                match self.param_info(target) {
+                    Some(param) => param.current,
+                    None => arrangement.track(track_id)?.instrument_param(param_id)?,
+                }
             }
         })
     }
 
+    /// What a plugin says about a parameter, whether it is an effect or an instrument.
     fn param_info(&self, target: AutomationTarget) -> Option<&ParamInfo> {
+        if let Some((track_id, place)) = target.instrument_plugin_param() {
+            let plugin = self.loaded_plugins.get(&StripId::Instrument(track_id))?;
+            return plugin.params.get(place);
+        }
         let (strip, param_id) = target.plugin_param()?;
         let params = &self.loaded_plugins.get(&strip)?.params;
         params.iter().find(|param| param.id == param_id)
@@ -581,7 +589,15 @@ impl ViewState {
                 }
             }
             // Tracks have a gain as well.
-            AutomationTarget::InstrumentParam { param_id, .. } => {
+            AutomationTarget::InstrumentParam { track_id, param_id } => {
+                if let Some((_, place)) = target.instrument_plugin_param() {
+                    let track = self.arrangement.track(track_id);
+                    let instrument = track.and_then(Track::instrument_name).unwrap_or_default();
+                    return match self.param_info(target).map(|info| info.name.trim()) {
+                        Some(name) if !name.is_empty() => format!("{instrument} {name}"),
+                        _ => format!("{instrument} parameter {}", place + 1),
+                    };
+                }
                 match InstrumentKind::of_param(param_id) {
                     Some((kind, info)) => format!("{} {}", kind.short_name(), info.name),
                     None => format!("Parameter {param_id}"),
@@ -618,6 +634,9 @@ impl ViewState {
                 }
             }
             AutomationTarget::InstrumentParam { .. } => {
+                if let Some(param) = self.param_info(target) {
+                    return plugin_rack::format_value(param, value);
+                }
                 let info = target.instrument_param();
                 info.map_or(String::new(), |info| instrument_panel::format(info, value))
             }
@@ -674,7 +693,14 @@ pub(crate) fn show_parameters(
         && let Some(instrument) = track.instrument
     {
         ui.separator();
-        ui.weak(instrument.name());
+        ui.weak(track.instrument_name().unwrap_or_default());
+        if let Some(plugin) = view.loaded_plugins.get(&StripId::Instrument(track_id)) {
+            list_params(ui, plugin.params.len(), |ui, place| {
+                if let Some(param_id) = plugin_param_id(place) {
+                    entry(ui, AutomationTarget::InstrumentParam { track_id, param_id });
+                }
+            });
+        }
         for info in instrument.params() {
             let param_id = info.id;
             entry(ui, AutomationTarget::InstrumentParam { track_id, param_id });
@@ -683,23 +709,27 @@ pub(crate) fn show_parameters(
     if let Some(plugin) = view.loaded_plugins.get(&strip) {
         ui.separator();
         ui.weak(&plugin.descriptor.name);
-        // Some plugins have thousands of parameters, so only the visible ones are laid out.
-        let height = ui.spacing().interact_size.y;
-        let params = &plugin.params;
-        ScrollArea::vertical().max_height(12.0 * height).show_rows(
-            ui,
-            height,
-            params.len(),
-            |ui, rows| {
-                for param in params.get(rows).unwrap_or_default() {
-                    ui.push_id(param.id, |ui| {
-                        entry(ui, AutomationTarget::param(strip, param.id));
-                    });
-                }
-            },
-        );
+        list_params(ui, plugin.params.len(), |ui, place| {
+            if let Some(param) = plugin.params.get(place) {
+                entry(ui, AutomationTarget::param(strip, param.id));
+            }
+        });
     }
     chosen
+}
+
+/// Lists the parameters of a plugin, given their places. Some plugins have thousands of them, so only
+/// the visible ones are laid out.
+fn list_params(ui: &mut Ui, count: usize, mut show: impl FnMut(&mut Ui, usize)) {
+    let height = ui.spacing().interact_size.y;
+    let list = ScrollArea::vertical()
+        .id_salt(ui.next_auto_id())
+        .max_height(12.0 * height);
+    list.show_rows(ui, height, count, |ui, places| {
+        for place in places {
+            ui.push_id(place, |ui| show(ui, place));
+        }
+    });
 }
 
 /// On the right: the range of the values, whether the lane is on, and a button to clear it.
