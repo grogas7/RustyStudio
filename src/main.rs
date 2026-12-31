@@ -21,12 +21,14 @@ mod measure;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use trackrust_core::error::TrackRustError;
 use trackrust_core::files::AppFolders;
 use trackrust_core::message::{command_channel, event_channel, telemetry_channel};
 use trackrust_core::plugin::{SCAN_ARGUMENT, run_scanner};
-use trackrust_core::updater;
+use trackrust_core::project::PROJECT_EXTENSION;
+use trackrust_core::updater::{self, GitHubUpdates, Updater};
 use trackrust_io::audio::{StartOptions, spawn_control_thread};
 use trackrust_ui::{Settings, TrackRustApp};
 
@@ -111,6 +113,12 @@ fn run_window(path: Option<PathBuf>, notice: Option<String>) -> Result<(), Track
         Some(folders) => Settings::load(&folders.settings_file()),
         None => Default::default(),
     };
+    let is_project = |path: &PathBuf| {
+        path.extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case(PROJECT_EXTENSION))
+    };
+    let opens_project = path.as_ref().is_some_and(is_project);
+    let updates = folders.as_ref().map(AppFolders::updates);
     let options = StartOptions {
         file: path,
         backend: settings.audio_backend.clone(),
@@ -138,6 +146,14 @@ fn run_window(path: Option<PathBuf>, notice: Option<String>) -> Result<(), Track
     );
     if let Some(problem) = notice.or(problem) {
         app.report(problem);
+    }
+    if let Some(folder) = updates {
+        let old = folder.clone();
+        // Nobody has to wait for that, or to know if it does not work.
+        let cleaning = std::thread::Builder::new().name("old updates".into());
+        let _ = cleaning.spawn(move || updater::clean_old_updates(&old));
+        let updater = Updater::default();
+        app.enable_updates(Arc::new(GitHubUpdates { updater, folder }), opens_project);
     }
     let mut viewport = eframe::egui::ViewportBuilder::default()
         .with_inner_size(WINDOW_SIZE)

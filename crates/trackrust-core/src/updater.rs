@@ -247,6 +247,11 @@ pub trait UpdateService: Send + Sync {
     /// Looks for a newer version. `None` if this is the latest one.
     fn check(&self) -> Result<Option<UpdateAvailable>, UpdateError>;
 
+    /// Whether a release has something to install on this computer.
+    fn can_install(&self, release: &ReleaseInfo) -> bool {
+        release.msi_asset.is_some()
+    }
+
     /// Downloads the installer of a release and verifies it.
     fn download(
         &self,
@@ -270,6 +275,10 @@ pub struct GitHubUpdates {
 impl UpdateService for GitHubUpdates {
     fn check(&self) -> Result<Option<UpdateAvailable>, UpdateError> {
         self.updater.check()
+    }
+
+    fn can_install(&self, release: &ReleaseInfo) -> bool {
+        cfg!(windows) && release.msi_asset.is_some()
     }
 
     fn download(
@@ -311,6 +320,18 @@ impl Default for Updater {
 }
 
 impl Updater {
+    /// Asks a server on this computer instead, and pretends to be another version. Only for tests, because
+    /// nothing is encrypted.
+    #[doc(hidden)]
+    pub fn for_tests(latest_release: String, current: &str) -> Self {
+        Self {
+            latest_release,
+            current: current.into(),
+            https_only: false,
+            ..Self::default()
+        }
+    }
+
     /// Looks for a newer version. `None` if this is the latest one. Takes [`CHECK_TIMEOUT`] at most.
     pub fn check(&self) -> Result<Option<UpdateAvailable>, UpdateError> {
         let deadline = Instant::now() + self.check_timeout;

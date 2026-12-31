@@ -26,6 +26,8 @@ pub(crate) enum Action {
     /// Asks for a new place.
     SaveProjectAs,
     ShowAbout,
+    /// Looks for a new version of the program, and tells the result in a window.
+    CheckForUpdates,
     OpenTab(Tab),
     /// Closes the tab of the edit. The edit itself stays as it is, and goes on playing.
     CloseEdit,
@@ -97,6 +99,8 @@ impl Action {
                 !arrangement.tracks.is_empty()
             }
             Self::ScanPlugins => view.scan.is_none(),
+            // The result would be in front of the button that stops the recording.
+            Self::CheckForUpdates => !view.telemetry.recording,
             _ => true,
         }
     }

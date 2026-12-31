@@ -29,6 +29,8 @@ pub(crate) enum Next {
     Choose,
     Open(PathBuf),
     Quit,
+    /// Install the update that was downloaded, which closes the window.
+    Install,
 }
 
 /// The dialogs of the system. They take the actual window.
@@ -50,6 +52,8 @@ pub(crate) enum Step {
     Quit {
         decided: bool,
     },
+    /// See [`Next::Install`].
+    Install,
 }
 
 #[derive(Default)]
@@ -110,6 +114,7 @@ impl Projects {
             Next::Choose => Step::Show(Dialog::OpenProject),
             Next::Open(path) => self.open(AudioCommand::OpenProject { path }),
             Next::Quit => Step::Quit { decided: true },
+            Next::Install => Step::Install,
         }
     }
 
@@ -124,6 +129,12 @@ impl Projects {
             Some(path) => Step::Send(AudioCommand::SaveProject { path }),
             None => Step::Show(Dialog::SaveProject),
         }
+    }
+
+    /// Saves the project, and goes on with something else once that has worked.
+    pub fn save_first(&mut self, next: Next) -> Step {
+        self.after_saving = Some(next);
+        self.save()
     }
 
     /// The user has chosen a project in a dialog, or closed the dialog without that.
@@ -194,8 +205,8 @@ impl Projects {
         });
         match answer? {
             Answer::Button(0) => {
-                self.after_saving = self.question.take();
-                Some(self.save())
+                let next = self.question.take()?;
+                Some(self.save_first(next))
             }
             Answer::Button(1) => {
                 let next = self.question.take()?;
@@ -287,7 +298,7 @@ fn with_extension(path: PathBuf) -> Result<PathBuf, String> {
 }
 
 /// Tells how long something is ago, since egui does not know the time zone.
-fn time_ago(seconds: u64) -> String {
+pub(crate) fn time_ago(seconds: u64) -> String {
     let (count, unit) = match seconds {
         0..60 => return "less than a minute ago".into(),
         60..3_600 => (seconds / 60, "minute"),
@@ -300,7 +311,7 @@ fn time_ago(seconds: u64) -> String {
 
 /// How the user has reacted to a question.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Answer {
+pub(crate) enum Answer {
     /// The index of a button.
     Button(usize),
     /// With the Escape key, or by clicking somewhere else.
@@ -308,7 +319,12 @@ enum Answer {
 }
 
 /// Shows a question in front of everything else, until there is an answer.
-fn ask(ui: &Ui, title: &str, buttons: &[&str], contents: impl FnOnce(&mut Ui)) -> Option<Answer> {
+pub(crate) fn ask(
+    ui: &Ui,
+    title: &str,
+    buttons: &[&str],
+    contents: impl FnOnce(&mut Ui),
+) -> Option<Answer> {
     let modal = Modal::new(Id::unique("project question")).show(ui.ctx(), |ui| {
         ui.set_width(420.0);
         ui.label(RichText::new(title).size(18.0).color(colors().heading));

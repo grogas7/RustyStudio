@@ -179,7 +179,14 @@ pub(crate) fn show_menus(
                     Do(&device, Action::Toggle(Pane::Device)),
                 ],
             );
-            menu("Help", &[Do("About TrackRust", Action::ShowAbout)]);
+            menu(
+                "Help",
+                &[
+                    Do("Check for Updates…", Action::CheckForUpdates),
+                    Separator,
+                    Do("About TrackRust", Action::ShowAbout),
+                ],
+            );
         });
 }
 

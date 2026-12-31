@@ -1051,3 +1051,4 @@ mod mixer_tests;
 mod plugin_tests;
 mod project_tests;
 mod sampler_tests;
+mod update_tests;

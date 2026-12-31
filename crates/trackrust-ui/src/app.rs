@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use egui::{CentralPanel, Color32, Context, Frame, Margin, Panel, Ui, ViewportCommand, Window};
@@ -19,6 +20,7 @@ use trackrust_core::plugin::{
     EditorState, ParamInfo, PluginDescriptor, SkippedPlugin, plugin_folders,
 };
 use trackrust_core::project::PROJECT_EXTENSION;
+use trackrust_core::updater::UpdateService;
 
 use crate::action::{Action, has_question, pressed_keys};
 use crate::browser::{self, Browser};
@@ -33,6 +35,7 @@ use crate::settings_page::{self, Category};
 use crate::shell::{self, Shell, Tab};
 use crate::theme::{self, colors};
 use crate::timeline::{self, Timeline};
+use crate::updates::{self, Updates};
 use crate::{device_panel, open_plugins, toolbar, transport};
 
 /// How often to look for telemetry and events while nothing is moving.
@@ -76,6 +79,7 @@ pub struct TrackRustApp {
     /// Where the program keeps its own files. `None` if it has to do without.
     folders: Option<AppFolders>,
     projects: Projects,
+    updates: Updates,
     /// What to do about the project, as soon as the current frame has been shown.
     steps: Vec<Step>,
     /// The title of the window.
@@ -183,6 +187,7 @@ impl TrackRustApp {
             input_chosen: false,
             folders,
             projects: Projects::default(),
+            updates: Updates::default(),
             steps: Vec::new(),
             title: String::new(),
             project_opened: false,
@@ -227,8 +232,15 @@ impl TrackRustApp {
         self.view.error = Some(problem);
     }
 
+    /// Lets the program look for new versions of itself. `opens_project` is whether the control thread is
+    /// about to open a project, which the user should see before any question.
+    pub fn enable_updates(&mut self, service: Arc<dyn UpdateService>, opens_project: bool) {
+        self.updates = Updates::new(service, opens_project);
+    }
+
     fn receive(&mut self) {
         while let Ok(event) = self.events.try_recv() {
+            self.updates.apply(&event);
             self.steps.extend(self.projects.apply(&event));
             match &event {
                 AudioEvent::ProjectOpened { .. } => self.forget_project(),
@@ -581,6 +593,7 @@ impl TrackRustApp {
             }),
             Action::ImportWav => return Some(Dialog::ImportWav),
             Action::LoadSample(track_id) => return Some(Dialog::LoadSample(track_id)),
+            Action::CheckForUpdates => self.updates.check_from_menu(),
             Action::OpenTab(Tab::Projects) => self.view.settings.prune_recent(),
             // Only change the window.
             Action::ShowAbout | Action::OpenTab(_) | Action::CloseEdit | Action::Toggle(_) => {}
@@ -655,13 +668,17 @@ impl TrackRustApp {
         match self.shell.tab {
             Tab::Edit => self.show_edit(ui, has_selection, &mut actions, &mut commands),
             Tab::Settings => {
+                let folders = settings_page::Folders {
+                    audio: self.browser.audio_folder(),
+                    project: self.projects.status.path.as_deref(),
+                    program: self.folders.as_ref(),
+                };
                 settings_page::show(
                     ui,
                     &mut self.settings_category,
                     &mut self.view,
-                    &self.browser,
-                    &self.projects.status,
-                    self.folders.as_ref(),
+                    &mut self.updates,
+                    folders,
                     &mut commands,
                 );
             }
@@ -681,6 +698,7 @@ impl TrackRustApp {
         for action in actions {
             dialog = self.perform(ui.ctx(), action, &mut commands).or(dialog);
         }
+        self.show_updates(ui);
         self.save_settings();
         self.steps.extend(self.projects.show(ui));
         self.make_way_for_questions(ui);
@@ -696,6 +714,7 @@ impl TrackRustApp {
                     }
                     ui.send_viewport_cmd(ViewportCommand::Close);
                 }
+                Step::Install => self.updates.install(),
             }
         }
         let title = self.projects.title();
@@ -712,6 +731,21 @@ impl TrackRustApp {
             ui.ctx().request_repaint_after(IDLE_REFRESH);
         }
         dialog
+    }
+
+    /// Shows what there is to know about updates, unless something else is more important.
+    fn show_updates(&mut self, ui: &Ui) {
+        let is_free = !self.view.telemetry.recording && !self.projects.is_busy();
+        let settings = &mut self.view.settings.updates;
+        let wish = self
+            .updates
+            .show(ui, settings, &self.projects.status, is_free);
+        self.steps.extend(wish.map(|wish| match wish {
+            updates::Wish::Install => Step::Install,
+            updates::Wish::SaveAndInstall => self.projects.save_first(Next::Install),
+            // The user has decided about the changes before.
+            updates::Wish::Quit => Step::Quit { decided: true },
+        }));
     }
 
     /// Sends the windows of plugins behind this one while there is a question, which they may cover.

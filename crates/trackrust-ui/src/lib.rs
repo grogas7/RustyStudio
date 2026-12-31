@@ -16,7 +16,8 @@
 //! row there can be a lane for its [`automation`]. The [`editor`] turns what the user does to
 //! clips into commands. Everything else that can be asked for, by menu, panel or key, is an
 //! [`Action`](action::Action), which the [`app`] carries out. What has to be settled before
-//! another project can be opened is up to [`projects`].
+//! another project can be opened is up to [`projects`]. New versions of the program are offered by
+//! [`updates`].
 
 mod action;
 mod app;
@@ -42,6 +43,7 @@ mod timeline;
 mod toolbar;
 mod track_controls;
 mod transport;
+mod updates;
 mod widgets;
 
 pub use app::TrackRustApp;

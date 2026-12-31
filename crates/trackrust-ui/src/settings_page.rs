@@ -3,19 +3,20 @@
 use std::path::Path;
 
 use egui::{
-    Align2, CentralPanel, Color32, ComboBox, FontId, Frame, Id, Margin, Panel, Rect, Role,
-    ScrollArea, Sense, Ui, UiBuilder, WidgetInfo, pos2, vec2,
+    Align2, Button, CentralPanel, Color32, ComboBox, FontId, Frame, Id, Label, Margin, Panel, Rect,
+    Role, ScrollArea, Sense, Ui, UiBuilder, WidgetInfo, pos2, vec2,
 };
 use trackrust_core::arrangement::SnapGrid;
 use trackrust_core::files::AppFolders;
-use trackrust_core::message::{AudioCommand, ProjectStatus};
+use trackrust_core::message::AudioCommand;
 
 use crate::action::SHORTCUTS;
 use crate::app::ViewState;
-use crate::browser::{Browser, scan_button};
+use crate::browser::scan_button;
 use crate::device_panel;
 use crate::settings::{AUTOSAVE_SECONDS, DISPLAY_SCALES, Settings};
 use crate::theme::{ColorScheme, colors};
+use crate::updates::Updates;
 use crate::widgets::{Row, icon};
 
 const NAVIGATION_WIDTH: f32 = 192.0;
@@ -85,7 +86,7 @@ impl Category {
             }
             Self::General => {
                 "Copies of unsaved changes are made in the background. If TrackRust is not closed \
-                 properly, it offers them when it starts."
+                 properly, it offers them when it starts. New versions are looked for once a day."
             }
             Self::KeyboardShortcuts => "The keys that work in the edit.",
             Self::MidiDevices => {
@@ -100,14 +101,23 @@ impl Category {
     }
 }
 
-/// `category` is the one that is open. `folders` are those that the program keeps its own files in.
+/// Where things are, for the page about that.
+pub(crate) struct Folders<'a> {
+    /// The one with WAV files that the browser shows.
+    pub audio: Option<&'a Path>,
+    /// The file of the project.
+    pub project: Option<&'a Path>,
+    /// Those that the program keeps its own files in.
+    pub program: Option<&'a AppFolders>,
+}
+
+/// `category` is the one that is open.
 pub(crate) fn show(
     ui: &mut Ui,
     category: &mut Category,
     view: &mut ViewState,
-    browser: &Browser,
-    projects: &ProjectStatus,
-    folders: Option<&AppFolders>,
+    updates: &mut Updates,
+    folders: Folders,
     commands: &mut Vec<AudioCommand>,
 ) {
     Panel::left("settings navigation")
@@ -135,15 +145,14 @@ pub(crate) fn show(
                 }
                 Category::FileLocations => {
                     section(ui, "File Locations");
-                    let folder = browser.audio_folder();
-                    let folder = folder.map(|folder| folder.display().to_string());
+                    let folder = folders.audio.map(|folder| folder.display().to_string());
                     text_row(ui, "WAV files", folder.as_deref().unwrap_or("None yet"));
                     let folder = |path: Option<&Path>| match path {
                         Some(path) => path.display().to_string(),
                         None => "None".into(),
                     };
-                    let project = projects.path.as_deref().and_then(Path::parent);
-                    let (config, recovery) = match folders {
+                    let project = folders.project.and_then(Path::parent);
+                    let (config, recovery) = match folders.program {
                         Some(folders) => (Some(&*folders.config), Some(folders.recovery())),
                         None => (None, None),
                     };
@@ -151,7 +160,10 @@ pub(crate) fn show(
                     text_row(ui, "Settings", &folder(config));
                     text_row(ui, "Autosaved projects", &folder(recovery.as_deref()));
                 }
-                Category::General => show_general(ui, &mut view.settings),
+                Category::General => {
+                    show_general(ui, &mut view.settings);
+                    show_updates(ui, &mut view.settings, updates);
+                }
                 Category::KeyboardShortcuts => {
                     section(ui, "Keyboard Shortcuts");
                     for (keys, effect) in SHORTCUTS {
@@ -246,6 +258,32 @@ fn show_general(ui: &mut Ui, settings: &mut Settings) {
 
     section(ui, "At the Start");
     check(ui, "Follow the playhead", &mut settings.follow);
+}
+
+fn show_updates(ui: &mut Ui, settings: &mut Settings, updates: &mut Updates) {
+    section(ui, "Updates");
+    let settings = &mut settings.updates;
+    check(
+        ui,
+        "Check for updates on startup",
+        &mut settings.check_on_startup,
+    );
+    let rect = line(ui);
+    let name = concat!("This is version ", env!("CARGO_PKG_VERSION"));
+    label(ui, rect, 6.0, name, colors().text);
+    let left = rect.left() + FIELD_LEFT;
+    let button = Rect::from_x_y_ranges(left..=left + 96.0, rect.y_range().shrink(4.0));
+    ui.add_enabled_ui(updates.can_check(), |ui| {
+        if ui.put(button, Button::new("Check now")).clicked() {
+            updates.check_now();
+        }
+    });
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        ui.add_space(6.0);
+        // Wraps, because reasons can be long.
+        ui.add(Label::new(updates.status(settings)).wrap());
+    });
 }
 
 fn duration(seconds: u32) -> String {
