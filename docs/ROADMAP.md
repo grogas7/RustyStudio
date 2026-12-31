@@ -274,7 +274,7 @@ Acceptance criteria: A project saved and reopened after an app restart comes bac
 
 M7 — Built-in Instruments (optional)
 
-Status: M7a complete (subtractive synth with parameters, instrument window, automation, saved settings). M7b is next after 0.2.0, see below (WAV sampler, hosting of CLAP and VST3 instrument plugins)
+Status: M7a complete (subtractive synth with parameters, instrument window, automation, saved settings). M7b1 complete (WAV sampler). M7b2 is pending (hosting of CLAP and VST3 instrument plugins), see below for both
 
 Depends on: M5
 
@@ -426,11 +426,33 @@ Not in scope: punch-in, overdubbing, several takes, the inputs of ASIO drivers, 
 
 M7b — Sampler and Instrument Plugins
 
-Status: planned, next after 0.2.0
+Status: M7b1 complete, not released yet. M7b2 pending, next
 
 Depends on: M7a
 
-Scope: a sampler (load WAV, pitch-shift by MIDI note), and hosting of CLAP and VST3 instrument plugins.
+M7b1 — Sampler
+
+Status: complete on 2026-12-31
+
+Scope:
+
+- A second built-in instrument, the Sampler. It plays one WAV file (mono or stereo) at the pitch of the note, with up to 16 notes at once.
+
+- Parameters: gain, root note and release. They have sliders and automation, like those of the synth.
+
+- Files with any sample rate are in tune: the speed is 2^((note - root note) / 12) × rate of the file / rate of the device.
+
+- The path of the sample is saved with the project, relative to its folder if it is in there. If the file is missing, the sampler stays, silent, with a warning.
+
+- Another sample, or another instrument, lets the old one fade out first. Everything else leaves the notes that sound alone.
+
+Not in scope: loops, several samples or velocity layers, an envelope with attack and decay, start and end points.
+
+M7b2 — Instrument Plugins
+
+Status: pending
+
+Scope: hosting of CLAP and VST3 instrument plugins. In project files, that is another kind of instrument with a field of its own.
 
 
 
@@ -612,7 +634,7 @@ As of M6, in projects and settings:
 
 As of M7a, in instruments:
 
-- The TrackRust Synth is the only instrument. A sampler and the hosting of instrument plugins are M7b.
+- The TrackRust Synth is the only instrument. The sampler came with M7b1, and the hosting of instrument plugins is M7b2.
 
 - The synth has one oscillator for each of its 16 voices: no unison, no sub-oscillator, and no control over the polyphony. Both sides are the same.
 
@@ -623,6 +645,20 @@ As of M7a, in instruments:
 - The parameters of instruments are not undoable, like the settings of tracks and plugins. Removing an instrument also removes its settings and its automation, and that removal is not undoable either.
 
 - There is no preset system yet.
+
+As of M7b1, in the sampler:
+
+- One sample for all notes, played once. There is no loop: a note that is longer than the sample is silent in the end.
+
+- The pitch changes by playing faster or slower, with straight lines between the samples of the file. A sample is shorter the higher it is played, and far above the root note, there are wrong frequencies (aliasing).
+
+- Files with more than two channels are averaged to one.
+
+- The file is kept in memory as a whole, in stereo, which takes 23 MB per minute at 48 kHz. A sample is loaded on the control thread, so a very long file delays other commands.
+
+- Loading and clearing a sample, the choice of the instrument and its parameters are not undoable. A missing file is only looked for again when the project is opened, or with "Load sample".
+
+- 0.2.0 and older versions cannot open projects with a sampler. They say that the project is damaged.
 
 As of M9a, in audio input:
 

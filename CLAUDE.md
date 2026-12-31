@@ -118,17 +118,24 @@ An instrument (`trackrust-core/src/instrument.rs`) turns the notes of a track in
 the track's plugin. `InstrumentProcessor` moves from snapshot to snapshot like a plugin's
 processor. All that the control thread has of it is the queue for its parameters
 (`InstrumentControl`). `mixer/notes.rs` plays the notes, exact to the sample. The synthesizer itself
-is in `instrument/synth.rs`.
+is in `instrument/synth.rs`, and the sampler in `instrument/sampler.rs`. A track has an
+`InstrumentKind`, which is just a name, and a field with the settings of each kind.
 
 - **All notes are let go of** when playback stops, jumps or loops. With a new snapshot, only the
   tracks whose clips or instrument have changed do so. A track that does not get MIDI any more only lets go of
   the keys of the MIDI device. Each track has a hash of these, so it does
   not matter which command it was. Everything else, such as faders, must not interrupt a note.
 - **The parameters of instruments are not a part of the snapshot either.** The values that the user
-  has set are in the `Track` as `SynthParams`, and saved with it. `Player` sends changes through the
+  has set are in the `Track` as `SynthParams` or `SamplerSettings`, and saved with it. Use
+  `Track::instrument_param` and the like, which know the kind. `Player` sends changes through the
   queue. On the audio thread, `ParamTable` lets automation win, as for plugins.
 - **IDs and defaults of these parameters never change.** Projects refer to the IDs, and leave out
-  what has its default value.
+  what has its default value. No two kinds share an ID, because automation knows nothing else.
+- **The audio of a sample is shared with an `Arc`**: by the track, wherever it is (also in the history),
+  and by the instrument. So the last reference is never dropped on the audio thread. Another sample
+  takes another instrument (`InstrumentSettings::is_same_sound`).
+- **A track has room for one instrument in a snapshot.** One that takes the place of another waits for
+  the snapshot after the one in which that fades out, see `Player::send_snapshot`.
 - **The selected track is not a part of the snapshot.** It only matters to the telemetry, so it goes
   to the callback as an `RtCommand`.
 - **MIDI input is only as exact as a block**, and so is recording. The callback plays an event at
