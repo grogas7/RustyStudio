@@ -22,8 +22,9 @@ synthesizer and a sampler of its own, or with instrument plugins.
 - **Sampler**: plays a WAV file at the pitch of the notes
 - **Low latency**: ASIO and WASAPI, with a choice of outputs
 - **Projects** with all settings, a copy that is saved in the background, and recovery after a crash
+- **Updates** from within the program
 
-This is version 0.4.0, an early one. Please read [what it cannot do yet](#known-limitations).
+This is version 0.5.0, an early one. Please read [what it cannot do yet](#known-limitations).
 
 ## Install
 
@@ -35,7 +36,7 @@ those cost money every year, so Windows warns you about it once. `SHA256SUMS.txt
 
 Windows 10 or 11, 64 bit.
 
-1. Open `TrackRust-0.4.0-windows-x64.msi`. If "Windows protected your PC" appears, click **More info**
+1. Open `TrackRust-0.5.0-windows-x64.msi`. If "Windows protected your PC" appears, click **More info**
    and then **Run anyway**.
 2. Follow the installer. It asks for the permission of an administrator, because TrackRust is
    installed for all users.
@@ -45,6 +46,8 @@ TrackRust plays through ASIO if your computer has an ASIO driver, and through WA
 low latency, install the driver of your audio interface, or a general one such as ASIO4ALL. The button
 at the top right of the window switches between them, chooses the output, and changes the size of the
 buffer.
+
+Later versions can be installed [from within TrackRust](#updates).
 
 To remove TrackRust, use **Settings**, **Apps** in Windows. Your settings stay in
 `%APPDATA%\TrackRust`.
@@ -314,6 +317,31 @@ Two minutes after a change, TrackRust saves a copy in a folder of its own, and n
 project itself. After a crash, it offers this copy when it starts. The time can be changed in
 **Settings**, **General**, and **File Locations** shows the folders.
 
+### Updates
+
+When TrackRust starts, it asks GitHub for the latest [release](https://github.com/grogas7/TrackRust/releases), at
+most once a day. This happens in the background. Without an internet connection, nothing happens at all. If there
+is a newer version, TrackRust tells you what is new:
+
+- **Update now** downloads the installer for Windows. You can cancel that at any time.
+- **Skip this version** never mentions this version again.
+- **Remind me later** asks again the next day.
+
+After the download, TrackRust compares the checksum of the installer with the one in `SHA256SUMS.txt` of the
+release. If it is not the same, the installer is deleted. If a release has no such file, TrackRust says that the
+installer could not be verified, and leaves the decision to you.
+
+Then it asks whether to continue. If the project has unsaved changes, you can save it first. **Installing needs the
+rights of an administrator**, so Windows asks for the permission. It names an unknown publisher, because TrackRust
+is not signed. If you say no, nothing changes. Otherwise TrackRust closes, the new version is installed, and it
+starts by itself. If something goes wrong, the old version starts again and says what has happened.
+
+You can also use **Check for Updates…** in the Help menu, or **Check now** in **Settings**, **General**. The check at
+the start can be turned off there. Installers are kept in `%APPDATA%\TrackRust\updates`, but only the latest one.
+
+A copy of TrackRust that was never installed, such as one that you have built yourself, can do this too. The update
+is installed like any other, and the copy stays as it is.
+
 ## Known limitations
 
 The most important ones:
@@ -333,6 +361,7 @@ The most important ones:
 - VST3 plugins and the windows of plugins need Windows.
 - Changes in the mixer cannot be undone.
 - Automation is drawn by hand. The movements of faders are not recorded.
+- Updates can only be installed on Windows, and there is no way back to the old version from within TrackRust.
 
 [Known issues](docs/KNOWN_ISSUES.md) has all of them, the [roadmap](docs/ROADMAP.md) what is planned,
 and the [changelog](CHANGELOG.md) what has changed.

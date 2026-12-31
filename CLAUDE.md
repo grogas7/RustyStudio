@@ -2,7 +2,7 @@
 
 TrackRust is a GPLv3 digital audio workstation written from scratch in Rust,
 independent of JUCE and Tracktion. It is a Cargo workspace: `trackrust-core`
-(audio graph, DSP, plugin hosting, session model), `trackrust-io` (cpal audio,
+(audio graph, DSP, plugin hosting, session model, updates), `trackrust-io` (cpal audio,
 midir/wmidi MIDI, file read/write), `trackrust-ui` (egui/eframe shell, timeline,
 mixer), and the root binary `src/main.rs`, which wires the layers together.
 
@@ -205,6 +205,17 @@ and `plugin_folders`.
 
 **Read `docs/ROADMAP.md` before starting each milestone.** It defines the scope
 and acceptance criteria.
+
+Updates (`trackrust-core/src/updater.rs`) come from the releases on GitHub. The UI (`updates.rs`) runs each step
+on a thread of its own through the trait `UpdateService`, which the tests replace. Read `updater/install.rs`
+before changing how an update is installed.
+
+- **GitHub is asked at most once in 24 hours**, unless the user wants it, because it limits requests per network.
+- **Nothing is installed while the program runs.** A copy of it waits for its end. So `main.rs` has to keep the
+  options `--install-update`, `--restart-after-update` and `--update-failed`.
+- **The names of the installer and of `SHA256SUMS.txt` are how older versions find them.** Never change them in
+  `build-msi.ps1` or `release.yml`.
+- **Tests use neither the network nor the installer.**
 
 Errors (`trackrust-core/src/error.rs`): every module has its own type, and `TrackRustError` wraps them
 where they leave the program's modules, in `main` and in what the control thread reports. A failed

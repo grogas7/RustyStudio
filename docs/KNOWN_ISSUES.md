@@ -1,4 +1,4 @@
-# Known issues and limitations of 0.4.0
+# Known issues and limitations of 0.5.0
 
 What does not work, or not in the way you may expect. The [roadmap](ROADMAP.md) has what is planned for
 later. Please report anything else as an
@@ -12,6 +12,30 @@ later. Please report anything else as an
   machines with macOS for it. The program compiles there and its automatic tests have passed, but nobody
   has used it on a real Mac.
 - There are no packages for Linux.
+
+## Updates
+
+- **Updates can only be installed on Windows.** Elsewhere, TrackRust says that there is a newer version, but has
+  no installer for it: macOS packaging still pending.
+- **Installing needs the rights of an administrator**, because TrackRust is installed for all users. Windows names
+  an unknown publisher, because TrackRust is not signed.
+- **An update needs a restart of TrackRust**, because Windows cannot replace a program that is running. TrackRust
+  closes, and starts again after the installation.
+- **There is no way back to the old version from within TrackRust.** Remove the new one in the settings of Windows and
+  install the old one by hand. Projects that were saved with the new version may not open in the old one.
+- **The checksum can only be verified if the release has `SHA256SUMS.txt`.** Without it, TrackRust says so and lets
+  you decide. The checksum comes from the same place as the installer, so it finds damaged downloads, but would
+  not help if somebody took over the releases themselves.
+- **GitHub answers 60 requests per hour for each network.** So TrackRust only asks by itself if the last answer is
+  older than 24 hours. "Check now" always asks, and says so if there were too many requests. This also means that
+  a new version, or a reminder, can take a day to appear.
+- **Pre-releases are ignored**, such as 1.0.0-beta.1.
+- **Updates go to the usual folder** (`C:\Program Files\TrackRust`), even if TrackRust was installed in another one.
+  That one is removed then. Shortcuts that you have made yourself may not work any more.
+- If a plugin keeps TrackRust from closing for more than two minutes, the update is not installed.
+- After a click on Cancel, a download that has stalled can take up to 30 seconds until its file is deleted.
+- Close other copies of TrackRust before you install an update. Otherwise, Windows may ask to close them, or to
+  restart the computer.
 
 ## Audio devices
 
@@ -196,7 +220,7 @@ later. Please report anything else as an
 
 ## Projects
 
-- **TrackRust 0.3.0 and older cannot open projects that were saved with 0.4.0**, and say so. The other way round
+- **TrackRust 0.3.0 and older cannot open projects that were saved with 0.4.0 or newer**, and say so. The other way round
   works.
 - Audio files are not copied into the project, which only refers to them. A missing file cannot be
   replaced: its clips stay, silent and with a red outline, until the file is back and the project is

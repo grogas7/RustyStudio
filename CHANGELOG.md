@@ -2,6 +2,34 @@
 
 What has changed in each version of TrackRust, for its users.
 
+## 0.5.0 (2026-12-31)
+
+TrackRust finds its own updates, and installs them if you want it to. There is an installer for Windows, but no
+package for macOS yet.
+
+### New
+
+- **Updates.** When TrackRust starts, it asks GitHub whether there is a newer version, at most once a day. If
+  there is one, you can install it, skip this version, or be reminded later. TrackRust downloads the
+  installer, compares its checksum with that of the release, and asks once more. Windows then asks for the
+  permission of an administrator. TrackRust closes, and the new version starts by itself.
+- **Check for updates whenever you want**, with **Check for Updates…** in the Help menu, or with **Check now** in
+  **Settings**, **General**. The check when TrackRust starts can be turned off there.
+- If the project has unsaved changes, TrackRust offers to save them before it closes for an update.
+
+### What to know before you start
+
+- **Version 0.4.0 and older do not look for updates.** Install this one by hand, as before.
+- The question about an update never interrupts a recording, and waits until the project is open. The music goes
+  on behind it.
+- To look for updates, TrackRust connects to GitHub. It sends its version and nothing about you or your
+  projects. As with every connection, GitHub sees your IP address.
+- If you do not give Windows the permission, nothing changes and TrackRust stays open.
+- Updates always go to the usual folder, `C:\Program Files\TrackRust`, also if you chose another one before.
+
+The full list is in
+[Known issues](https://github.com/grogas7/TrackRust/blob/main/docs/KNOWN_ISSUES.md).
+
 ## 0.4.0 (2026-12-31)
 
 Several effects on a track, a timeline that is easier to get around in, and fewer clicks to record. There is

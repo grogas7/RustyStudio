@@ -504,6 +504,34 @@ Not in scope: other modes of monitoring, zooming in height, heights for buses an
 
 
 
+0.5 — Updates (M10)
+
+Status: complete on 2026-12-31, not released yet. Windows only; macOS packaging still pending runner availability.
+
+Depends on: 0.4
+
+Goal: Get a new version without a browser.
+
+Scope:
+
+- When the program starts, it asks GitHub for the latest release, on a thread of its own and at most once in 24 hours. The time and the version of the last answer are in the settings.
+
+- A newer version is offered in a window: update now, skip this version, or later. It waits for the first seconds, the opening of a project, other questions and recordings.
+
+- The installer is downloaded with its progress, can be cancelled, and is verified with SHA256SUMS.txt of the release.
+
+- After a last question, which also offers to save the project, a copy of the program with the rights of an administrator waits for the end of the program and runs msiexec. A second copy without these rights starts the program again.
+
+- Entries in the Help menu and in the settings.
+
+Acceptance criteria: nothing on the network or the disk blocks the window or the audio; without an answer or the permission of Windows, the program goes on as before; a wrong checksum is never installed; all of it is tested without network and without installing.
+
+Not in scope: updates on macOS and Linux, pre-releases, going back to an older version, signed installers, updates in the background without a question.
+
+Not tested yet: a whole update from one published version to the next, because 0.5.0 is the first one that can do it.
+
+
+
 Also planned next
 
 - The macOS package (scripts/package-macos.sh) and testing it on real hardware, as soon as GitHub has macOS runners available.
