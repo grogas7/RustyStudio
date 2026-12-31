@@ -9,6 +9,9 @@
 //! trackrust --bench-callback       measure the audio callback, see `measure`
 //! trackrust --soak                 look for memory leaks, see `measure`
 //! ```
+//!
+//! The program starts itself with three more options to install an update, see
+//! `trackrust_core::updater`.
 
 // Without a console window, except in debug builds. See `attach_console`.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -23,6 +26,7 @@ use trackrust_core::error::TrackRustError;
 use trackrust_core::files::AppFolders;
 use trackrust_core::message::{command_channel, event_channel, telemetry_channel};
 use trackrust_core::plugin::{SCAN_ARGUMENT, run_scanner};
+use trackrust_core::updater;
 use trackrust_io::audio::{StartOptions, spawn_control_thread};
 use trackrust_ui::{Settings, TrackRustApp};
 
@@ -36,8 +40,17 @@ fn main() -> ExitCode {
     let mode = args.next_if(|arg| arg.to_string_lossy().starts_with("--"));
     let args: Vec<_> = args.collect();
     let path = args.first().map(PathBuf::from);
-    let Some(mode) = mode else {
-        let result = run_window(path);
+    // After an update that has failed, the window opens as usual, but tells about it.
+    let failure = mode
+        .as_ref()
+        .filter(|mode| *mode == updater::UPDATE_FAILED_ARGUMENT)
+        .map(|_| args.first().and_then(|code| code.to_str()?.parse().ok()));
+    let (path, failure) = match failure {
+        Some(code) => (None, Some(updater::describe_failure(code.unwrap_or(1)))),
+        None => (path, None),
+    };
+    let Some(mode) = mode.filter(|_| failure.is_none()) else {
+        let result = run_window(path, failure);
         if let Err(error) = &result {
             // There may be no console that anybody could read.
             trackrust_ui::show_fatal_error(&error.to_string());
@@ -45,6 +58,14 @@ fn main() -> ExitCode {
         return finish(result);
     };
 
+    if mode == updater::INSTALL_ARGUMENT {
+        // A number of Windows Installer, which `ExitCode` has no room for.
+        std::process::exit(updater::run_installer(&args) as i32);
+    }
+    if mode == updater::RESTART_ARGUMENT {
+        updater::run_restart(&args);
+        return ExitCode::SUCCESS;
+    }
     attach_console();
     let args = args.iter().map(|arg| arg.to_string_lossy().into_owned());
     let options: Vec<String> = args.collect();
@@ -82,7 +103,8 @@ fn attach_console() {
     }
 }
 
-fn run_window(path: Option<PathBuf>) -> Result<(), TrackRustError> {
+/// `notice` is something that the user should read first.
+fn run_window(path: Option<PathBuf>, notice: Option<String>) -> Result<(), TrackRustError> {
     // Without them, nothing is autosaved and the settings do not last.
     let folders = AppFolders::of_user();
     let (settings, problem) = match &folders {
@@ -114,7 +136,7 @@ fn run_window(path: Option<PathBuf>) -> Result<(), TrackRustError> {
         settings,
         folders,
     );
-    if let Some(problem) = problem {
+    if let Some(problem) = notice.or(problem) {
         app.report(problem);
     }
     let mut viewport = eframe::egui::ViewportBuilder::default()

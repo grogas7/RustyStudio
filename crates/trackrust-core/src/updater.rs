@@ -1,4 +1,5 @@
-//! Finds out whether there is a newer version of the program.
+//! Finds out whether there is a newer version of the program, [downloads](download) its installer, and
+//! [starts](install) that.
 //!
 //! The versions are the releases of the repository on GitHub, whose API is asked for the latest one. All
 //! of this blocks, so it must run on a thread of its own: neither on the one of the window nor on the
@@ -11,9 +12,14 @@
 //!
 //! **Pre-releases** such as `1.0.0-beta.1` are never offered, see [`OFFER_PRE_RELEASES`].
 
+mod download;
+mod install;
+
 use std::error::Error;
 use std::fmt;
 use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use reqwest::StatusCode;
@@ -21,6 +27,12 @@ use reqwest::blocking::{Client, Response};
 use reqwest::header::ACCEPT;
 use semver::Version;
 use serde_derive::Deserialize;
+
+pub use download::{Downloaded, Progress, clean_old_updates};
+pub use install::{
+    INSTALL_ARGUMENT, RESTART_ARGUMENT, UPDATE_FAILED_ARGUMENT, describe_failure, run_installer,
+    run_restart,
+};
 
 /// The version of this program.
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -90,6 +102,18 @@ pub enum UpdateError {
     RateLimited,
     /// The answer is not what it should be.
     InvalidResponse(String),
+    /// The release has no installer for this system.
+    NoInstaller,
+    /// The installer is not the one that was released. It has been deleted.
+    WrongChecksum,
+    /// The user does not want to wait for the download.
+    Cancelled,
+    /// A file of the update cannot be written or read.
+    File(String),
+    /// The user has not given the permission of an administrator.
+    NotPermitted,
+    /// The installer could not be started for another reason.
+    NotStarted(String),
 }
 
 impl fmt::Display for UpdateError {
@@ -108,6 +132,24 @@ impl fmt::Display for UpdateError {
             ),
             Self::InvalidResponse(reason) => {
                 write!(f, "the answer of GitHub makes no sense: {reason}")
+            }
+            Self::NoInstaller => write!(f, "there is no installer for this system"),
+            Self::WrongChecksum => write!(
+                f,
+                "the installer is damaged or was changed: it does not have the checksum of the \
+                 release. It was deleted, and nothing was installed"
+            ),
+            Self::Cancelled => write!(f, "the download was cancelled"),
+            Self::File(reason) => write!(f, "the installer could not be saved: {reason}"),
+            Self::NotPermitted => write!(
+                f,
+                "Windows was not given the permission to install the update. Nothing has changed"
+            ),
+            Self::NotStarted(reason) => {
+                write!(
+                    f,
+                    "the installer could not be started: {reason}. Nothing has changed"
+                )
             }
         }
     }
@@ -197,6 +239,53 @@ fn is_installer(name: &str) -> bool {
         .and_then(|rest| rest.strip_suffix("-windows-x64.msi"));
     let is_harmless = |c: char| c.is_ascii_alphanumeric() || ".-_+".contains(c);
     version.is_some_and(|version| !version.is_empty() && version.chars().all(is_harmless))
+}
+
+/// What the window needs for updates. Everything blocks, for minutes if need be, so it has to be called on a
+/// thread of its own.
+pub trait UpdateService: Send + Sync {
+    /// Looks for a newer version. `None` if this is the latest one.
+    fn check(&self) -> Result<Option<UpdateAvailable>, UpdateError>;
+
+    /// Downloads the installer of a release and verifies it.
+    fn download(
+        &self,
+        release: &ReleaseInfo,
+        progress: &mut dyn FnMut(Progress),
+        cancelled: &AtomicBool,
+    ) -> Result<Downloaded, UpdateError>;
+
+    /// Starts to install. After success, the program has to end, because the installer waits for that. After
+    /// an error, everything is as before.
+    fn install(&self, update: &Downloaded) -> Result<(), UpdateError>;
+}
+
+/// Asks the real GitHub, and keeps the installers in a folder of the program.
+pub struct GitHubUpdates {
+    pub updater: Updater,
+    /// See [`AppFolders::updates`](crate::files::AppFolders::updates).
+    pub folder: PathBuf,
+}
+
+impl UpdateService for GitHubUpdates {
+    fn check(&self) -> Result<Option<UpdateAvailable>, UpdateError> {
+        self.updater.check()
+    }
+
+    fn download(
+        &self,
+        release: &ReleaseInfo,
+        progress: &mut dyn FnMut(Progress),
+        cancelled: &AtomicBool,
+    ) -> Result<Downloaded, UpdateError> {
+        let folder: &Path = &self.folder;
+        self.updater
+            .download_update(release, folder, progress, cancelled)
+    }
+
+    fn install(&self, update: &Downloaded) -> Result<(), UpdateError> {
+        install::install(update)
+    }
 }
 
 /// Asks GitHub.

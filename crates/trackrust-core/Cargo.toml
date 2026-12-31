@@ -33,6 +33,9 @@ directories.workspace = true
 reqwest.workspace = true
 serde_json.workspace = true
 semver.workspace = true
+sha2.workspace = true
+hex.workspace = true
+tempfile.workspace = true
 
 # The editor windows of plugins, and starting the installer of an update.
 [target.'cfg(windows)'.dependencies.windows-sys]
@@ -40,6 +43,8 @@ workspace = true
 features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
     "Win32_System_Diagnostics_Debug",
     "Win32_System_LibraryLoader",
     "Win32_System_Ole",
