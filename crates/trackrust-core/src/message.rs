@@ -119,6 +119,12 @@ pub enum AudioCommand {
         track_id: u64,
         monitor: bool,
     },
+    /// How high a track is in the timeline, or `None` for the usual height. Makes no difference to the
+    /// sound, but is saved with the project.
+    SetTrackHeight {
+        track_id: u64,
+        height: Option<f32>,
+    },
     SetTrackInstrument {
         track_id: u64,
         instrument: Option<InstrumentKind>,
@@ -267,6 +273,7 @@ impl AudioCommand {
             | Self::SetTrackArmed { .. }
             | Self::SetTrackInputSource { .. }
             | Self::SetTrackMonitor { .. }
+            | Self::SetTrackHeight { .. }
             | Self::SetTrackInstrument { .. }
             | Self::SetInstrumentPlugin { .. }
             | Self::SetInstrumentParam { .. }
@@ -362,6 +369,7 @@ impl AudioCommand {
             | Self::SetTrackArmed { .. }
             | Self::SetTrackInputSource { .. }
             | Self::SetTrackMonitor { .. }
+            | Self::SetTrackHeight { .. }
             | Self::SetTrackInstrument { .. }
             | Self::SetInstrumentPlugin { .. }
             | Self::SetInstrumentParam { .. }
@@ -882,6 +890,10 @@ mod tests {
             AudioCommand::SetTrackMonitor {
                 track_id: 1,
                 monitor: true,
+            },
+            AudioCommand::SetTrackHeight {
+                track_id: 1,
+                height: Some(80.0),
             },
             AudioCommand::SetInputDevice {
                 name: Some("Microphone".into()),

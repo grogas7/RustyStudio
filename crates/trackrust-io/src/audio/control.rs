@@ -444,6 +444,10 @@ impl Control {
                     .edit_track(track_id, |track| track.monitor = monitor);
                 Ok(())
             }
+            AudioCommand::SetTrackHeight { track_id, height } => {
+                self.player.set_track_height(track_id, height);
+                Ok(())
+            }
             AudioCommand::SetTrackInstrument {
                 track_id,
                 instrument,

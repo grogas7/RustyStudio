@@ -362,6 +362,12 @@ impl Window {
                 AudioCommand::SetTrackMonitor { track_id, monitor } => {
                     arrangement.track_mut(*track_id).unwrap().monitor = *monitor;
                 }
+                AudioCommand::SetTrackHeight { track_id, height } => {
+                    arrangement
+                        .track_mut(*track_id)
+                        .unwrap()
+                        .set_height(*height);
+                }
                 AudioCommand::SetTrackInstrument {
                     track_id,
                     instrument,
@@ -928,6 +934,33 @@ fn the_loop_can_extend_over_the_tracks() {
     window.click("Loop markers extend over tracks");
     window.click("Edit 1");
     assert!(reaches(&window));
+}
+
+/// Everything below a track moves with its edge at once, without waiting for the control thread.
+#[test]
+fn tracks_are_resized_live() {
+    let mut window = Window::new();
+    let [track_1, track_2] = ["Track 1", "Track 2"].map(|name| window.find(name));
+    let owner = Some(StripId::Track(1));
+    window.app.timeline.automation.toggle(owner);
+    window.frame(Vec::new());
+    let lane = window.find("Track 2").y - track_2.y;
+    // As far from the name as the next track is, without the space in between.
+    let edge = track_2 - vec2(0.0, 16.0);
+    window.drag(edge, vec2(0.0, 40.0));
+    assert_eq!(window.find("Track 1"), track_1);
+    assert_eq!(window.find("Track 2").y, track_2.y + 40.0 + lane + 20.0);
+    let last = window.carry_out().pop();
+    let height = Some(92.0);
+    assert_eq!(
+        last,
+        Some(AudioCommand::SetTrackHeight {
+            track_id: 1,
+            height
+        })
+    );
+    assert_eq!(window.app.view.arrangement.tracks[0].height, height);
+    assert!(!window.app.view.can_undo);
 }
 
 fn is_purple(color: Color32) -> bool {

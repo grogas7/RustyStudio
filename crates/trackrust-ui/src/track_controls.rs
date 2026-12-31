@@ -32,6 +32,8 @@ const TOGGLE_WIDTH: f32 = 26.0;
 const PAN_HEIGHT: f32 = 9.0;
 /// Both sides together.
 const LEVELS_HEIGHT: f32 = 7.0;
+/// In a row that is higher than this, the controls stay at the top.
+const MAX_HEIGHT: f32 = 76.0;
 const INPUT_METER_HEIGHT: f32 = 4.0;
 
 /// Where the controls are. The master has the same columns, so that they line up.
@@ -109,7 +111,7 @@ pub(crate) fn show(
         toggles,
         more_toggles,
         input,
-    } = Columns::new(rect);
+    } = Columns::new(rect.with_max_y(rect.bottom().min(rect.top() + MAX_HEIGHT)));
     let id = Id::unique("track controls").with(track.id);
     let (plugin, instrument) = plugin.split_top_bottom_at_fraction(0.5);
     let plugin = plugin.with_max_y(plugin.bottom() - 1.0);
@@ -124,7 +126,8 @@ pub(crate) fn show(
         request = Some(Request::ShowInstrument);
     }
 
-    let (pan_rect, gain_rect) = gain.split_top_bottom_at_y(gain.top() + PAN_HEIGHT);
+    let (pan_rect, gain_rect) =
+        gain.split_top_bottom_at_y(gain.top() + PAN_HEIGHT.min(gain.height() * 0.22));
     let target = AutomationTarget::pan(strip);
     let pan = pan_now(view, target, track.pan);
     if let Some(pan) = pan_slider(ui, pan_rect, id.with("pan"), &track.name, pan) {
@@ -581,7 +584,9 @@ pub(crate) fn gain_and_levels(
     gain: f32,
     levels: [f32; 2],
 ) -> Option<f32> {
-    let (arrow, meter) = rect.split_top_bottom_at_y(rect.bottom() - LEVELS_HEIGHT);
+    // Leaves enough for the gain in low rows.
+    let levels_height = LEVELS_HEIGHT.min(rect.height() * 0.3);
+    let (arrow, meter) = rect.split_top_bottom_at_y(rect.bottom() - levels_height);
     let new = gain_arrow(ui, arrow.with_max_y(arrow.bottom() - 2.0), id, name, gain);
     let (left, right) = meter.split_top_bottom_at_fraction(0.5);
     for (side, level) in [left, right].into_iter().zip(levels) {
@@ -873,7 +878,12 @@ fn toggle_in(
         rect.center(),
         Align2::CENTER_CENTER,
         letter,
-        FontId::proportional(if letter.len() > 1 { 11.0 } else { 13.0 }),
+        FontId::proportional(if letter.len() > 1 {
+            11.0
+        } else {
+            // Fits into low rows as well.
+            13.0_f32.min(rect.height() * 0.95)
+        }),
         if on { Color32::WHITE } else { colors().text },
     );
     response.on_hover_text(hint).clicked()

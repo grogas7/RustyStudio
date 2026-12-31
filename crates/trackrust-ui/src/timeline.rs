@@ -18,7 +18,8 @@ use egui::{
     WidgetInfo, pos2, vec2,
 };
 use trackrust_core::arrangement::{
-    Arrangement, ClipRef, TimeSelection, Track, beats_to_samples, samples_to_beats,
+    Arrangement, ClipRef, MAX_TRACK_HEIGHT, MIN_TRACK_HEIGHT, TimeSelection, Track,
+    beats_to_samples, samples_to_beats,
 };
 use trackrust_core::edit::EditCommand;
 use trackrust_core::message::AudioCommand;
@@ -33,8 +34,11 @@ use crate::theme::colors;
 use crate::{clip, track_controls};
 
 const RULER_HEIGHT: f32 = 26.0;
+/// Unless the user has chosen another one, see [`Track::height`].
 const ROW_HEIGHT: f32 = 52.0;
 const ROW_SPACING: f32 = 2.0;
+/// How much of a row belongs to its lower edge, which can be dragged. The space below it does as well.
+const ROW_EDGE: f32 = 3.0;
 pub(crate) const HEADER_WIDTH: f32 = 96.0;
 /// How red the lane of a track is while something is recorded to it.
 pub(crate) const RECORDED_LANE: f32 = 0.12;
@@ -737,12 +741,14 @@ fn show_rows(
         }
         let shown = area.show(ui, |ui| {
             let arrangement = &view.arrangement;
-            let tracks = arrangement.tracks.iter();
-            let open = tracks.map(|track| automation.is_open(Some(StripId::Track(track.id))));
-            let rows = Rows::new(ui.cursor().top(), open, *scale, areas.lanes);
+            let tracks = arrangement.tracks.iter().map(|track| {
+                let is_open = automation.is_open(Some(StripId::Track(track.id)));
+                (row_height(track), is_open)
+            });
+            let rows = Rows::new(ui.cursor().top(), tracks, *scale, areas.lanes);
             let width = areas.rows.width() - RIGHT_MARGIN;
             for (index, track) in arrangement.tracks.iter().enumerate() {
-                let (_, row) = ui.allocate_space(vec2(width, ROW_HEIGHT));
+                let (_, row) = ui.allocate_space(vec2(width, row_height(track)));
                 if ui.is_rect_visible(row) {
                     let is_selected = selected == Some(track.id);
                     let new = show_row(
@@ -758,10 +764,12 @@ fn show_rows(
                         commands,
                     );
                     request = new.or(request.take());
+                    show_edge(ui, row, track, commands);
                 }
                 let owner = Some(StripId::Track(track.id));
                 if automation.is_open(owner) {
-                    let (_, lane) = ui.allocate_space(vec2(width, LANE_HEIGHT));
+                    let height = lane_height(row_height(track));
+                    let (_, lane) = ui.allocate_space(vec2(width, height));
                     let color = view.track_colors.get(track.id);
                     let (scale, lanes) = (&rows.scale, rows.lanes);
                     if ui.is_rect_visible(lane)
@@ -790,66 +798,168 @@ fn show_rows(
     request
 }
 
+/// How high the row of a track is, without its automation.
+fn row_height(track: &Track) -> f32 {
+    track.height.unwrap_or(ROW_HEIGHT)
+}
+
+/// How high the automation below a row is. High tracks have more room for it, and low ones as much as
+/// ever, because there would not be enough for its controls.
+fn lane_height(row: f32) -> f32 {
+    LANE_HEIGHT.max(row)
+}
+
+/// The lower edge of a row, which changes the height of the track when it is dragged. A double click
+/// brings the usual height back.
+fn show_edge(ui: &Ui, row: Rect, track: &Track, commands: &mut Vec<AudioCommand>) {
+    let y = row.bottom() - ROW_EDGE..=row.bottom() + ROW_SPACING;
+    let id = Id::unique("row edge").with(track.id);
+    let response = ui
+        .interact(
+            Rect::from_x_y_ranges(row.x_range(), y),
+            id,
+            Sense::click_and_drag(),
+        )
+        .on_hover_and_drag_cursor(CursorIcon::ResizeVertical);
+    response.widget_info(|| {
+        let name = format!("Height of {}", track.name);
+        WidgetInfo::slider(true, row.height().into(), name)
+    });
+
+    // How far above the edge it was grabbed, so that it does not jump to the pointer.
+    if let Some(origin) = drag_origin(ui, &response) {
+        ui.data_mut(|data| data.insert_temp(id, row.bottom() - origin.y));
+    }
+    let mut height = track.height;
+    if response.dragged_by(PointerButton::Primary)
+        && let Some(pointer) = response.interact_pointer_pos()
+        && let Some(grabbed) = ui.data(|data| data.get_temp::<f32>(id))
+    {
+        let new = (pointer.y + grabbed - row.top())
+            .round()
+            .clamp(MIN_TRACK_HEIGHT, MAX_TRACK_HEIGHT);
+        height = (new != ROW_HEIGHT).then_some(new);
+    }
+    if response.double_clicked() {
+        height = None;
+    }
+    if height != track.height {
+        let track_id = track.id;
+        commands.push(AudioCommand::SetTrackHeight { track_id, height });
+    }
+
+    let is_dragged = response.dragged_by(PointerButton::Primary);
+    if is_dragged || response.hovered() {
+        let color = colors()
+            .accent
+            .gamma_multiply(if is_dragged { 1.0 } else { 0.6 });
+        let y = row.bottom() - 0.5;
+        ui.painter().hline(row.x_range(), y, (1.0, color));
+        let grip = pos2(row.left() + HEADER_WIDTH / 2.0, y);
+        let grip = Rect::from_center_size(grip, vec2(28.0, 3.0));
+        ui.painter().rect_filled(grip, 1.5, color);
+    }
+    if !is_dragged {
+        response.on_hover_text("Drag to change the height of this track, double-click to reset it");
+    }
+}
+
 /// Where the rows of the tracks are on the screen.
 struct Rows {
     /// The upper end of each one, which may be out of view, and the end of the last one. A row
     /// is higher if the automation of its track is below it.
     tops: Vec<f32>,
+    /// How high each track is, without its automation.
+    heights: Vec<f32>,
     scale: Scale,
     lanes: Rangef,
 }
 
-impl Rows {
-    const DISTANCE: f32 = ROW_HEIGHT + ROW_SPACING;
-    /// The part of a row that is the track itself, and not what follows below it.
-    const TRACK: f32 = ROW_HEIGHT / Self::DISTANCE;
+/// One of the [`Rows`].
+struct Row {
+    top: f32,
+    /// Of the track itself.
+    track: f32,
+    /// From the top to the next row.
+    distance: f32,
+}
 
-    /// `open` tells for each track whether its automation is visible.
-    fn new(top: f32, open: impl Iterator<Item = bool>, scale: Scale, lanes: Rangef) -> Self {
-        let mut tops = vec![top];
+impl Rows {
+    /// The part of a row that is the track itself, and not what follows below it, as far as
+    /// [`Place::row`] is concerned. How high they really are does not matter there.
+    const TRACK: f32 = 0.9;
+
+    /// `tracks` tells for each track how high it is, and whether its automation is visible.
+    fn new(
+        top: f32,
+        tracks: impl Iterator<Item = (f32, bool)>,
+        scale: Scale,
+        lanes: Rangef,
+    ) -> Self {
+        let (mut tops, mut heights) = (vec![top], Vec::new());
         let mut end = top;
-        tops.extend(open.map(|open| {
-            end += Self::DISTANCE;
-            if open {
-                end += LANE_HEIGHT + ROW_SPACING;
+        for (height, is_open) in tracks {
+            end += height + ROW_SPACING;
+            if is_open {
+                end += lane_height(height) + ROW_SPACING;
             }
-            end
-        }));
-        Self { tops, scale, lanes }
+            tops.push(end);
+            heights.push(height);
+        }
+        Self {
+            tops,
+            heights,
+            scale,
+            lanes,
+        }
     }
 
-    /// Where a row begins and how high it is. Before the first and after the last track, it
-    /// goes on with rows of the usual height.
-    fn row(&self, index: i64) -> (f32, f32) {
-        let last = self.tops.len() as i64 - 1;
-        let known = index.clamp(0, last);
-        let top = self.tops[known as usize] + (index - known) as f32 * Self::DISTANCE;
-        let next = usize::try_from(index + 1)
+    /// Before the first and after the last track, it goes on with rows of the usual height.
+    fn row(&self, index: i64) -> Row {
+        const DISTANCE: f32 = ROW_HEIGHT + ROW_SPACING;
+        let known = usize::try_from(index)
             .ok()
-            .and_then(|next| self.tops.get(next));
-        let height = next
-            .filter(|_| index >= 0)
-            .map_or(Self::DISTANCE, |next| next - top);
-        (top, height)
+            .and_then(|index| Some((index, *self.heights.get(index)?)));
+        if let Some((index, track)) = known {
+            let top = self.tops[index];
+            return Row {
+                top,
+                track,
+                distance: self.tops[index + 1] - top,
+            };
+        }
+        let nearest = index.clamp(0, self.heights.len() as i64);
+        Row {
+            top: self.tops[nearest as usize] + (index - nearest) as f32 * DISTANCE,
+            track: ROW_HEIGHT,
+            distance: DISTANCE,
+        }
     }
 
     fn place(&self, pos: Pos2) -> Place {
-        let last = self.tops.len() as i64 - 1;
+        let last = self.heights.len() as i64;
         let index = match self.tops.partition_point(|top| *top <= pos.y) as i64 - 1 {
             // Above or below all tracks.
             index if index < 0 || index == last => {
-                let known = index.max(0);
-                let beyond = (pos.y - self.tops[known as usize]) / Self::DISTANCE;
-                known + beyond.floor() as i64
+                let Row { top, distance, .. } = self.row(last);
+                let (known, top) = match index {
+                    ..0 => (0, self.tops[0]),
+                    _ => (last, top),
+                };
+                known + ((pos.y - top) / distance).floor() as i64
             }
             index => index,
         };
-        let (top, height) = self.row(index);
+        let Row {
+            top,
+            track,
+            distance,
+        } = self.row(index);
         let y = pos.y - top;
-        let part = if y < ROW_HEIGHT {
-            y / Self::DISTANCE
+        let part = if y < track {
+            y / track * Self::TRACK
         } else {
-            egui::remap(y, ROW_HEIGHT..=height, Self::TRACK..=1.0)
+            egui::remap(y, track..=distance, Self::TRACK..=1.0)
         };
         Place {
             beat: self.scale.beat(pos.x),
@@ -859,19 +969,23 @@ impl Rows {
 
     /// The opposite of [`place`](Self::place).
     fn pos(&self, place: Place) -> Pos2 {
-        let (top, height) = self.row(place.row.floor() as i64);
+        let Row {
+            top,
+            track,
+            distance,
+        } = self.row(place.row.floor() as i64);
         let part = place.row - place.row.floor();
         let y = if part < Self::TRACK {
-            part * Self::DISTANCE
+            part / Self::TRACK * track
         } else {
-            egui::remap(part, Self::TRACK..=1.0, ROW_HEIGHT..=height)
+            egui::remap(part, Self::TRACK..=1.0, track..=distance)
         };
         pos2(self.scale.x(place.beat), top + y)
     }
 
     fn lane(&self, index: usize) -> Rect {
-        let (top, _) = self.row(index as i64);
-        Rect::from_x_y_ranges(self.lanes, top..=top + ROW_HEIGHT)
+        let row = self.row(index as i64);
+        Rect::from_x_y_ranges(self.lanes, row.top..=row.top + row.track)
     }
 }
 

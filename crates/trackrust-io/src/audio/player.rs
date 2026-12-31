@@ -415,6 +415,15 @@ impl Player {
         }
     }
 
+    /// Changes how high a track is in the timeline. Neither the audio thread nor the history cares. The
+    /// UI, which is where this comes from, shows it already.
+    pub fn set_track_height(&mut self, track_id: u64, height: Option<f32>) {
+        if let Some(track) = self.arrangement.track_mut(track_id) {
+            track.set_height(height);
+            self.project.touch();
+        }
+    }
+
     /// Gives a track another instrument, or takes it away. This cannot be undone either, and
     /// neither can the loss of what the user has set for the previous one, and of its automation. It
     /// may also change the source of the track, see [`Arrangement::set_instrument`].

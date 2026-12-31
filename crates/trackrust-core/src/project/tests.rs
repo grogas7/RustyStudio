@@ -50,6 +50,7 @@ fn arrangement(audio: PathBuf) -> Arrangement {
     track.plugin = Some(plugin("Amp"));
     track.input_source = InputSource::Audio;
     track.monitor = true;
+    track.height = Some(120.0);
     track.sends = vec![Send {
         bus_id: 2,
         level_db: -7.5,
@@ -739,4 +740,33 @@ fn tracks_of_older_projects_listen_to_midi() {
     }
     let text = to_ron(&project).unwrap();
     assert_eq!(sources(&text), [Audio, None, None, Midi, Midi]);
+}
+
+/// Files from before version 0.4 have no heights, and those of today only if the user has chosen any.
+#[test]
+fn heights_of_tracks_are_optional_and_limited() {
+    let mut project = Project::new(Arrangement::default());
+    for id in 1..=4 {
+        project.arrangement.add_track(id);
+    }
+    let text = to_ron(&project).unwrap();
+    assert!(!text.contains("height"));
+    assert_eq!(Project::parse(&text).unwrap(), project);
+
+    for (track, height) in project.arrangement.tracks[1..]
+        .iter_mut()
+        .zip([90.0, 7.0, 9e9])
+    {
+        track.height = Some(height);
+    }
+    let text = to_ron(&project).unwrap();
+    assert_eq!(text.matches("height: Some(").count(), 3);
+    assert!(text.contains("format_version: 1,"));
+    let heights = |text: &str| -> Vec<Option<f32>> {
+        let tracks = Project::parse(text).unwrap().arrangement.tracks;
+        tracks.iter().map(|track| track.height).collect()
+    };
+    let limited = [None, Some(90.0), Some(30.0), Some(300.0)];
+    assert_eq!(heights(&text), limited);
+    assert_eq!(heights(&text.replace("Some(90.0)", "Some(NaN)"))[1], None);
 }

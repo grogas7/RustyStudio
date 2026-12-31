@@ -288,6 +288,12 @@ impl Screen {
                 AudioCommand::Redo => {
                     self.history.redo(arrangement).unwrap();
                 }
+                AudioCommand::SetTrackHeight { track_id, height } => {
+                    arrangement
+                        .track_mut(*track_id)
+                        .unwrap()
+                        .set_height(*height);
+                }
                 _ => {}
             }
             let editor = &mut self.timeline.editor;
@@ -383,7 +389,12 @@ fn the_wheel_scrolls_through_time_and_tracks() {
     screen.click(500.0, first_row);
     assert!(matches!(screen.request, Some(Request::SelectTrack(1))));
     screen.wheel(500.0, 200.0, -6.0, Modifiers::NONE);
-    screen.click(500.0, first_row);
+    // Not on the edge between two tracks, which does something else.
+    let offset = screen.timeline.rows.offset % (ROW_HEIGHT + ROW_SPACING);
+    screen.click(
+        500.0,
+        TRACKS_TOP + 1.5 * (ROW_HEIGHT + ROW_SPACING) - offset,
+    );
     assert!(matches!(screen.request, Some(Request::SelectTrack(2..))));
     assert_eq!(screen.timeline.scroll, 0.0);
 }
@@ -984,7 +995,9 @@ fn rows_make_room_for_automation() {
     let scale = timeline(50.0, 0.0).scale(Rangef::new(0.0, 1_000.0));
     let rows = Rows::new(
         100.0,
-        [false, true, false].into_iter(),
+        [false, true, false]
+            .map(|is_open| (ROW_HEIGHT, is_open))
+            .into_iter(),
         scale,
         Rangef::EVERYTHING,
     );
@@ -1159,4 +1172,131 @@ fn the_plain_wheel_scrolls_in_time_if_all_tracks_are_in_view() {
     screen.wheel(500.0, 200.0, 3.0, CTRL);
     assert!(screen.view().0 > zoom);
     assert!((screen.timeline.rows.offset - 2.0 * offset).abs() < 1.0);
+}
+
+#[test]
+fn rows_have_different_heights() {
+    let scale = timeline(50.0, 0.0).scale(Rangef::new(0.0, 1_000.0));
+    let tracks = [(30.0, false), (200.0, true), (30.0, true), (100.0, false)];
+    let rows = Rows::new(100.0, tracks.into_iter(), scale, Rangef::EVERYTHING);
+    // The automation is as high as the track, but never lower than usual.
+    let tops = [100.0, 132.0, 536.0, 568.0 + LANE_HEIGHT + 2.0];
+    for (index, (top, (height, _))) in tops.into_iter().zip(tracks).enumerate() {
+        let lane = rows.lane(index);
+        assert_eq!((lane.top(), lane.height()), (top, height));
+        let row = |y: f32| rows.place(pos2(0.0, y)).row.floor();
+        assert_eq!((row(top), row(top + height)), (index as f32, index as f32));
+    }
+    for y in (0..900).map(|y| y as f32 + 0.5) {
+        let place = rows.place(pos2(77.0, y));
+        assert!((rows.pos(place) - pos2(77.0, y)).length() < 0.01, "{y}");
+    }
+}
+
+impl Screen {
+    /// The lower edge of a track.
+    fn edge(&self, index: usize) -> f32 {
+        let tracks = &self.view.arrangement.tracks[..=index];
+        let rows = tracks.iter().map(|track| row_height(track) + ROW_SPACING);
+        TRACKS_TOP + rows.sum::<f32>() - ROW_SPACING - 1.0
+    }
+
+    /// Drags the lower edge of a track step by step, with the control thread keeping up.
+    fn resize(&mut self, index: usize, x: f32, by: f32) {
+        let y = self.edge(index);
+        self.move_to((x, y));
+        self.button(PointerButton::Primary, true, (x, y));
+        for step in 1..=5 {
+            self.move_to((x, y + by * step as f32 / 5.0));
+            self.carry_out();
+        }
+        self.button(PointerButton::Primary, false, (x, y + by));
+        self.carry_out();
+        self.time += 1.0;
+    }
+
+    fn heights(&self) -> Vec<f32> {
+        let tracks = self.view.arrangement.tracks.iter();
+        tracks.map(row_height).collect()
+    }
+}
+
+#[test]
+fn dragging_the_lower_edge_of_a_track_changes_its_height() {
+    let mut screen = Screen::with_clips();
+    screen.request = None;
+    // From the name, a clip, and the controls.
+    screen.resize(0, 40.0, 60.0);
+    assert_eq!(screen.heights(), [112.0, 52.0, 52.0, 52.0]);
+    screen.resize(1, START + 6.0 * BEAT, 20.0);
+    screen.resize(1, 1_000.0, -30.0);
+    assert_eq!(screen.heights(), [112.0, 42.0, 52.0, 52.0]);
+    // It stays within limits, and does not jump when the pointer returns.
+    screen.resize(1, 40.0, -200.0);
+    assert_eq!(screen.heights()[1], MIN_TRACK_HEIGHT);
+    screen.resize(1, 40.0, 100.0);
+    screen.resize(1, 40.0, 250.0);
+    assert_eq!(screen.heights()[1], MAX_TRACK_HEIGHT);
+    // Nothing else has happened, and there is nothing to undo.
+    screen.assert_untouched();
+    assert_eq!(screen.clips(), [FIRST, SECOND, THIRD]);
+
+    // A double click brings the usual height back. If a track has that, there is no command.
+    screen.view.arrangement.tracks[1].set_height(Some(90.0));
+    screen.frame(Vec::new());
+    let y = screen.edge(1);
+    screen.click(40.0, y);
+    screen.time -= 1.0;
+    screen.click(40.0, y);
+    let reset = AudioCommand::SetTrackHeight {
+        track_id: 2,
+        height: None,
+    };
+    assert_eq!(screen.carry_out(), [reset]);
+    screen.click(40.0, screen.edge(1));
+    screen.time -= 1.0;
+    screen.click(40.0, screen.edge(1));
+    assert!(screen.commands.is_empty());
+    // As does dragging it there.
+    screen.resize(0, 40.0, -60.0);
+    assert_eq!(screen.view.arrangement.tracks[0].height, None);
+}
+
+/// Clips, the pointer and the controls all go by the height of the row.
+#[test]
+fn everything_fits_into_rows_of_any_height() {
+    for height in [MIN_TRACK_HEIGHT, 140.0] {
+        let mut screen = Screen::with_clips();
+        screen.view.arrangement.tracks[0].set_height(Some(height));
+        screen.frame(Vec::new());
+        let below = height - ROW_HEIGHT;
+        let lower = |(x, y): (f32, f32)| (x, y + below);
+        screen.drag((at(3.0, 0).0, TRACKS_TOP + height - 8.0), lower(at(5.0, 1)));
+        assert_eq!(screen.clips()[0], (1, 2, 2.0, 8.0));
+        screen.drag(lower(at(12.0, 2)), lower(at(5.0, 1)));
+        assert_eq!(screen.selection(), [1, 3]);
+        screen.commands.clear();
+
+        // Mute, solo and automation of the first two tracks.
+        let controls = height.min(76.0);
+        for (track, top, height) in [
+            (1, TRACKS_TOP, controls),
+            (2, TRACKS_TOP + height + ROW_SPACING, ROW_HEIGHT),
+        ] {
+            screen.click(1_105.0, top + height * 0.3);
+            screen.click(1_105.0, top + height * 0.7);
+            let sent = std::mem::take(&mut screen.commands);
+            let expected = [
+                AudioCommand::SetTrackMute {
+                    track_id: track,
+                    mute: true,
+                },
+                AudioCommand::SetTrackSolo {
+                    track_id: track,
+                    solo: true,
+                },
+            ];
+            assert_eq!(sent, expected);
+        }
+    }
 }

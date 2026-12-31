@@ -119,6 +119,7 @@ fn fill(fixture: &mut Fixture, audio: &Path) -> u64 {
         track.set_gain(0.5);
         track.set_pan(-0.5);
     });
+    player.set_track_height(1, Some(123.0));
 
     player
         .set_instrument(2, Some(InstrumentKind::Synth))
@@ -569,6 +570,10 @@ fn everything_that_would_be_lost_counts_as_a_change() {
                 player.load_plugin(OnTrack(1), &descriptor).unwrap();
             }),
         ),
+        (
+            "height",
+            Box::new(|player| player.set_track_height(1, Some(80.0))),
+        ),
         ("no bus", Box::new(move |player| player.remove_bus(bus_id))),
         (
             "new bus",
@@ -884,4 +889,40 @@ fn autosaving_waits_for_its_time_and_can_be_off() {
     assert!(fixture.player.autosave_if_due().is_err());
     assert!(fixture.player.autosave_if_due().is_ok());
     assert!(fixture.player.project_status().dirty);
+}
+
+#[test]
+fn the_height_of_a_track_is_saved_but_changes_nothing_else() {
+    let folder = TestFolder::new("height");
+    let path = folder.file("song.trackrust");
+    let mut fixture = player_with_plugins(&[RATE]);
+    fixture.settle();
+    fixture.player.take_arrangement_changed();
+    fixture.player.set_track_height(2, Some(140.0));
+    fixture.player.set_track_height(99, Some(140.0));
+    // Nothing for the audio thread, and nothing to undo.
+    assert!(!fixture.player.snapshot_outdated);
+    assert!(!fixture.player.take_arrangement_changed() && !fixture.player.history.can_undo());
+    assert!(fixture.player.project_status().dirty);
+    fixture
+        .with_audio(|player| player.save_project(&path))
+        .unwrap();
+
+    let mut other = player_with_plugins(&[RATE]);
+    other
+        .with_audio(|player| player.open_project(&path))
+        .unwrap();
+    let heights = |player: &Player| -> Vec<Option<f32>> {
+        let tracks = player.arrangement().tracks.iter();
+        tracks.map(|track| track.height).collect()
+    };
+    let opened = heights(&other.player);
+    assert_eq!(opened, heights(&fixture.player));
+    assert_eq!(opened[1], Some(140.0));
+    // Undoing something else leaves it alone, and a restored track has it again.
+    let remove = EditCommand::RemoveTrack { track_id: 2 };
+    other.player.edit(&remove).unwrap();
+    other.player.set_track_height(1, Some(60.0));
+    other.player.undo().unwrap();
+    assert_eq!(heights(&other.player)[..2], [Some(60.0), Some(140.0)]);
 }

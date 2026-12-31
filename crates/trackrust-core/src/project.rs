@@ -47,7 +47,8 @@
 //! Something new does not need another version as long as a file without it still means the same.
 //! That is why the settings of instruments, which version 1 did not have at first, are only
 //! written if they are different from their defaults: without them, an instrument sounds as it
-//! always has. The same goes for another kind of instrument, such as the sampler, which older versions
+//! always has. The heights of tracks are only written if the user has changed them, for the same
+//! reason. The same goes for another kind of instrument, such as the sampler, which older versions
 //! of the program do not know: they cannot misunderstand such a file, because they refuse to read it.
 //! The sources of tracks for their input are always written, because a file without them
 //! is from a time when armed tracks and those with an instrument listened to MIDI.
@@ -320,6 +321,7 @@ fn tidy(arrangement: &mut Arrangement) -> Result<(), String> {
         }
         track.set_gain(track.gain);
         track.set_pan(track.pan);
+        track.set_height(track.height);
         let params = track.instrument_params;
         for info in SynthParams::INFO {
             let value = params.get(info.id).unwrap_or(info.default);

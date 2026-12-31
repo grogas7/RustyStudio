@@ -977,6 +977,11 @@ impl ViewState {
                     track.monitor = monitor;
                 }
             }
+            AudioCommand::SetTrackHeight { track_id, height } => {
+                if let Some(track) = arrangement.track_mut(track_id) {
+                    track.set_height(height);
+                }
+            }
             AudioCommand::SetTrackInstrument {
                 track_id,
                 instrument,

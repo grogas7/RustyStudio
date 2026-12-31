@@ -26,6 +26,10 @@ pub const MAX_BPM: f64 = 400.0;
 /// The loudest that anything can be set to: about +6 dB.
 pub const MAX_GAIN: f32 = 2.0;
 
+/// The limits for [`Track::height`], in points.
+pub const MIN_TRACK_HEIGHT: f32 = 30.0;
+pub const MAX_TRACK_HEIGHT: f32 = 300.0;
+
 /// The samples that each entry of [`Clip::peak`] covers.
 pub const PEAK_FRAMES: usize = 256;
 
@@ -75,6 +79,10 @@ pub struct Track {
     /// To different buses, and at most
     /// [`MAX_SENDS_PER_TRACK`](crate::mixer::MAX_SENDS_PER_TRACK).
     pub sends: Vec<Send>,
+    /// How high the track is in the timeline, in points, or `None` for the usual height. Only the UI
+    /// cares about this. It is saved with the project, but cannot be undone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<f32>,
 }
 
 impl Track {
@@ -95,6 +103,7 @@ impl Track {
             instrument_plugin: None,
             plugin: None,
             sends: Vec::new(),
+            height: None,
         }
     }
 
@@ -110,6 +119,12 @@ impl Track {
         if pan.is_finite() {
             self.pan = pan.clamp(-1.0, 1.0);
         }
+    }
+
+    /// Limits `height` to the valid range, in whole points.
+    pub fn set_height(&mut self, height: Option<f32>) {
+        let height = height.filter(|height| height.is_finite());
+        self.height = height.map(|height| height.round().clamp(MIN_TRACK_HEIGHT, MAX_TRACK_HEIGHT));
     }
 
     /// The name of its instrument, for display.
@@ -948,6 +963,16 @@ mod tests {
         track.set_gain(f32::NAN);
         track.set_pan(f32::NAN);
         assert_eq!((track.gain, track.pan), (MAX_GAIN, -1.0));
+        for (height, expected) in [
+            (Some(100.4), Some(100.0)),
+            (Some(1.0), Some(MIN_TRACK_HEIGHT)),
+            (Some(1e9), Some(MAX_TRACK_HEIGHT)),
+            (Some(f32::NAN), None),
+            (None, None),
+        ] {
+            track.set_height(height);
+            assert_eq!(track.height, expected);
+        }
     }
 
     /// The start, the length and the offset in beats. At 120 bpm, a beat is 24000 samples.
