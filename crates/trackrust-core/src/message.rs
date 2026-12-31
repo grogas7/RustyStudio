@@ -238,6 +238,9 @@ pub enum AudioCommand {
     ClosePluginEditor {
         strip: StripId,
     },
+    /// Whether the windows of plugins stay in front of the window of the program, as they do at first. They
+    /// are in the way of a question there.
+    KeepEditorsInFront(bool),
     /// Replaces everything by a few empty tracks. Like the next two, this does not ask what to do
     /// with unsaved changes.
     NewProject,
@@ -318,6 +321,7 @@ impl AudioCommand {
             | Self::ScanPlugins
             | Self::OpenPluginEditor { .. }
             | Self::ClosePluginEditor { .. }
+            | Self::KeepEditorsInFront(_)
             | Self::NewProject
             | Self::OpenProject { .. }
             | Self::RecoverProject { .. }
@@ -352,6 +356,7 @@ impl AudioCommand {
             | Self::ScanPlugins
             | Self::OpenPluginEditor { .. }
             | Self::ClosePluginEditor { .. }
+            | Self::KeepEditorsInFront(_)
             | Self::NewProject
             | Self::OpenProject { .. }
             | Self::RecoverProject { .. }

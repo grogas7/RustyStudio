@@ -280,6 +280,9 @@ Plugins that have been removed from the computer disappear from the list by them
   unload it.
 - V shows the panel **Plugins** with a card for every plugin in use. Click a card to select its track
   or bus and see its parameters, with a slider and an **A** for automation each.
+- The windows of several plugins can be open at once, and stay in front of TrackRust. The bar **Open
+  plugins** above the transport has an entry for each of them: click it to bring the window to the front, or
+  its **X** to close the window. The plugin stays loaded.
 - Each card has the delay of the plugin, and the total together with the audio device. TrackRust shows
   this delay, but does not make up for it: a track with such a plugin is heard later than others.
 

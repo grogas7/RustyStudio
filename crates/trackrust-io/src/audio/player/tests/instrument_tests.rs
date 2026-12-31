@@ -453,3 +453,109 @@ fn a_missing_instrument_leaves_its_track_silent() {
     fixture.run_to(3.5);
     assert_eq!(fixture.run().peak, 0.0);
 }
+
+/// The windows of plugins that exist on this thread, which are real ones.
+#[cfg(windows)]
+fn editor_windows() -> usize {
+    use windows_sys::Win32::Foundation::{HWND, LPARAM};
+    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumThreadWindows, GetClassNameW};
+    use windows_sys::core::BOOL;
+
+    unsafe extern "system" fn count(window: HWND, count: LPARAM) -> BOOL {
+        let mut name = [0; 64];
+        // SAFETY: The buffer has this length, and `count` is that of the caller, who waits.
+        unsafe {
+            let length = GetClassNameW(window, name.as_mut_ptr(), name.len() as i32);
+            let name = String::from_utf16_lossy(&name[..length as usize]);
+            if name == "TrackRust plugin editor" {
+                *(count as *mut usize) += 1;
+            }
+        }
+        1
+    }
+    let mut found = 0_usize;
+    // SAFETY: `count` is only called before this returns.
+    unsafe { EnumThreadWindows(GetCurrentThreadId(), Some(count), &raw mut found as LPARAM) };
+    found
+}
+
+/// Each plugin has a window of its own, which only goes together with that plugin.
+#[cfg(windows)]
+#[test]
+fn several_editors_are_open_at_once() {
+    use trackrust_core::plugin::vst3_test_plugin;
+
+    let descriptor = vst3_test_plugin::descriptor();
+    let mut fixture = player_with_plugins(&[RATE]);
+    let bus_id = fixture.add_bus();
+    let places = [OnTrack(1), OnTrack(2), OnTrack(3), StripId::Bus(bus_id)];
+    let open_all = |fixture: &mut Fixture| {
+        for strip in places {
+            // The same plugin everywhere.
+            fixture.player.load_plugin(strip, &descriptor).unwrap();
+            fixture.player.open_plugin_editor(strip).unwrap();
+        }
+        fixture.settle();
+    };
+    let open = |fixture: &mut Fixture| -> Vec<bool> {
+        let states = places.map(|strip| fixture.player.plugin_status(strip));
+        let is_open = |status: PluginStatus| status.editor == EditorState::Open;
+        states.map(|status| status.is_some_and(is_open)).to_vec()
+    };
+    open_all(&mut fixture);
+    assert_eq!((open(&mut fixture), editor_windows()), (vec![true; 4], 4));
+    // Again only brings it to the front.
+    fixture.player.open_plugin_editor(OnTrack(1)).unwrap();
+    fixture.settle();
+    assert_eq!((open(&mut fixture), editor_windows()), (vec![true; 4], 4));
+
+    // Closing one leaves its plugin, and the others.
+    fixture.player.close_plugin_editor(OnTrack(1));
+    assert_eq!(open(&mut fixture), [false, true, true, true]);
+    assert!(fixture.player.plugin_status(OnTrack(1)).is_some());
+    assert_eq!(editor_windows(), 3);
+    fixture.player.unload_plugin(OnTrack(2));
+    assert_eq!(open(&mut fixture), [false, false, true, true]);
+    let remove = EditCommand::RemoveTrack { track_id: 3 };
+    fixture.player.edit(&remove).unwrap();
+    assert_eq!(open(&mut fixture), [false, false, false, true]);
+    assert_eq!(editor_windows(), 1);
+    fixture.player.remove_bus(bus_id);
+    assert_eq!(editor_windows(), 0);
+    fixture.settle();
+
+    // An instrument has one next to that of the effect of its track, and takes it along.
+    let instrument = vst3_test_plugin::instrument_descriptor();
+    fixture
+        .player
+        .set_instrument_plugin(1, &instrument)
+        .unwrap();
+    for strip in [OnInstrument(1), OnTrack(1)] {
+        fixture.player.open_plugin_editor(strip).unwrap();
+    }
+    fixture.settle();
+    assert_eq!(editor_windows(), 2);
+    let synth = Some(InstrumentKind::Synth);
+    fixture.player.set_instrument(1, synth).unwrap();
+    let effect = fixture.player.plugin_status(OnTrack(1)).unwrap();
+    assert_eq!((effect.editor, editor_windows()), (EditorState::Open, 1));
+    fixture.player.close_plugin_editor(OnTrack(1));
+
+    // Another project, and the end of the program, close all of them.
+    let places = [OnTrack(1), OnTrack(2)];
+    let open_both = |fixture: &mut Fixture| {
+        for strip in places {
+            fixture.player.load_plugin(strip, &descriptor).unwrap();
+            fixture.player.open_plugin_editor(strip).unwrap();
+        }
+        fixture.settle();
+        assert_eq!(editor_windows(), 2);
+    };
+    open_both(&mut fixture);
+    fixture.with_audio(Player::new_project);
+    assert_eq!(editor_windows(), 0);
+    open_both(&mut fixture);
+    drop(fixture);
+    assert_eq!(editor_windows(), 0);
+}

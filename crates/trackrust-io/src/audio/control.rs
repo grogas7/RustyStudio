@@ -134,6 +134,8 @@ struct Control {
     history: (bool, bool),
     /// What the UI knows about [`Player::project_status`], or `None` if it is to be told again.
     project: Option<ProjectStatus>,
+    /// See [`AudioCommand::KeepEditorsInFront`].
+    editors_in_front: bool,
 }
 
 impl Control {
@@ -146,6 +148,7 @@ impl Control {
             plugin_cache: None,
             history: (false, false),
             project: None,
+            editors_in_front: true,
         }
     }
 
@@ -282,6 +285,7 @@ impl Control {
     fn update(&mut self) {
         #[cfg(windows)]
         handle_window_messages();
+        plugin::arrange_editors(self.editors_in_front);
         for strip in self.player.update() {
             self.announce_plugin(strip);
         }
@@ -560,6 +564,10 @@ impl Control {
             AudioCommand::ClosePluginEditor { strip } => {
                 self.player.close_plugin_editor(strip);
                 self.announce_plugin(strip);
+                Ok(())
+            }
+            AudioCommand::KeepEditorsInFront(in_front) => {
+                self.editors_in_front = in_front;
                 Ok(())
             }
             AudioCommand::NewProject => {

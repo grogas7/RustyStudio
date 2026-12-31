@@ -181,7 +181,8 @@ pub(crate) fn keys_are_free(ui: &Ui) -> bool {
     !has_question(ui) && !ui.ctx().egui_wants_keyboard_input()
 }
 
-fn has_question(ui: &Ui) -> bool {
+/// Whether there is a question on the screen that has to be answered first.
+pub(crate) fn has_question(ui: &Ui) -> bool {
     ui.memory(|memory| memory.top_modal_layer().is_some())
 }
 

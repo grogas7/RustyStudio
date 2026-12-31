@@ -29,6 +29,7 @@ mod icons;
 mod instrument_panel;
 mod left_panel;
 mod mixer;
+mod open_plugins;
 mod piano_roll;
 mod plugin_rack;
 mod projects;

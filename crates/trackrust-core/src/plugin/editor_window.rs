@@ -3,8 +3,13 @@
 //! Made with Win32 directly because winit cannot do it: a program can have only one winit
 //! event loop, which is eframe's on the UI thread, while plugins and therefore their windows
 //! have to stay on the control thread. That thread handles the messages.
+//!
+//! There can be any number of these windows at once, and none of them belongs to the window of the program,
+//! as far as Windows is concerned. Otherwise, the two threads would share their input, and a plugin that
+//! takes long would block the whole program. Because of that, [`arrange_editors`] has to do what
+//! Windows would do for windows that belong together.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::ptr;
 use std::rc::Rc;
@@ -15,12 +20,14 @@ use windows_sys::Win32::Graphics::Gdi::{BLACK_BRUSH, GetStockObject};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CREATESTRUCTW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow, GWL_STYLE,
-    GWLP_USERDATA, GetWindowLongPtrW, IDC_ARROW, IsIconic, LoadCursorW, RegisterClassW, SW_RESTORE,
-    SW_SHOWNORMAL, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, WINDOW_STYLE, WM_CLOSE,
-    WM_NCCREATE, WM_NCDESTROY, WM_SIZE, WNDCLASSW, WS_CAPTION, WS_CLIPCHILDREN, WS_MAXIMIZEBOX,
-    WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_THICKFRAME,
+    CREATESTRUCTW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow, GW_HWNDNEXT,
+    GW_HWNDPREV, GW_OWNER, GWL_STYLE, GWLP_USERDATA, GetForegroundWindow, GetWindow,
+    GetWindowLongPtrW, GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW, IsIconic,
+    LoadCursorW, RegisterClassW, SET_WINDOW_POS_FLAGS, SW_RESTORE, SW_SHOWNORMAL, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, WINDOW_STYLE, WM_CLOSE, WM_NCCREATE, WM_NCDESTROY,
+    WM_SIZE, WNDCLASSW, WS_CAPTION, WS_CLIPCHILDREN, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_OVERLAPPED,
+    WS_SYSMENU, WS_THICKFRAME,
 };
 
 use super::PluginError;
@@ -33,6 +40,11 @@ const RESIZABLE_STYLE: WINDOW_STYLE = FIXED_STYLE | WS_THICKFRAME | WS_MAXIMIZEB
 const INITIAL_SIZE: (u32, u32) = (800, 600);
 
 const STANDARD_DPI: f64 = 96.0;
+
+thread_local! {
+    /// The windows of this thread that have been shown and still exist.
+    static SHOWN: RefCell<Vec<HWND>> = const { RefCell::new(Vec::new()) };
+}
 
 /// Destroyed when dropped, so what the plugin has put inside must be gone by then.
 ///
@@ -126,6 +138,11 @@ impl EditorWindow {
 
     pub fn show(&self) {
         unsafe { ShowWindow(self.handle, SW_SHOWNORMAL) };
+        SHOWN.with_borrow_mut(|shown| {
+            if !shown.contains(&self.handle) {
+                shown.push(self.handle);
+            }
+        });
         self.focus();
     }
 
@@ -209,8 +226,74 @@ impl EditorWindow {
 
 impl Drop for EditorWindow {
     fn drop(&mut self) {
+        SHOWN.with_borrow_mut(|shown| shown.retain(|handle| *handle != self.handle));
         // SAFETY: This is the thread that created the window, because `Self` is not `Send`.
         unsafe { DestroyWindow(self.handle) };
+    }
+}
+
+/// Keeps the editors of this thread in front of the window of the program while the user works with that.
+/// Otherwise, every click there would hide them all behind it. If they are not to be `in_front`, they go
+/// behind it, because there is something that the user has to see. Windows of other programs are not
+/// affected, and neither are editors that are minimized. To be called regularly.
+pub fn arrange_editors(in_front: bool) {
+    const FLAGS: SET_WINDOW_POS_FLAGS =
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+    let shown = SHOWN.with_borrow(Vec::clone);
+    let Some(any) = shown.first() else {
+        return;
+    };
+    // SAFETY: All of these only look at windows, or change the order of those that belong to this thread.
+    // Handles of windows that are gone by now are allowed.
+    unsafe {
+        let front = GetForegroundWindow();
+        let (mut program, mut own_program) = (0, 0);
+        let thread = GetWindowThreadProcessId(front, &mut program);
+        let own_thread = GetWindowThreadProcessId(*any, &mut own_program);
+        // Editors have windows of their own, such as menus, on this thread. A dialog has an owner, and must
+        // stay in front of everything.
+        let is_main =
+            program == own_program && thread != own_thread && GetWindow(front, GW_OWNER).is_null();
+        if front.is_null() || !is_main {
+            return;
+        }
+        let editors = |direction| -> Vec<HWND> {
+            let next = move |window: &HWND| {
+                let next = GetWindow(*window, direction);
+                (!next.is_null()).then_some(next)
+            };
+            // Windows may change their order in the meantime, so this could go in circles.
+            let others = std::iter::successors(Some(front), next)
+                .skip(1)
+                .take(10_000);
+            let wanted = others.filter(|window| shown.contains(window));
+            wanted.filter(|window| IsIconic(*window) == 0).collect()
+        };
+        // Usually there are only a few windows above, and nothing to do.
+        let above = editors(GW_HWNDPREV);
+        if !in_front {
+            // The lowest comes first, so that they keep their order.
+            for window in above {
+                SetWindowPos(window, front, 0, 0, 0, 0, FLAGS);
+            }
+            return;
+        }
+        if above.len()
+            >= shown
+                .iter()
+                .filter(|window| IsIconic(**window) == 0)
+                .count()
+        {
+            return;
+        }
+        // The same here.
+        for window in editors(GW_HWNDNEXT).into_iter().rev() {
+            // This thread does not have the window that the user works with, so Windows ignores it if
+            // it asks for the top. Coming from the windows that are always on top leads there too.
+            for place in [HWND_TOPMOST, HWND_NOTOPMOST] {
+                SetWindowPos(window, place, 0, 0, 0, 0, FLAGS);
+            }
+        }
     }
 }
 
@@ -281,6 +364,30 @@ mod tests {
         window.state.client_size.set((500, 412));
         assert_eq!(window.take_resize(), Some((500, 412)));
         assert_eq!(window.take_resize(), None);
+    }
+
+    #[test]
+    fn windows_are_known_while_they_are_shown() {
+        let shown = || SHOWN.with_borrow(Vec::len);
+        let (first, second) = (
+            EditorWindow::new("A").unwrap(),
+            EditorWindow::new("B").unwrap(),
+        );
+        assert_eq!(shown(), 0);
+        first.show();
+        second.show();
+        first.show();
+        assert_eq!(shown(), 2);
+        // Harmless, whatever is in front at the moment.
+        for in_front in [true, false, true] {
+            arrange_editors(in_front);
+        }
+        drop(first);
+        assert_eq!(shown(), 1);
+        assert_ne!(unsafe { IsWindow(second.handle) }, 0);
+        drop(second);
+        assert_eq!(shown(), 0);
+        arrange_editors(true);
     }
 
     #[test]

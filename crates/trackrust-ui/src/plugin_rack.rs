@@ -196,26 +196,25 @@ fn show_card(
     }
 }
 
-/// Opens and closes the plugin's own window.
+/// Opens the plugin's own window, or brings it to the front. The list of [open
+/// plugins](crate::open_plugins) closes it.
 pub(crate) fn editor_button(
     ui: &mut Ui,
     editor: EditorState,
     strip: StripId,
 ) -> Option<AudioCommand> {
     let is_open = editor == EditorState::Open;
-    let (hint, command) = if is_open {
-        let command = AudioCommand::ClosePluginEditor { strip };
-        ("Closes the window of the plugin", command)
+    let hint = if is_open {
+        "Brings the window of the plugin to the front"
     } else {
-        let command = AudioCommand::OpenPluginEditor { strip };
-        ("Opens the window of the plugin", command)
+        "Opens the window of the plugin"
     };
     let available = editor != EditorState::Unavailable;
     ui.add_enabled(available, Button::new("Editor").selected(is_open))
         .on_hover_text(hint)
         .on_disabled_hover_text("This plugin has no window of its own")
         .clicked()
-        .then_some(command)
+        .then_some(AudioCommand::OpenPluginEditor { strip })
 }
 
 /// How much later the sound comes because of the plugin, and in total.

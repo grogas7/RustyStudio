@@ -187,6 +187,9 @@ and `plugin_folders`.
   the places again.
 - **VST3 parameters** have to reach both halves of a plugin: the controller, and the audio
   processor through the queue. That includes edits made in the plugin's own editor.
+- **Each plugin has an editor window of its own**, as many as the user wants. They must not belong to the window
+  of the program (no owner or parent), or a slow plugin blocks the UI thread. `plugin::arrange_editors` keeps
+  them in front of it instead. The UI lists them in `open_plugins.rs`.
 - **VST3 libraries are never unloaded** while the program runs, and `plugin::shut_down()`
   has to be called before it exits. Guitar Rig 7 crashes otherwise.
 - **Scanning** happens in separate processes: this same program with `--scan-plugin <path>`.

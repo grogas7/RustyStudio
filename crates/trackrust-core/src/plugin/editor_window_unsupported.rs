@@ -7,6 +7,9 @@ use super::PluginError;
 
 pub(super) struct EditorWindow(Infallible);
 
+/// There are none.
+pub fn arrange_editors(_: bool) {}
+
 impl EditorWindow {
     pub fn new(_: &str) -> Result<Self, PluginError> {
         Err(PluginError::EditorFailed(

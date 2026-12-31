@@ -14,6 +14,8 @@ but no package for macOS yet.
 - **Height of tracks.** Drag the lower edge of a track, from 30 to 300 points. Clips, waveforms, automation
   and controls follow at once. A double click brings the usual height back. Heights are saved with the
   project.
+- **List of open plugins.** A bar above the transport shows every plugin whose own window is open. A click on
+  an entry brings the window to the front, and its X closes it. The plugin stays loaded.
 
 ### Changed
 
@@ -25,6 +27,9 @@ but no package for macOS yet.
 - **A track that is armed for audio can be heard**, through its plugin, gain, pan and sends. There is no
   loudspeaker to click any more. Disarming the track or choosing another input ends it. Use headphones, or
   there will be feedback.
+- **The windows of several plugins stay visible.** They no longer disappear behind TrackRust when you click
+  there to open the next one.
+- **Editor** in the panel with the plugins brings a window that is open to the front, instead of closing it.
 - **R and the input of a track are below its name**, no longer at the right end.
 - **New tracks listen to audio.** With its first instrument, a track listens to MIDI, also if its input was
   audio before, and to audio again when the instrument is removed.

@@ -100,6 +100,8 @@ later. Please report anything else as an
 - AmpliTube 5 needs several hundred MB for each track, and gives them back late. See
   [PERFORMANCE.md](PERFORMANCE.md).
 - Dragging the window of a plugin may block TrackRust until it is let go (not tested).
+- The windows of plugins stay in front of TrackRust, so they can cover parts of it. Move, minimize or close
+  them. They only make way for a question, such as whether to save.
 - New plugins only appear after **Rescan**. So do plugins that were updated, if they contain others now.
 - Whether a VST3 plugin has a window of its own only turns out when it is to be opened. Without one, its
   parameters are shown instead.

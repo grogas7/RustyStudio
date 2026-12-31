@@ -36,6 +36,7 @@ use serde_derive::{Deserialize, Serialize};
 
 pub use cache::{CachedPlugins, load_plugin_cache, save_plugin_cache};
 pub use discovery::{ScanReport, find_plugin_files, plugin_folders, scan_file};
+pub use editor_window::arrange_editors;
 pub use scanner::{PluginScan, SCAN_ARGUMENT, run_scanner};
 pub use slot::{PluginProcessor, PluginSlot, shut_down};
 #[cfg(feature = "test-plugin")]

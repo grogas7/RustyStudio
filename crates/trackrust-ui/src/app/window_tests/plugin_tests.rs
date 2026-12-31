@@ -312,3 +312,210 @@ fn small_windows_have_the_panel_too() {
     window.key(Modifiers::NONE, Key::V);
     assert!(window.shows("Categories:") && !window.shows("Drive"));
 }
+
+/// The bar with the open windows of plugins.
+impl Window {
+    /// Reports like the control thread that the window of a plugin was opened or closed.
+    fn editor_is(&mut self, strip: StripId, editor: EditorState) {
+        let plugin = &self.app.view.loaded_plugins[&strip];
+        let descriptor = plugin.descriptor.clone();
+        self.tell(AudioEvent::PluginLoaded {
+            strip,
+            descriptor,
+            params: Vec::new(),
+            editor,
+            latency: Some(0),
+        });
+        self.frame(Vec::new());
+    }
+
+    /// The entries from left to right: the name of the track or bus, and where the cross is.
+    fn open_plugins(&self) -> Vec<(String, Pos2)> {
+        let Some(title) = self.places("Open plugins").first().copied() else {
+            return Vec::new();
+        };
+        let mut entries: Vec<(String, Pos2)> = Vec::new();
+        let on_line = |y: f32| (y - title.y).abs() < 14.0;
+        let crosses = self
+            .texts
+            .iter()
+            .filter(|(text, rect)| text == crate::widgets::icon::CLOSE && on_line(rect.center().y));
+        for (_, cross) in crosses {
+            let owners = self.texts.iter().filter(|(text, rect)| {
+                (text.starts_with("Track ") || text.starts_with("Bus "))
+                    && on_line(rect.center().y)
+                    && rect.center().y > title.y
+                    && rect.left() < cross.left()
+            });
+            let nearest = owners.max_by(|(_, a), (_, b)| a.left().total_cmp(&b.left()));
+            entries.push((nearest.expect("an owner").0.clone(), cross.center()));
+        }
+        entries.sort_by(|(_, a), (_, b)| a.x.total_cmp(&b.x));
+        entries
+    }
+
+    fn owners(&self) -> Vec<String> {
+        let entries = self.open_plugins().into_iter();
+        entries.map(|(owner, _)| owner).collect()
+    }
+}
+
+const FIRST: StripId = StripId::Track(1);
+
+/// Two plugins of the same kind, on the first two tracks.
+fn with_two_plugins() -> Window {
+    let mut window = Window::with_plugin(EditorState::Closed);
+    window.load_plugin(FIRST, Vec::new(), EditorState::Closed);
+    window.sent_commands();
+    window
+}
+
+fn open(strip: StripId) -> AudioCommand {
+    AudioCommand::OpenPluginEditor { strip }
+}
+
+fn is_about_windows(command: &AudioCommand) -> bool {
+    matches!(
+        command,
+        AudioCommand::OpenPluginEditor { .. } | AudioCommand::ClosePluginEditor { .. }
+    )
+}
+
+#[test]
+fn several_windows_of_plugins_stay_open() {
+    let mut window = with_two_plugins();
+    assert!(window.open_plugins().is_empty() && !window.shows("Open plugins"));
+    // The browser has the name as well, so by its place.
+    let second = window.chip() + vec2(0.0, 54.0);
+    let first = window.chip();
+    let windows = |window: &mut Window| -> Vec<AudioCommand> {
+        let sent = window.carry_out().into_iter();
+        sent.filter(is_about_windows).collect()
+    };
+    window.click_at(first);
+    assert_eq!(windows(&mut window), [open(FIRST)]);
+    // Only once it is there.
+    assert!(window.open_plugins().is_empty());
+    window.editor_is(FIRST, EditorState::Open);
+    assert_eq!(window.owners(), ["Track 1"]);
+
+    // The other one is opened in addition: nothing closes the first one.
+    window.click_at(second);
+    assert_eq!(windows(&mut window), [OPEN]);
+    window.editor_is(TRACK, EditorState::Open);
+    assert_eq!(window.owners(), ["Track 1", "Track 2"]);
+
+    // One that is open is asked to come to the front, and has a single entry.
+    window.click_at(first);
+    assert_eq!(windows(&mut window), [open(FIRST)]);
+    window.editor_is(FIRST, EditorState::Open);
+    assert_eq!(window.owners(), ["Track 1", "Track 2"]);
+    // So does its entry, wherever it is clicked.
+    let (_, cross) = window.open_plugins()[1].clone();
+    window.click_at(cross + vec2(-40.0, 12.0));
+    assert_eq!(windows(&mut window), [OPEN]);
+}
+
+#[test]
+fn the_cross_closes_one_window_and_nothing_else() {
+    let mut window = with_two_plugins();
+    window.editor_is(FIRST, EditorState::Open);
+    window.editor_is(TRACK, EditorState::Open);
+    let (_, cross) = window.open_plugins()[0].clone();
+    window.click_at(cross);
+    // At once, and the plugin is still there.
+    assert_eq!(window.owners(), ["Track 2"]);
+    let close = AudioCommand::ClosePluginEditor { strip: FIRST };
+    assert_eq!(window.sent_commands(), [close]);
+    assert_eq!(window.app.view.loaded_plugins.len(), 2);
+    assert!(window.arrangement.tracks[0].plugin.is_some() && !window.app.view.can_undo);
+    // The user has closed the other one by its own button.
+    window.editor_is(TRACK, EditorState::Closed);
+    assert!(!window.shows("Open plugins"));
+}
+
+#[test]
+fn plugins_that_are_gone_are_not_open() {
+    let mut window = with_two_plugins();
+    window.tell(AudioEvent::PluginUnloaded { strip: FIRST });
+    window.arrangement.add_bus(1, "Bus 1").unwrap();
+    let bus = StripId::Bus(1);
+    window.load_plugin(bus, Vec::new(), EditorState::Open);
+    window.editor_is(TRACK, EditorState::Open);
+    // Buses come after the tracks.
+    assert_eq!(window.owners(), ["Track 2", "Bus 1"]);
+    window.tell(AudioEvent::PluginUnloaded { strip: TRACK });
+    assert_eq!(window.owners(), ["Bus 1"]);
+    // As soon as the user removes the bus.
+    window.app.send(vec![AudioCommand::RemoveBus { bus_id: 1 }]);
+    window.frame(Vec::new());
+    assert!(!window.shows("Open plugins"));
+
+    // Another project has none.
+    let mut window = with_two_plugins();
+    window.editor_is(FIRST, EditorState::Open);
+    window.editor_is(TRACK, EditorState::Open);
+    window.tell(AudioEvent::ProjectOpened {
+        warnings: Vec::new(),
+    });
+    assert!(!window.shows("Open plugins"));
+}
+
+/// The button in the panel does the same as the chip, and closes nothing.
+#[test]
+fn the_editor_button_brings_an_open_window_to_the_front() {
+    let mut window = Window::with_plugin(EditorState::Open);
+    window.key(Modifiers::NONE, Key::V);
+    window.sent_commands();
+    window.click("Editor");
+    let sent = window.sent_commands();
+    assert_eq!(sent.iter().filter(|c| is_about_windows(c)).count(), 1);
+    assert!(sent.contains(&OPEN));
+}
+
+/// With many of them, there are more lines, but never so many that they fill the window.
+#[test]
+fn many_open_plugins_need_more_lines() {
+    let mut window = Window::new();
+    window.open_device();
+    for id in 5..=40 {
+        window.arrangement.add_track(id);
+    }
+    window.report();
+    let transport = SIZE.y - transport::HEIGHT;
+    let top = |window: &Window| window.find("Open plugins").y;
+    window.load_plugin(FIRST, Vec::new(), EditorState::Open);
+    let single = top(&window);
+    assert!(single > transport - 45.0 && single < transport);
+    for id in 2..=40 {
+        window.load_plugin(StripId::Track(id), Vec::new(), EditorState::Open);
+    }
+    window.frame(Vec::new());
+    let many = top(&window);
+    assert!(
+        many < single - 50.0 && many > transport - 140.0,
+        "{single} {many}"
+    );
+}
+
+/// A question is in this window, which editors could cover.
+#[test]
+fn windows_of_plugins_make_way_for_a_question() {
+    let mut window = Window::with_plugin(EditorState::Open);
+    window.app.view.settings.recent_projects.clear();
+    window.app.send(vec![AudioCommand::SetMasterGain(0.5)]);
+    window.sent_commands();
+    window.key(CTRL, Key::N);
+    window.frame(Vec::new());
+    assert!(window.shows("Save changes?"));
+    let in_front = AudioCommand::KeepEditorsInFront;
+    assert_eq!(window.sent_commands(), [in_front(false)]);
+    window.click("Cancel");
+    assert_eq!(window.sent_commands(), [in_front(true)]);
+
+    // Without any, there is nothing to do.
+    window.editor_is(TRACK, EditorState::Closed);
+    window.key(CTRL, Key::N);
+    window.frame(Vec::new());
+    assert!(window.shows("Save changes?") && window.sent_commands().is_empty());
+}

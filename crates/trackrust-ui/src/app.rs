@@ -20,7 +20,7 @@ use trackrust_core::plugin::{
 };
 use trackrust_core::project::PROJECT_EXTENSION;
 
-use crate::action::{Action, pressed_keys};
+use crate::action::{Action, has_question, pressed_keys};
 use crate::browser::{self, Browser};
 use crate::instrument_panel::InstrumentPanels;
 use crate::left_panel::{self, LeftPanel};
@@ -33,7 +33,7 @@ use crate::settings_page::{self, Category};
 use crate::shell::{self, Shell, Tab};
 use crate::theme::{self, colors};
 use crate::timeline::{self, Timeline};
-use crate::{device_panel, toolbar, transport};
+use crate::{device_panel, open_plugins, toolbar, transport};
 
 /// How often to look for telemetry and events while nothing is moving.
 const IDLE_REFRESH: Duration = Duration::from_millis(100);
@@ -65,6 +65,8 @@ pub struct TrackRustApp {
     saved_settings: Settings,
     /// What the control thread knows about the settings.
     sent_preferences: Preferences,
+    /// What the control thread knows of [`AudioCommand::KeepEditorsInFront`].
+    editors_in_front: bool,
     /// Whether the user has just chosen a device or buffer size, which are remembered if they work.
     device_chosen: bool,
     /// The same for the backend or its output.
@@ -171,6 +173,7 @@ impl TrackRustApp {
             applied_settings: Settings::default(),
             saved_settings: settings.clone(),
             sent_preferences: settings.preferences(),
+            editors_in_front: true,
             device_chosen: false,
             output_chosen: false,
             input_chosen: false,
@@ -585,6 +588,7 @@ impl TrackRustApp {
                     let hint = &mut self.record_hint;
                     transport::show(ui, &self.view, selection, hint, &mut commands);
                 });
+            open_plugins::show(ui, &self.view, &mut commands);
             if self.shell.mixer {
                 Panel::bottom("mixer")
                     .exact_size(mixer::height(ui.available_height()))
@@ -634,6 +638,7 @@ impl TrackRustApp {
         }
         self.save_settings();
         self.steps.extend(self.projects.show(ui));
+        self.make_way_for_questions(ui);
         self.send(commands);
         for step in std::mem::take(&mut self.steps) {
             match step {
@@ -662,6 +667,18 @@ impl TrackRustApp {
             ui.ctx().request_repaint_after(IDLE_REFRESH);
         }
         dialog
+    }
+
+    /// Sends the windows of plugins behind this one while there is a question, which they may cover.
+    fn make_way_for_questions(&mut self, ui: &Ui) {
+        let is_open = open_plugins::open_editors(&self.view).next().is_some();
+        let in_front = !(is_open && has_question(ui));
+        if self.editors_in_front != in_front {
+            self.editors_in_front = in_front;
+            // Not `send`, which would remove an error message.
+            let command = AudioCommand::KeepEditorsInFront(in_front);
+            let _ = self.commands.send(command);
+        }
     }
 
     /// Goes on after a dialog. `path` is what the user has chosen, if anything.
@@ -1006,6 +1023,13 @@ impl ViewState {
                 let mut params = plugin.into_iter().flat_map(|plugin| &mut plugin.params);
                 if let Some(param) = params.find(|param| param.id == param_id) {
                     param.current = value;
+                }
+            }
+            AudioCommand::ClosePluginEditor { strip } => {
+                if let Some(plugin) = self.loaded_plugins.get_mut(&strip)
+                    && plugin.editor == EditorState::Open
+                {
+                    plugin.editor = EditorState::Closed;
                 }
             }
             AudioCommand::SetMasterGain(gain) => arrangement.master.set_gain(gain),
