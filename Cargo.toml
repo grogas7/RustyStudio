@@ -99,3 +99,10 @@ vst3.workspace = true
 [[example]]
 name = "test_vst3"
 crate-type = ["cdylib"]
+
+[profile.dev]
+debug = 1        # tam debug bilgisi yerine satır numarası
+incremental = true
+
+[profile.dev.package."*"]
+debug = false    # bağımlılıklar için sembol üretme
