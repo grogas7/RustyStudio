@@ -274,7 +274,7 @@ Acceptance criteria: A project saved and reopened after an app restart comes bac
 
 M7 — Built-in Instruments (optional)
 
-Status: M7a complete (subtractive synth with parameters, instrument window, automation, saved settings). M7b1 complete (WAV sampler). M7b2 is pending (hosting of CLAP and VST3 instrument plugins), see below for both
+Status: complete. M7a: subtractive synth with parameters, instrument window, automation, saved settings. M7b1: WAV sampler. M7b2: hosting of CLAP and VST3 instrument plugins. See 0.3 below for the last two
 
 Depends on: M5
 
@@ -424,15 +424,15 @@ Not in scope: punch-in, overdubbing, several takes, the inputs of ASIO drivers, 
 
 
 
-M7b — Sampler and Instrument Plugins
+0.3 — Instruments (M7b)
 
-Status: M7b1 complete, not released yet. M7b2 pending, next
+Status: complete on 2026-12-31, not released yet. Windows installer only; macOS packaging still pending runner availability.
 
 Depends on: M7a
 
 M7b1 — Sampler
 
-Status: complete on 2026-12-31
+Status: complete on 2026-12-31, part of 0.3.0
 
 Scope:
 
@@ -450,9 +450,27 @@ Not in scope: loops, several samples or velocity layers, an envelope with attack
 
 M7b2 — Instrument Plugins
 
-Status: pending
+Status: complete on 2026-12-31, part of 0.3.0
 
-Scope: hosting of CLAP and VST3 instrument plugins. In project files, that is another kind of instrument with a field of its own.
+Depends on: M3, M5, M6, M7b1
+
+Goal: Play the notes of a track with a CLAP or VST3 instrument.
+
+Scope:
+
+- Instruments are told from effects by what they say about themselves (the feature "instrument" in CLAP, the category "Instrument" in VST3), or because they have no audio input but one for notes.
+
+- A group for instruments in the browser, and all of them in the choice of the instrument of a track.
+
+- Notes from clips reach the plugin at their sample, and those from a MIDI device with the next block. All notes end when playback stops, jumps or loops, when the clips of the track change, and when the instrument is replaced or removed. Changes of values do not end them.
+
+- The plugin's own window, its parameters with sliders, and their automation.
+
+- The state is saved with the project, next to those of effects. Parameters are found by their IDs.
+
+Acceptance criteria: Dexed plays in both formats on WASAPI and ASIO; its preset, parameters and automation are the same after a restart; no allocation in the audio callback.
+
+Not in scope: controllers and pitch bend, plugins with several outputs or channels, the tempo for plugins, isolation of plugins.
 
 
 
@@ -634,8 +652,6 @@ As of M6, in projects and settings:
 
 As of M7a, in instruments:
 
-- The TrackRust Synth is the only instrument. The sampler came with M7b1, and the hosting of instrument plugins is M7b2.
-
 - The synth has one oscillator for each of its 16 voices: no unison, no sub-oscillator, and no control over the polyphony. Both sides are the same.
 
 - The waveform is discrete, without a continuous morph. Automation between two waveforms goes through those in between, one after the other.
@@ -659,6 +675,30 @@ As of M7b1, in the sampler:
 - Loading and clearing a sample, the choice of the instrument and its parameters are not undoable. A missing file is only looked for again when the project is opened, or with "Load sample".
 
 - 0.2.0 and older versions cannot open projects with a sampler. They say that the project is damaged.
+
+As of M7b2, in instrument plugins:
+
+- Only notes and their velocity are sent, all on the first channel. Controllers, pitch bend and pressure are not.
+
+- Notes from a MIDI device begin with the next block, like for all instruments. This was only tested with simulated input, because there was no MIDI port.
+
+- Parameters change once per block, at its start, also with automation (see M5b). There are no ramps.
+
+- Automation refers to a parameter by its place in the plugin's own order, and project files have its ID in addition. If an ID is gone, the parameter at the same place takes over, with a warning.
+
+- The audio thread reports the values of the first 64 parameters of one plugin at a time, as for effects. The window of an instrument has all of its parameters, and gets the values from the plugin on the control thread instead.
+
+- One mono or stereo output. Additional outputs of VST3 plugins are not heard. CLAP plugins with several outputs are skipped. An audio input gets silence.
+
+- Plugins do not get the tempo or the position (the same for effects).
+
+- At most 1024 notes and ends of notes per block and plugin. Further notes are left out, never their ends.
+
+- While the state of a plugin is saved, it is silent for a few buffers. Notes that would begin then are not played.
+
+- Without its plugin, a track has no instrument after the project is opened, as with effects. Saving it like that loses the state.
+
+- Loaded plugins run in the process of TrackRust. A crash takes it down.
 
 As of M9a, in audio input:
 

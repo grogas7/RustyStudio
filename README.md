@@ -4,7 +4,8 @@
 
 TrackRust is a free digital audio workstation (DAW) for Windows, written from scratch in Rust. There
 is no package for macOS yet. It arranges audio and MIDI clips on a timeline, mixes them with
-effect plugins, buses and automation, records microphones and keyboards, and has a synthesizer of its own.
+effect plugins, buses and automation, records microphones and keyboards, and plays notes with a
+synthesizer and a sampler of its own, or with instrument plugins.
 
 ![The edit with audio and MIDI clips, automation, the mixer and the plugins panel](docs/images/edit.png)
 
@@ -16,12 +17,13 @@ effect plugins, buses and automation, records microphones and keyboards, and has
 - **Mixer**: gain, pan, mute and solo for every track, buses, sends, meters, and a limiter on the
   master
 - **Automation** of gain, pan and sends, and of the parameters of plugins and instruments
-- **Effect plugins** in the CLAP and VST3 formats, with their own windows
+- **Effect and instrument plugins** in the CLAP and VST3 formats, with their own windows
 - **TrackRust Synth**: four waveforms, an envelope, and a low-pass filter
+- **Sampler**: plays a WAV file at the pitch of the notes
 - **Low latency**: ASIO and WASAPI, with a choice of outputs
 - **Projects** with all settings, a copy that is saved in the background, and recovery after a crash
 
-This is version 0.2.0, an early one. Please read [what it cannot do yet](#known-limitations).
+This is version 0.3.0, an early one. Please read [what it cannot do yet](#known-limitations).
 
 ## Install
 
@@ -33,7 +35,7 @@ those cost money every year, so Windows warns you about it once. `SHA256SUMS.txt
 
 Windows 10 or 11, 64 bit.
 
-1. Open `TrackRust-0.2.0-windows-x64.msi`. If "Windows protected your PC" appears, click **More info**
+1. Open `TrackRust-0.3.0-windows-x64.msi`. If "Windows protected your PC" appears, click **More info**
    and then **Run anyway**.
 2. Follow the installer. It asks for the permission of an administrator, because TrackRust is
    installed for all users.
@@ -61,10 +63,12 @@ then, see [Build from source](#macos-future-and-untested).
    under the pointer, and Ctrl+Z takes everything back.
 3. **Add some notes.** Select another track and press G. This adds a MIDI clip with the TrackRust
    Synth, and opens the piano roll. Double-click in the grid to add notes. The field with the ♪ in
-   the row of the track opens the synthesizer.
-4. **Load a plugin.** Select a track and double-click a plugin in the browser on the right. At the first
-   start, TrackRust looks for your plugins, which can take a minute. Click the name of the plugin in the row
-   of the track to open its window, and press V for its parameters.
+   the row of the track opens the synthesizer. There you can also choose the **Sampler** and load a
+   WAV file, such as a drum or a voice, or one of your instrument plugins.
+4. **Load a plugin.** Select a track and double-click a plugin in the browser on the right. Effects and
+   instruments go to their own places on the track. At the first start, TrackRust looks for your plugins,
+   which can take a minute. Click the name of the effect in the row of the track to open its window, and
+   press V for its parameters.
 5. **Mix.** Press M for the mixer. **+ Bus** adds a bus, for example for a reverb, and **+ Send** in
    the strip of a track sends its sound there.
 6. **Save the project** with Ctrl+S, as a `.trackrust` file. Keep the WAV files in the same folder, and
@@ -78,7 +82,8 @@ The tab **Edit 1** has the timeline in the middle, a panel with common actions o
 the browser on the right. Both can be hidden in the View menu. Everything else is in the menus
 and in the other tabs. Entries that are greyed out do not exist yet.
 
-- The browser lists plugins, WAV files and tracks. Select a track, then double-click a plugin
+- The browser lists plugins, WAV files and tracks. Instruments have a group of their own above the
+  effects. Select a track, then double-click a plugin
   to load it there, or a file to put it at the playhead. In a small window, the panel with the
   plugins takes its place.
 - The button at the top right opens the settings of the audio device. The **output device** can be
@@ -167,7 +172,7 @@ mixer. Their lanes are below all tracks.
   in the meantime changes that setting.
 - **On** turns the automation of a parameter off without losing it, and **Clear** removes it.
 
-### MIDI and the synthesizer
+### MIDI and instruments
 
 ![The notes of a clip in the MIDI editor, and the window of the synthesizer](docs/images/notes.png)
 
@@ -177,7 +182,8 @@ mixer. Their lanes are below all tracks.
 - The track needs an instrument to be heard, which a new clip brings along: the **TrackRust Synth**.
   Its sound goes through the track's plugin, fader and sends, like that of a WAV file.
 - The field with the ♪ in the row of the track and in the mixer opens the window of the instrument,
-  or offers a choice if there is none. Every track has its own window.
+  or offers a choice if there is none. Every track has its own window. Another choice of the instrument
+  cannot be undone, and takes the settings of the previous one and its automation with it.
 - The synth has four waveforms, an envelope (attack, decay, sustain and release), a low-pass filter
   with cutoff and resonance, and a gain. Notes that sound already follow every change. Type a value
   such as `250 ms` or `1.2 kHz` for an exact one.
@@ -190,6 +196,17 @@ mixer. Their lanes are below all tracks.
   playhead if it is somewhere else.
 - MIDI clips can be moved, trimmed, split, copied and so on like any other. Trimming only hides
   notes. Splitting divides a note that goes on across the split.
+
+**The Sampler** plays one WAV file, once for each note. **Load sample…** in its window chooses it. The
+**root note** is the one that sounds like the file, all others are faster and higher or slower and lower.
+**Release** is how long a note takes to fade out after it has ended. Any sample rate will do, and stereo
+stays stereo. Keep the file in the folder of the project, and it moves along with it. If it is missing, the
+track is silent and the window says so.
+
+**Instrument plugins** are in the same list, below the instruments of TrackRust, and in the browser in the
+group **Instruments**. The window of the instrument has all parameters with a slider and an **A** for
+automation, and **Editor** opens the plugin's own window, for example to choose a preset. Everything about
+the plugin is saved with the project. **Remove instrument** unloads it.
 
 To play and record with a keyboard, choose it in **Settings**, **MIDI Devices**. Then arm a track
 with **R**: it plays what comes from the keyboard. The input of the track, next to **R**, has to be
@@ -231,9 +248,10 @@ reserve, because there would be gaps in the sound without it. It adds about 10 m
 
 ### Plugins
 
-TrackRust looks for CLAP and VST3 plugins in the usual folders of the system, and for CLAP plugins in
-the folders of the `CLAP_PATH` environment variable. It can use effects with one mono or stereo input
-and output.
+TrackRust looks for CLAP and VST3 plugins in the usual folders of the system, and also in the folders of
+the environment variables `CLAP_PATH` and `VST3_PATH`. It can use effects with one mono or stereo input
+and output, and instruments with one such output. What this section says is about effects. See
+[above](#midi-and-instruments) for instruments.
 
 It does so when it starts for the first time, and remembers the result in
 `%APPDATA%\TrackRust\plugins.ron`. After installing or updating plugins, press **Rescan** in the browser.
@@ -282,7 +300,9 @@ The most important ones:
 - If the input and the output are different devices, their clocks drift apart, which may be heard as a click
   every now and then.
 - Undoing a recording leaves its WAV file on the disk.
-- There are no instrument plugins and no sampler, and only one effect plugin per track.
+- Instruments only get notes with their velocity: no pitch bend, no sustain pedal and no other controllers.
+- The Sampler has a single sample for all notes, without a loop.
+- There is only one effect plugin per track.
 - A plugin that crashes takes TrackRust down with it.
 - The delay of plugins is shown, but not compensated.
 - VST3 plugins and the windows of plugins need Windows.
@@ -303,6 +323,11 @@ cargo run --release                   # opens the window with a new project
 cargo run --release -- song.trackrust # opens a project
 cargo run --release -- file.wav       # puts a WAV file on the first track
 ```
+
+Started with `cargo run`, TrackRust also looks for plugins in the folders `third_party/clap` and
+`third_party/vst3`, see `.cargo/config.toml`. Git ignores them. They are for trying out plugins without
+installing them. The hosting of instruments was tested with [Dexed](https://github.com/asb2m10/dexed) 1.1.1,
+a free synthesizer in both formats, whose files `Dexed.clap` and `Dexed.vst3` can simply be put there.
 
 ### With ASIO
 

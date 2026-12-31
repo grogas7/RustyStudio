@@ -2,6 +2,48 @@
 
 What has changed in each version of TrackRust, for its users.
 
+## 0.3.0 (2026-12-31)
+
+New sounds for your notes: a sampler, and instruments from other makers. There is an installer for Windows,
+but no package for macOS yet.
+
+### New
+
+- **Sampler.** It plays a WAV file at the pitch of the notes, with up to 16 at once. Its window has the file,
+  the gain, the root note and the release. Files with any sample rate are in tune.
+- **Instrument plugins** in the CLAP and VST3 formats. They play the notes of clips exactly to the sample, and
+  those of a keyboard. Their own windows, presets and parameters work as with effects, and all of it is saved
+  with the project.
+- **Choice of the instrument**: the field with the ♪ lists the TrackRust Synth, the Sampler and all
+  instrument plugins.
+- **The browser has a group for instruments** above the effects. A double click loads one on the selected
+  track.
+- **Automation** of all parameters of the Sampler and of instrument plugins.
+- More folders to look for VST3 plugins, with the environment variable `VST3_PATH`.
+
+### Changed
+
+- TrackRust scans the plugins once more at the first start, to tell instruments from effects.
+- Plugins that are only instruments are not skipped any more.
+- The parameters of plugins that cannot save their state are found by their IDs, also if another version of
+  the plugin has them in another order.
+- The hint about the latency compensation in the settings says when the automatic one is not enough.
+
+### What to know before you start
+
+- Instruments only get notes with their velocity: no pitch bend, no sustain pedal and no other controllers.
+  Notes from a keyboard begin with the next block of audio.
+- The parameters of plugins follow automation once per block of audio.
+- There are no plugins with several outputs. Those that cannot be used are listed in **Settings**,
+  **Plugins**, with the reason.
+- The Sampler has a single sample for all notes, and no loop.
+- Choosing an instrument, and loading a sample, cannot be undone.
+- A plugin that crashes takes TrackRust down with it.
+- TrackRust 0.2.0 and older cannot open projects with a Sampler or an instrument plugin.
+
+The full list is in
+[Known issues](https://github.com/grogas7/TrackRust/blob/main/docs/KNOWN_ISSUES.md).
+
 ## 0.2.0 (2026-12-30)
 
 TrackRust listens: microphones and instruments can be heard through tracks and recorded. There is an

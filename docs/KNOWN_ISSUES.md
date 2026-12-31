@@ -1,4 +1,4 @@
-# Known issues and limitations of 0.2.0
+# Known issues and limitations of 0.3.0
 
 What does not work, or not in the way you may expect. The [roadmap](ROADMAP.md) has what is planned for
 later. Please report anything else as an
@@ -81,8 +81,9 @@ later. Please report anything else as an
 - **A plugin that crashes takes TrackRust down with it.** Only the scan runs in processes of its own.
 - **VST3 plugins and the windows of plugins need Windows.** Elsewhere there are CLAP plugins, with
   sliders for their parameters.
-- Only effects with one mono or stereo input and output. **There are no instrument plugins.**
-- There is one plugin for each track and bus, not several in a row.
+- Only effects with one mono or stereo input and output, and instruments with one such output. All others
+  are in the list of skipped plugins, in **Settings**, **Plugins**.
+- There is one effect for each track and bus, not several in a row.
 - **The latency of plugins is shown, but not compensated.** A track or bus with a plugin that delays the
   sound is heard later than others. What is shown is what the plugin says. Some do not say anything, and
   some only change it after a restart, which TrackRust does not do.
@@ -103,6 +104,27 @@ later. Please report anything else as an
   the copy in the background, and can be heard during playback.
 - Changes that a plugin makes by itself, not through its parameters or its window, do not count as
   unsaved.
+
+## Instrument plugins
+
+- **They only get notes with their velocity.** Pitch bend, the sustain pedal, the modulation wheel and all
+  other controllers are ignored.
+- Notes in clips are exact to the sample. Those from a keyboard begin with the next block of audio.
+- **No plugins with several outputs**, and none that play different sounds on different channels: all notes
+  are on the first one. If a VST3 plugin has more outputs in addition to its main one, only that is heard,
+  and a CLAP plugin with several is skipped. An audio input, such as for a vocoder, is silent.
+- Plugins do not get to know the tempo or the position. An arpeggiator, or anything else that follows the
+  tempo, uses its own.
+- Automation changes the parameters once per block of audio, like those of effects.
+- Choosing, loading and removing an instrument cannot be undone, and neither can its parameters.
+- **A plugin that crashes takes TrackRust down with it**, like effects.
+- If a plugin is missing when a project is opened, its track is silent and has no instrument any more.
+  Saving the project like that loses the settings and the automation of the instrument.
+- If another version of a plugin has other parameters, TrackRust finds them by their IDs. If an ID is gone,
+  the parameter in the same place takes over the automation, with a warning.
+- Only tested with Dexed 1.1.1, as CLAP and VST3, and not with a real keyboard.
+- TrackRust 0.2.0 and older cannot open projects with a Sampler or an instrument plugin. They say that the
+  project is damaged.
 
 ## Editing and undo
 
@@ -134,7 +156,7 @@ later. Please report anything else as an
 - At most 128 parameters, with 1024 points each, connected by straight lines.
 - Automation stays where it is when clips are moved, copied or deleted.
 
-## MIDI and the synthesizer
+## MIDI, the synthesizer and the Sampler
 
 - **MIDI input and recording are as exact as a block of audio is long.** Notes in clips are played
   exactly to the sample.
@@ -146,8 +168,15 @@ later. Please report anything else as an
   so on all tracks.
 - A note that begins before the playhead is not heard when playback starts in the middle of it.
 - Only one of the MIDI editor and the mixer is visible at a time.
-- The TrackRust Synth is the only instrument. It has 16 voices with one oscillator each, a filter
-  without an envelope of its own, and no presets.
+- The TrackRust Synth has 16 voices with one oscillator each, a filter without an envelope of its own, and
+  no presets.
+- **The Sampler has one sample for all notes, and no loop.** A note that is longer than the sample is silent
+  in the end. It has 16 voices as well.
+- The Sampler changes the pitch by playing faster or slower. Far above the root note, the sound gets
+  wrong frequencies.
+- Files with more than two channels are played in mono. The whole file is kept in memory, which takes about
+  23 MB per minute.
+- Loading a sample cannot be undone. A missing file is only looked for again when the project is opened.
 
 ## Projects
 

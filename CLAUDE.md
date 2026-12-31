@@ -119,7 +119,8 @@ the track's plugin. `InstrumentProcessor` moves from snapshot to snapshot like a
 processor. All that the control thread has of it is the queue for its parameters
 (`InstrumentControl`). `mixer/notes.rs` plays the notes, exact to the sample. The synthesizer itself
 is in `instrument/synth.rs`, and the sampler in `instrument/sampler.rs`. A track has an
-`InstrumentKind`, which is just a name, and a field with the settings of each kind.
+`InstrumentKind`, which is just a name, and a field with the settings of each kind. A plugin can be an
+instrument as well, see below.
 
 - **All notes are let go of** when playback stops, jumps or loops. With a new snapshot, only the
   tracks whose clips or instrument have changed do so. A track that does not get MIDI any more only lets go of
@@ -171,6 +172,15 @@ and `plugin_folders`.
 
 - **A plugin never saves its state while it processes audio.** The control thread suspends it first,
   see `plugin/suspension.rs`. The audio thread goes on with silence in the meantime.
+- **An instrument is a plugin in another place**: `StripId::Instrument(track)`, next to that of the effect
+  of the track. So loading, editor windows, saving, parking for undo and closing are the same for both. In
+  a snapshot, `InstrumentProcessor` wraps its `PluginProcessor`.
+- **Notes for a plugin are collected first** (`plugin/notes.rs`), because it gets a whole block at once, with
+  the offset of each note. `NoteQueue` knows which notes the plugin has begun, and always has room for their
+  ends. Never lose an end, or a note goes on forever.
+- **Automation of an instrument plugin refers to places**, not to IDs: `PLUGIN_PARAMS` plus the place in the
+  plugin's own order. Projects have the IDs in addition (`SavedPluginState::param_ids`), and opening one finds
+  the places again.
 - **VST3 parameters** have to reach both halves of a plugin: the controller, and the audio
   processor through the queue. That includes edits made in the plugin's own editor.
 - **VST3 libraries are never unloaded** while the program runs, and `plugin::shut_down()`
