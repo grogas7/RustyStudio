@@ -123,6 +123,13 @@ pub enum AudioCommand {
         track_id: u64,
         instrument: Option<InstrumentKind>,
     },
+    /// Loads a plugin as the instrument of a track. Not an edit either, and
+    /// [`SetTrackInstrument`](Self::SetTrackInstrument) removes it again. All others that are about a
+    /// plugin work with [`StripId::Instrument`].
+    SetInstrumentPlugin {
+        track_id: u64,
+        plugin: PluginDescriptor,
+    },
     /// Changes a parameter of the instrument of a track. Not an edit, like those of plugins.
     SetInstrumentParam {
         track_id: u64,
@@ -261,6 +268,7 @@ impl AudioCommand {
             | Self::SetTrackInputSource { .. }
             | Self::SetTrackMonitor { .. }
             | Self::SetTrackInstrument { .. }
+            | Self::SetInstrumentPlugin { .. }
             | Self::SetInstrumentParam { .. }
             | Self::LoadSample { .. }
             | Self::ClearSample { .. }
@@ -355,6 +363,7 @@ impl AudioCommand {
             | Self::SetTrackInputSource { .. }
             | Self::SetTrackMonitor { .. }
             | Self::SetTrackInstrument { .. }
+            | Self::SetInstrumentPlugin { .. }
             | Self::SetInstrumentParam { .. }
             | Self::LoadSample { .. }
             | Self::ClearSample { .. }
@@ -887,6 +896,9 @@ mod tests {
                 path: "kick.wav".into(),
             },
             AudioCommand::ClearSample { track_id: 1 },
+            AudioCommand::OpenPluginEditor {
+                strip: StripId::Instrument(1),
+            },
             AudioCommand::SetMasterGain(0.5),
             AudioCommand::SetLimiter(true),
             AudioCommand::ScanPlugins,

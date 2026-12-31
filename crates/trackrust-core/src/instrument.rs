@@ -1,7 +1,7 @@
 //! Instruments, which turn the notes of a track into sound.
 //!
-//! There are two: the [TrackRust Synth](synth) and the [Sampler](sampler). Instruments that are
-//! plugins are planned for the second part of milestone M7b.
+//! There are two that are a part of the program, the [TrackRust Synth](synth) and the
+//! [Sampler](sampler), and [plugins](crate::plugin).
 //!
 //! An [`InstrumentProcessor`] takes the same way as the processor of a plugin, see the
 //! [`mixer`](crate::mixer): the control thread creates it and puts it into a snapshot, it moves
@@ -23,12 +23,30 @@
 //! Both end up as the value to reach with the end of the next block. The instruments get there
 //! on a straight line, so there are no steps to hear.
 //!
+//! Plugins have a queue and a table of their own for the same purpose, and the control thread changes
+//! their parameters like those of effects. What they get from here is the notes and the automation.
+//!
+//! # The IDs of parameters
+//!
+//! Automation refers to a parameter of an instrument by a number, whatever the instrument is:
+//!
+//! | From | To | |
+//! |---|---|---|
+//! | 0 | 99 | the TrackRust Synth |
+//! | 100 | 199 | the Sampler |
+//! | [`PLUGIN_PARAMS`] | `u32::MAX` | a plugin: that number, plus the place of the parameter in the plugin's own order |
+//!
+//! The IDs that a plugin has given to its parameters can be anything, so they would get in the way of
+//! the others. As the order may change with another version of the plugin, project files have the
+//! plugin's own IDs in addition, see [`SavedPluginState::param_ids`](crate::project::SavedPluginState::param_ids).
+//!
 //! # In project files
 //!
 //! A track has an [`InstrumentKind`], which is just a name, and a field for the settings of each kind.
 //! Those that are the defaults are left out. So a further kind takes another name and another field,
-//! and nothing about older files changes. For a plugin, that field would say which one it is, like
-//! [`Track::plugin`](crate::arrangement::Track::plugin) does for effects.
+//! and nothing about older files changes. For a plugin, that field says which one it is, like
+//! [`Track::plugin`](crate::arrangement::Track::plugin) does for effects. Its state is where those of
+//! all plugins are.
 
 mod ramp;
 pub mod sampler;
@@ -37,8 +55,8 @@ pub mod synth;
 use serde_derive::{Deserialize, Serialize};
 
 use crate::midi::{MidiEvent, MidiEventKind};
-use crate::plugin::ParamInfo;
 use crate::plugin::params::ParamTable;
+use crate::plugin::{ParamInfo, PluginProcessor};
 
 use sampler::Sampler;
 pub use sampler::{Sample, SampleAudio, SamplerSettings};
@@ -48,6 +66,20 @@ pub use synth::{SynthParams, Waveform};
 /// Far more changes than a user can make between two blocks.
 const PARAM_QUEUE_CAPACITY: usize = 1024;
 
+/// Where the IDs for the parameters of plugins begin, see the [module](self).
+pub const PLUGIN_PARAMS: u32 = 1 << 31;
+
+/// The ID for automation of a plugin's parameter, given its place in the plugin's own order.
+pub fn plugin_param_id(place: usize) -> Option<u32> {
+    let place = u32::try_from(place).ok()?;
+    PLUGIN_PARAMS.checked_add(place)
+}
+
+/// The other way round. `None` if the parameter is not one of a plugin.
+pub fn plugin_param_place(param_id: u32) -> Option<usize> {
+    Some(param_id.checked_sub(PLUGIN_PARAMS)? as usize)
+}
+
 /// What kind of instrument a track has. See the [module](self) for how this gets into project files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum InstrumentKind {
@@ -55,16 +87,19 @@ pub enum InstrumentKind {
     #[serde(rename = "TestSynth")]
     Synth,
     Sampler,
+    /// Which one is in [`Track::instrument_plugin`](crate::arrangement::Track::instrument_plugin).
+    Plugin,
 }
 
 impl InstrumentKind {
-    /// Everything there is to choose from.
-    pub const ALL: [Self; 2] = [Self::Synth, Self::Sampler];
+    /// Those that are a part of the program.
+    pub const BUILT_IN: [Self; 2] = [Self::Synth, Self::Sampler];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Synth => "TrackRust Synth",
             Self::Sampler => "Sampler",
+            Self::Plugin => "Plugin",
         }
     }
 
@@ -73,30 +108,33 @@ impl InstrumentKind {
         match self {
             Self::Synth => "Synth",
             Self::Sampler => "Sampler",
+            Self::Plugin => "Plugin",
         }
     }
 
-    /// The parameters that the user can change, in the order to show them.
+    /// The parameters that the user can change, in the order to show them. For plugins, only the plugin
+    /// knows them.
     pub fn params(self) -> &'static [InstrumentParamInfo] {
         match self {
             Self::Synth => &SynthParams::INFO,
             Self::Sampler => &SamplerSettings::INFO,
+            Self::Plugin => &[],
         }
     }
 
-    /// The kind that has a parameter with this ID, and what is known about it. Every ID belongs to
+    /// The kind, of those in the program, that has a parameter with this ID, and what is known about it. Every ID belongs to
     /// a single kind, so that automation needs nothing else to know its limits.
     ///
     /// The audio thread uses this: it does not allocate, lock or panic.
     pub fn of_param(param_id: u32) -> Option<(Self, &'static InstrumentParamInfo)> {
-        Self::ALL.into_iter().find_map(|kind| {
+        Self::BUILT_IN.into_iter().find_map(|kind| {
             let info = kind.params().iter().find(|info| info.id == param_id)?;
             Some((kind, info))
         })
     }
 }
 
-/// Everything about an instrument that the user can change.
+/// Everything about an instrument of the program that the user can change.
 #[derive(Debug, Clone, PartialEq)]
 pub enum InstrumentSettings {
     Synth(SynthParams),
@@ -235,6 +273,7 @@ pub struct InstrumentProcessor {
 enum Sound {
     Synth(Synth),
     Sampler(Sampler),
+    Plugin(Box<PluginProcessor>),
 }
 
 impl InstrumentProcessor {
@@ -270,18 +309,62 @@ impl InstrumentProcessor {
         (control, Box::new(processor))
     }
 
+    /// Puts a plugin into the place of an instrument. It lets go of everything that it was playing
+    /// before.
+    pub fn for_plugin(mut plugin: Box<PluginProcessor>) -> Box<Self> {
+        plugin.all_notes_off();
+        Box::new(Self {
+            sound: Sound::Plugin(plugin),
+            // Plugins have their own.
+            changes: rtrb::RingBuffer::new(0).1,
+            params: ParamTable::new([]),
+        })
+    }
+
+    /// Takes the plugin out again, or returns the instrument if it is none.
+    pub fn into_plugin(self: Box<Self>) -> Result<Box<PluginProcessor>, Box<Self>> {
+        match *self {
+            Self {
+                sound: Sound::Plugin(plugin),
+                ..
+            } => Ok(plugin),
+            other => Err(Box::new(other)),
+        }
+    }
+
+    pub fn plugin(&self) -> Option<&PluginProcessor> {
+        match &self.sound {
+            Sound::Plugin(plugin) => Some(plugin),
+            _ => None,
+        }
+    }
+
+    pub fn plugin_mut(&mut self) -> Option<&mut PluginProcessor> {
+        match &mut self.sound {
+            Sound::Plugin(plugin) => Some(plugin),
+            _ => None,
+        }
+    }
+
     /// Lets a parameter follow automation in the next block, and reach `value` at its end. To be
     /// called again before every block: in the first one without it, the parameter returns to what
     /// the user has set.
     ///
     /// Normally it goes on from where it is. If the block does not continue the previous one, it
-    /// begins at `start` instead.
+    /// begins at `start` instead. Plugins only get the value for the end, at the beginning of the block.
     pub fn automate(&mut self, param_id: u32, value: f64, start: Option<f64>) {
+        if let Sound::Plugin(plugin) = &mut self.sound {
+            if let Some(place) = plugin_param_place(param_id) {
+                plugin.automate_at(place, value);
+            }
+            return;
+        }
         self.params.automate(param_id, value);
         if let Some(start) = start {
             match &mut self.sound {
                 Sound::Synth(synth) => synth.jump(param_id, start),
                 Sound::Sampler(sampler) => sampler.jump(param_id, start),
+                Sound::Plugin(_) => {}
             }
         }
     }
@@ -309,6 +392,7 @@ impl InstrumentProcessor {
                 }
                 sampler.begin_ramps(frames);
             }
+            Sound::Plugin(_) => {}
         }
     }
 
@@ -316,6 +400,7 @@ impl InstrumentProcessor {
         match &mut self.sound {
             Sound::Synth(synth) => synth.note_on(pitch, velocity),
             Sound::Sampler(sampler) => sampler.note_on(pitch, velocity),
+            Sound::Plugin(plugin) => plugin.note_on(pitch, velocity),
         }
     }
 
@@ -323,6 +408,7 @@ impl InstrumentProcessor {
         match &mut self.sound {
             Sound::Synth(synth) => synth.note_off(pitch),
             Sound::Sampler(sampler) => sampler.note_off(pitch),
+            Sound::Plugin(plugin) => plugin.note_off(pitch),
         }
     }
 
@@ -331,21 +417,26 @@ impl InstrumentProcessor {
         match &mut self.sound {
             Sound::Synth(synth) => synth.all_notes_off(),
             Sound::Sampler(sampler) => sampler.all_notes_off(),
+            Sound::Plugin(plugin) => plugin.all_notes_off(),
         }
     }
 
-    /// Falls silent at once. Only for when nobody can hear it.
+    /// Falls silent at once, or lets go of all notes if it is a plugin. Only for when nobody can hear it.
     pub fn reset(&mut self) {
         match &mut self.sound {
             Sound::Synth(synth) => synth.reset(),
             Sound::Sampler(sampler) => sampler.reset(),
+            Sound::Plugin(plugin) => plugin.all_notes_off(),
         }
     }
 
-    pub fn is_silent(&self) -> bool {
+    /// Whether nothing sounds. Nobody knows that about a plugin.
+    #[cfg(test)]
+    pub(crate) fn is_silent(&self) -> bool {
         match &self.sound {
             Sound::Synth(synth) => synth.active_voices() == 0,
             Sound::Sampler(sampler) => sampler.is_silent(),
+            Sound::Plugin(_) => false,
         }
     }
 
@@ -360,11 +451,21 @@ impl InstrumentProcessor {
 
     /// Adds the next frames to `block`, each of which has a left and a right side. They belong to
     /// the block that [`begin_block`](Self::begin_block) was called for, which can be rendered in
-    /// several parts.
+    /// several parts. A plugin only takes note of how much time has passed, and plays all of it in
+    /// [`finish_block`](Self::finish_block).
     pub fn process(&mut self, block: &mut [[f32; 2]]) {
         match &mut self.sound {
             Sound::Synth(synth) => synth.process(block),
             Sound::Sampler(sampler) => sampler.process(block),
+            Sound::Plugin(plugin) => plugin.advance(block.len()),
+        }
+    }
+
+    /// To be called after all parts, with the whole block in interleaved stereo. Plugins write their
+    /// sound to it.
+    pub fn finish_block(&mut self, block: &mut [f32]) {
+        if let Sound::Plugin(plugin) = &mut self.sound {
+            plugin.play(block);
         }
     }
 
@@ -372,7 +473,7 @@ impl InstrumentProcessor {
     pub(crate) fn synth(&self) -> &Synth {
         match &self.sound {
             Sound::Synth(synth) => synth,
-            Sound::Sampler(_) => panic!("not a synthesizer"),
+            _ => panic!("not a synthesizer"),
         }
     }
 }

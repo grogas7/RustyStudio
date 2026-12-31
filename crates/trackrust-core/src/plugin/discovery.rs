@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use clack_host::entry::PluginEntry;
 use serde_derive::{Deserialize, Serialize};
 
-use super::clap::{check_ports, load_entry};
+use super::clap::{inspect, load_entry};
 use super::{PluginDescriptor, PluginError, PluginFormat, SkippedPlugin, vst3};
 
 /// Limits the search in case of links that form a loop.
@@ -56,7 +56,7 @@ impl ScanReport {
 }
 
 /// The CLAP and VST3 files in the platform's standard folders. The folders in the
-/// `CLAP_PATH` environment variable come first.
+/// `CLAP_PATH` and `VST3_PATH` environment variables come first.
 pub fn find_plugin_files() -> Vec<PathBuf> {
     [PluginFormat::Clap, PluginFormat::Vst3]
         .into_iter()
@@ -73,10 +73,11 @@ pub fn plugin_folders() -> Vec<PathBuf> {
 }
 
 fn folders_of(format: PluginFormat) -> Vec<PathBuf> {
-    let extra = match format {
-        PluginFormat::Clap => std::env::var_os("CLAP_PATH"),
-        PluginFormat::Vst3 => None,
-    };
+    // The first one is part of the CLAP specification. VST3 has nothing like it.
+    let extra = std::env::var_os(match format {
+        PluginFormat::Clap => "CLAP_PATH",
+        PluginFormat::Vst3 => "VST3_PATH",
+    });
     search_folders(extra.as_deref(), standard_folders(format))
 }
 
@@ -87,10 +88,7 @@ pub fn scan_file(path: &Path) -> ScanReport {
         Some(PluginFormat::Clap) => load_entry(path).map(|entry| {
             descriptors(&entry, path)
                 .into_iter()
-                .map(|descriptor| {
-                    let supported = check_ports(&entry, &descriptor);
-                    (descriptor, supported)
-                })
+                .map(|descriptor| inspect(&entry, descriptor))
                 .collect()
         }),
         Some(PluginFormat::Vst3) => vst3::inspect(path),
@@ -139,6 +137,7 @@ pub(super) fn descriptors(entry: &PluginEntry, path: &Path) -> Vec<PluginDescrip
             };
             let id = descriptor.id()?.to_str().ok()?.to_owned();
             let name = text(descriptor.name());
+            let mut features = descriptor.features();
             Some(PluginDescriptor {
                 format: PluginFormat::Clap,
                 name: if name.is_empty() { id.clone() } else { name },
@@ -146,6 +145,7 @@ pub(super) fn descriptors(entry: &PluginEntry, path: &Path) -> Vec<PluginDescrip
                 vendor: text(descriptor.vendor()),
                 version: text(descriptor.version()),
                 path: path.to_owned(),
+                is_instrument: features.any(|feature| feature == c"instrument"),
             })
         })
         .collect()
@@ -330,7 +330,11 @@ mod tests {
                 vendor: "TrackRust".into(),
                 version: "1.2.3".into(),
                 path: path.into(),
+                is_instrument: false,
             }]
         );
+        let instrument = descriptors(&test_plugin::instrument_entry(), path).remove(0);
+        assert_eq!(instrument.name, "Test Instrument");
+        assert!(instrument.is_instrument);
     }
 }

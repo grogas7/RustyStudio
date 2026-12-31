@@ -21,6 +21,7 @@ fn plugin(name: &str) -> PluginDescriptor {
         vendor: "Someone".into(),
         version: "1.0".into(),
         path: "C:/plugins/a.vst3".into(),
+        is_instrument: false,
     }
 }
 

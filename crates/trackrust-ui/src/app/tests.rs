@@ -164,6 +164,7 @@ fn parameters_follow_the_audio_thread() {
         vendor: String::new(),
         version: String::new(),
         path: "p.clap".into(),
+        is_instrument: false,
     };
     let mut view = ViewState::default();
     // A track and a bus with the same ID.

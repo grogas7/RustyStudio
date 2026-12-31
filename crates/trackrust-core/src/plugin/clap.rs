@@ -11,20 +11,25 @@ use clack_extensions::gui::{
     GuiApiType, GuiConfiguration, GuiError, GuiSize, HostGui, HostGuiImpl, PluginGui, Window,
 };
 use clack_extensions::latency::{HostLatency, HostLatencyImpl, PluginLatency};
+use clack_extensions::note_ports::{NoteDialects, NotePortInfoBuffer, PluginNotePorts};
 use clack_extensions::params::{
     HostParams, HostParamsImplMainThread, HostParamsImplShared, ParamClearFlags, ParamInfoBuffer,
     ParamInfoFlags, ParamRescanFlags, PluginParams,
 };
 use clack_extensions::state::{HostState, HostStateImpl, PluginState};
-use clack_host::events::event_types::ParamValueEvent;
+use clack_host::events::event_types::{MidiEvent, NoteOffEvent, NoteOnEvent, ParamValueEvent};
 use clack_host::events::io::{OutputEventBuffer, TryPushError};
 use clack_host::events::{Pckn, UnknownEvent};
 use clack_host::prelude::*;
 
 use super::discovery::descriptors;
 use super::editor_window::EditorWindow;
+use super::notes::{MAX_NOTE_EVENTS, NoteChange, NoteEvent};
 use super::params::ParamTable;
-use super::{EditorState, ParamInfo, PluginDescriptor, PluginError, PluginInput, PluginStateData};
+use super::{
+    EditorState, ParamInfo, PluginDescriptor, PluginError, PluginInput, PluginStateData,
+    is_instrument,
+};
 use crate::automation::MAX_AUTOMATION_LANES;
 use crate::message::{ParamSnapshot, PluginName};
 
@@ -146,11 +151,22 @@ struct ParamChange {
     value: f64,
 }
 
-/// The channel counts of a plugin's only input and output port, each 1 or 2.
+/// The channel counts of a plugin's only input and output port, each 1 or 2. An instrument may have
+/// no input, which is 0.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Ports {
     inputs: usize,
     outputs: usize,
+    /// How an instrument wants to get its notes. `None` for effects, which do not get any.
+    notes: Option<Notes>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Notes {
+    /// As CLAP's own events.
+    Clap,
+    /// As the bytes of MIDI messages. Only for plugins that do not know the others.
+    Midi,
 }
 
 /// A plugin instance, on the control thread.
@@ -196,13 +212,14 @@ impl ClapSlot {
         max_block_size: usize,
     ) -> Result<(Self, ClapProcessor), PluginError> {
         let mut instance = instantiate(entry, descriptor)?;
-        let ports = find_ports(&mut instance)?;
         // As it is in the file now, which may be another version than `descriptor` is about.
         let known = descriptors(entry, &descriptor.path).into_iter();
         let found = known.into_iter().find(|plugin| plugin.id == descriptor.id);
+        let mut descriptor = found.unwrap_or_else(|| descriptor.clone());
+        let ports = find_ports(&mut instance, &mut descriptor)?;
         let mut slot = Self {
             instance,
-            descriptor: found.unwrap_or_else(|| descriptor.clone()),
+            descriptor,
             ports,
             sample_rate,
             max_block_size: max_block_size.max(1),
@@ -495,12 +512,15 @@ impl ClapSlot {
             processor: processor.into(),
             name: PluginName::new(&self.descriptor.name),
             max_block_size: self.max_block_size,
+            notes: self.ports.notes,
             input_ports: AudioPorts::with_capacity(self.ports.inputs, 1),
             output_ports: AudioPorts::with_capacity(self.ports.outputs, 1),
             input: vec![0.0; self.max_block_size * self.ports.inputs],
             output: vec![0.0; self.max_block_size * self.ports.outputs],
             changes: change_receiver,
-            events: EventBuffer::with_capacity(MAX_EVENTS_PER_BLOCK + MAX_AUTOMATION_LANES),
+            events: EventBuffer::with_capacity(
+                MAX_EVENTS_PER_BLOCK + MAX_AUTOMATION_LANES + MAX_NOTE_EVENTS,
+            ),
             feedback: ParamFeedback {
                 params: ParamTable::new(params.into_iter().filter_map(|param| {
                     let id = ClapId::from_raw(param.id)?;
@@ -525,6 +545,7 @@ pub struct ClapProcessor {
     processor: PluginAudioProcessor<Host>,
     name: PluginName,
     max_block_size: usize,
+    notes: Option<Notes>,
     input_ports: AudioPorts,
     output_ports: AudioPorts,
     /// `max_block_size` samples for each channel, one channel after the other.
@@ -551,6 +572,10 @@ impl ClapProcessor {
         self.feedback.params.automate(param_id, value);
     }
 
+    pub(super) fn param_at(&self, place: usize) -> Option<u32> {
+        self.feedback.params.id_at(place)
+    }
+
     /// The values that the user has set for the parameters that follow automation.
     pub(super) fn manual_values(&self) -> impl Iterator<Item = (u32, f64)> {
         let values = self.feedback.params.manual_values();
@@ -558,10 +583,10 @@ impl ClapProcessor {
     }
 
     /// See [`PluginProcessor::process`](super::PluginProcessor::process).
-    pub(super) fn process(&mut self, input: PluginInput, output: &mut [f32]) {
+    pub(super) fn process(&mut self, input: PluginInput, notes: &[NoteEvent], output: &mut [f32]) {
         let blocks = input.blocks(self.max_block_size);
-        for (input, output) in blocks.zip(output.chunks_mut(self.max_block_size * 2)) {
-            if self.process_block(input).is_none() {
+        for ((start, input), output) in blocks.zip(output.chunks_mut(self.max_block_size * 2)) {
+            if self.process_block(input, start, notes).is_none() {
                 output.fill(0.0);
                 continue;
             }
@@ -576,8 +601,14 @@ impl ClapProcessor {
         }
     }
 
-    /// Processes one block into `self.output`. Returns `None` if the plugin fails.
-    fn process_block(&mut self, input: PluginInput) -> Option<()> {
+    /// Processes one block into `self.output`, which begins with the frame `start` as far as the
+    /// `notes` are concerned. Returns `None` if the plugin fails.
+    fn process_block(
+        &mut self,
+        input: PluginInput,
+        start: usize,
+        notes: &[NoteEvent],
+    ) -> Option<()> {
         let frames = input.frames();
         let channels = self.input.chunks_mut(self.max_block_size);
         let count = channels.len();
@@ -601,19 +632,31 @@ impl ClapProcessor {
             let event = ParamValueEvent::new(0, id, Pckn::match_all(), value);
             self.events.push(&event);
         });
+        // After the parameters, which are all at the beginning. There never are more notes than
+        // there is room for, see `NoteQueue`.
+        if let Some(dialect) = self.notes {
+            for note in notes.iter().take(MAX_NOTE_EVENTS) {
+                if (start..start + frames).contains(&note.offset) {
+                    push_note(&mut self.events, dialect, note, note.offset - start);
+                }
+            }
+        }
 
-        let inputs = self.input_ports.with_input_buffers([AudioPortBuffer {
-            latency: 0,
-            channels: AudioPortBufferType::f32_input_only(
-                self.input
-                    .chunks_mut(self.max_block_size)
-                    .filter_map(|channel| channel.get_mut(..frames))
-                    .map(|buffer| InputChannel {
-                        buffer,
-                        is_constant: false,
-                    }),
-            ),
-        }]);
+        let has_input = count > 0;
+        let inputs = self.input_ports.with_input_buffers(has_input.then(|| {
+            AudioPortBuffer {
+                latency: 0,
+                channels: AudioPortBufferType::f32_input_only(
+                    self.input
+                        .chunks_mut(self.max_block_size)
+                        .filter_map(|channel| channel.get_mut(..frames))
+                        .map(|buffer| InputChannel {
+                            buffer,
+                            is_constant: false,
+                        }),
+                ),
+            }
+        }));
         let mut outputs = self.output_ports.with_output_buffers([AudioPortBuffer {
             latency: 0,
             channels: AudioPortBufferType::f32_output_only(
@@ -639,6 +682,28 @@ impl ClapProcessor {
     /// audio thread before giving the processor back.
     pub fn stop(&mut self) {
         self.processor.ensure_processing_stopped();
+    }
+}
+
+/// Adds a note at a frame of the block.
+fn push_note(events: &mut EventBuffer, dialect: Notes, note: &NoteEvent, frame: usize) {
+    let time = frame as u32;
+    // All notes are on the first port and the first channel.
+    let key = u16::from(note.pitch);
+    let address = Pckn::new(0_u16, 0_u16, key, note.id.unsigned_abs());
+    match (dialect, note.change) {
+        (Notes::Clap, NoteChange::On { velocity }) => {
+            events.push(&NoteOnEvent::new(time, address, velocity.into()));
+        }
+        (Notes::Clap, NoteChange::Off) => events.push(&NoteOffEvent::new(time, address, 0.0)),
+        (Notes::Midi, NoteChange::On { velocity }) => {
+            // In MIDI, a velocity of 0 would be the end of a note.
+            let velocity = (velocity * 127.0).round().max(1.0) as u8;
+            events.push(&MidiEvent::new(time, 0, [0x90, note.pitch, velocity]));
+        }
+        (Notes::Midi, NoteChange::Off) => {
+            events.push(&MidiEvent::new(time, 0, [0x80, note.pitch, 0]));
+        }
     }
 }
 
@@ -669,13 +734,15 @@ pub(super) fn load_entry(path: &Path) -> Result<PluginEntry, PluginError> {
     unsafe { PluginEntry::load(path) }.map_err(|e| PluginError::LoadFailed(e.to_string()))
 }
 
-/// Whether the plugin's inputs and outputs are supported. Has to create an instance to
-/// find out.
-pub(super) fn check_ports(
+/// Finds out whether a plugin is an instrument, and whether its inputs and outputs are supported. Has
+/// to create an instance for that.
+pub(super) fn inspect(
     entry: &PluginEntry,
-    descriptor: &PluginDescriptor,
-) -> Result<(), PluginError> {
-    find_ports(&mut instantiate(entry, descriptor)?).map(|_| ())
+    mut descriptor: PluginDescriptor,
+) -> (PluginDescriptor, Result<(), PluginError>) {
+    let supported = instantiate(entry, &descriptor)
+        .and_then(|mut instance| find_ports(&mut instance, &mut descriptor));
+    (descriptor, supported.map(|_| ()))
 }
 
 fn instantiate(
@@ -705,7 +772,11 @@ fn instantiate(
     .map_err(|e| load_failed(&e))
 }
 
-fn find_ports(instance: &mut PluginInstance<Host>) -> Result<Ports, PluginError> {
+/// Looks at the ports, and completes the `descriptor` with what they tell about the kind of the plugin.
+fn find_ports(
+    instance: &mut PluginInstance<Host>,
+    descriptor: &mut PluginDescriptor,
+) -> Result<Ports, PluginError> {
     let plugin = instance.plugin_handle();
     let Some(extension) = plugin.get_extension::<PluginAudioPorts>() else {
         return Err(PluginError::UnsupportedPorts("no audio ports".into()));
@@ -720,8 +791,31 @@ fn find_ports(instance: &mut PluginInstance<Host>) -> Result<Ports, PluginError>
             })
             .collect()
     };
-    match (channels(true).as_slice(), channels(false).as_slice()) {
-        (&[inputs @ (1 | 2)], &[outputs @ (1 | 2)]) => Ok(Ports { inputs, outputs }),
+    let (inputs, outputs) = (channels(true), channels(false));
+    let note_ports = plugin.get_extension::<PluginNotePorts>();
+    let note_inputs = note_ports.map_or(0, |ports| ports.count(&plugin, true));
+    descriptor.is_instrument =
+        is_instrument(descriptor.is_instrument, inputs.len(), note_inputs as usize);
+    let notes = descriptor.is_instrument.then(|| {
+        let mut buffer = NotePortInfoBuffer::new();
+        let port = note_ports.and_then(|ports| ports.get(&plugin, 0, true, &mut buffer));
+        let dialects = port.map_or(NoteDialects::CLAP, |port| port.supported_dialects);
+        match dialects.contains(NoteDialects::CLAP) || !dialects.contains(NoteDialects::MIDI) {
+            true => Notes::Clap,
+            false => Notes::Midi,
+        }
+    });
+    match (inputs.as_slice(), outputs.as_slice()) {
+        (&[inputs @ (1 | 2)], &[outputs @ (1 | 2)]) => Ok(Ports {
+            inputs,
+            outputs,
+            notes,
+        }),
+        (&[], &[outputs @ (1 | 2)]) if notes.is_some() => Ok(Ports {
+            inputs: 0,
+            outputs,
+            notes,
+        }),
         (inputs, outputs) => Err(PluginError::UnsupportedPorts(format!(
             "{} in, {} out",
             describe_ports(inputs),
@@ -916,12 +1010,12 @@ mod tests {
         let entry = test_plugin::entry::<6>();
         let mut descriptor = test_plugin::descriptor::<6>();
         assert_eq!(
-            check_ports(&entry, &descriptor),
+            inspect(&entry, descriptor.clone()).1,
             Err(PluginError::UnsupportedPorts("6 in, 6 out".into()))
         );
         descriptor.id = "other".into();
         assert_eq!(
-            check_ports(&entry, &descriptor),
+            inspect(&entry, descriptor.clone()).1,
             Err(PluginError::NotFound("other".into()))
         );
     }

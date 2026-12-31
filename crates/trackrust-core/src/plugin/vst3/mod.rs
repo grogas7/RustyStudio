@@ -35,9 +35,9 @@ use vst3::Steinberg::Vst::{
     BusInfo,
     BusTypes_::kMain,
     IAudioProcessor, IAudioProcessorTrait, IComponent, IComponentHandler, IComponentTrait,
-    IConnectionPoint, IConnectionPointTrait, IEditController, IEditControllerTrait,
+    IConnectionPoint, IConnectionPointTrait, IEditController, IEditControllerTrait, IEventList,
     IHostApplication, IParameterChanges,
-    MediaTypes_::kAudio,
+    MediaTypes_::{kAudio, kEvent},
     ParameterInfo,
     ParameterInfo_::ParameterFlags_::{kIsHidden, kIsReadOnly},
     ProcessContext,
@@ -59,11 +59,15 @@ use vst3::Steinberg::{
 use vst3::{ComPtr, ComWrapper, Interface};
 
 use super::editor_window::EditorWindow;
+use super::notes::{MAX_NOTE_EVENTS, NoteEvent};
 use super::params::ParamTable;
-use super::{EditorState, ParamInfo, PluginDescriptor, PluginError, PluginInput, PluginStateData};
+use super::{
+    EditorState, ParamInfo, PluginDescriptor, PluginError, PluginInput, PluginStateData,
+    is_instrument,
+};
 use crate::automation::MAX_AUTOMATION_LANES;
 use crate::message::{ParamSnapshot, PluginName};
-use host::{Frame, Host, ParamChange, ParamChanges, Stream, dimensions};
+use host::{Events, Frame, Host, ParamChange, ParamChanges, Stream, dimensions};
 
 pub(super) use module::exit_modules;
 
@@ -130,14 +134,15 @@ impl Vst3Slot {
         // As it is in the file now, which may be another version than `descriptor` is about.
         let known = module::descriptors(factory, &descriptor.path).into_iter();
         let found = known.into_iter().find(|plugin| plugin.id == descriptor.id);
-        let buses = Buses::find(&instance)?;
+        let mut descriptor = found.unwrap_or_else(|| descriptor.clone());
+        let buses = Buses::find(&instance, &mut descriptor)?;
         let params = read_params(&instance.controller);
         let mut slot = Self {
             instance: ManuallyDrop::new(instance),
             host,
             editor: None,
             has_editor: true,
-            descriptor: found.unwrap_or_else(|| descriptor.clone()),
+            descriptor,
             buses,
             params,
             sample_rate,
@@ -419,6 +424,9 @@ impl Vst3Slot {
             for direction in [kInput, kOutput] {
                 component.activateBus(kAudio as i32, direction as i32, 0, 1);
             }
+            if self.descriptor.is_instrument {
+                component.activateBus(kEvent as i32, kInput as i32, 0, 1);
+            }
             if component.setActive(1) != kResultOk {
                 return Err(failed("it could not be activated"));
             }
@@ -446,6 +454,7 @@ impl Vst3Slot {
             changes: change_receiver,
             changes_in: ParamChanges::with_capacity(MAX_CHANGES_PER_BLOCK + MAX_AUTOMATION_LANES),
             changes_out: ParamChanges::with_capacity(MAX_CHANGES_PER_BLOCK),
+            events: (self.descriptor.is_instrument).then(|| Events::with_capacity(MAX_NOTE_EVENTS)),
             outputs: output_sender,
             params,
             steady_time: 0,
@@ -505,10 +514,10 @@ pub(super) fn inspect(path: &Path) -> Result<Vec<Inspected>, PluginError> {
     let factory = load(path)?;
     Ok(module::descriptors(&factory, path)
         .into_iter()
-        .map(|descriptor| {
+        .map(|mut descriptor| {
             let supported = Instance::new(&factory, &descriptor, &Host::new())
-                .and_then(|instance| Buses::find(&instance).map(|_| ()));
-            (descriptor, supported)
+                .and_then(|instance| Buses::find(&instance, &mut descriptor));
+            (descriptor, supported.map(|_| ()))
         })
         .collect())
 }
@@ -652,14 +661,16 @@ fn create<I: Interface>(factory: &ComPtr<IPluginFactory>, class: &TUID) -> Optio
 
 /// The channels of every input and output bus. The first ones are the main buses, with 1 or
 /// 2 channels. Any others, such as side chains, are not used, but the plugin still expects
-/// to get buffers for them.
+/// to get buffers for them. Instruments do not need any inputs.
 struct Buses {
     inputs: Vec<usize>,
     outputs: Vec<usize>,
 }
 
 impl Buses {
-    fn find(instance: &Instance) -> Result<Self, PluginError> {
+    /// Also completes the `descriptor` with what they tell about the kind of the plugin.
+    fn find(instance: &Instance, descriptor: &mut PluginDescriptor) -> Result<Self, PluginError> {
+        let note_inputs = unsafe { instance.component.getBusCount(kEvent as i32, kInput as i32) };
         let read = || {
             let inputs = read_buses(&instance.component, kInput as i32);
             let outputs = read_buses(&instance.component, kOutput as i32);
@@ -675,12 +686,22 @@ impl Buses {
             ) && buses.iter().filter(|bus| bus.main).count() == 1
         };
         let (mut inputs, mut outputs) = read();
-        if !supported(&inputs) || !supported(&outputs) {
+        descriptor.is_instrument = is_instrument(
+            descriptor.is_instrument,
+            inputs.len(),
+            usize::try_from(note_inputs).unwrap_or(0),
+        );
+        // If an instrument has inputs, such as for a vocoder, they are silent.
+        let is_instrument = descriptor.is_instrument;
+        let supported = |inputs: &[Bus], outputs: &[Bus]| {
+            supported(outputs) && (supported(inputs) || is_instrument && inputs.is_empty())
+        };
+        if !supported(&inputs, &outputs) {
             // Surround plugins may agree to stereo.
             request_stereo(instance, inputs.len(), outputs.len());
             (inputs, outputs) = read();
         }
-        if !supported(&inputs) || !supported(&outputs) {
+        if !supported(&inputs, &outputs) {
             return Err(PluginError::UnsupportedPorts(format!(
                 "{} in, {} out",
                 describe_buses(&inputs),
@@ -935,6 +956,8 @@ pub struct Vst3Processor {
     changes: rtrb::Consumer<ParamChange>,
     changes_in: ComWrapper<ParamChanges>,
     changes_out: ComWrapper<ParamChanges>,
+    /// Only for instruments.
+    events: Option<ComWrapper<Events>>,
     outputs: rtrb::Producer<ParamChange>,
     params: ParamTable<Steps>,
     steady_time: i64,
@@ -960,6 +983,10 @@ impl Vst3Processor {
         self.params.automate(param_id, value);
     }
 
+    pub(super) fn param_at(&self, place: usize) -> Option<u32> {
+        self.params.id_at(place)
+    }
+
     /// The values that the user has set for the parameters that follow automation.
     pub(super) fn manual_values(&self) -> impl Iterator<Item = (u32, f64)> {
         let values = self.params.manual_values();
@@ -967,10 +994,10 @@ impl Vst3Processor {
     }
 
     /// See [`PluginProcessor::process`](super::PluginProcessor::process).
-    pub(super) fn process(&mut self, input: PluginInput, output: &mut [f32]) {
+    pub(super) fn process(&mut self, input: PluginInput, notes: &[NoteEvent], output: &mut [f32]) {
         let blocks = input.blocks(self.max_block_size);
-        for (input, output) in blocks.zip(output.chunks_mut(self.max_block_size * 2)) {
-            if self.process_block(input).is_none() {
+        for ((start, input), output) in blocks.zip(output.chunks_mut(self.max_block_size * 2)) {
+            if self.process_block(input, start, notes).is_none() {
                 output.fill(0.0);
                 continue;
             }
@@ -983,8 +1010,17 @@ impl Vst3Processor {
         }
     }
 
-    /// Processes one block into `self.output`. Returns `None` if the plugin fails.
-    fn process_block(&mut self, input: PluginInput) -> Option<()> {
+    /// Processes one block into `self.output`, which begins with the frame `start` as far as the
+    /// `notes` are concerned. Returns `None` if the plugin fails.
+    fn process_block(
+        &mut self,
+        input: PluginInput,
+        start: usize,
+        notes: &[NoteEvent],
+    ) -> Option<()> {
+        if let Some(events) = &self.events {
+            events.set(start, input.frames(), notes);
+        }
         self.input.fill(input);
         self.output.fill(PluginInput::Mono(&[]));
 
@@ -1033,7 +1069,9 @@ impl Vst3Processor {
             outputs: self.output.as_mut_ptr(),
             inputParameterChanges: changes(&self.changes_in),
             outputParameterChanges: changes(&self.changes_out),
-            inputEvents: ptr::null_mut(),
+            inputEvents: (self.events.as_ref())
+                .and_then(|events| events.as_com_ref::<IEventList>())
+                .map_or(ptr::null_mut(), |events| events.as_ptr()),
             outputEvents: ptr::null_mut(),
             processContext: &mut context,
         };
@@ -1146,7 +1184,7 @@ mod tests {
 
     fn run(processor: &mut Vst3Processor) -> [f32; 2] {
         let mut out = [9.0; 2];
-        processor.process(PluginInput::Mono(&[1.0]), &mut out);
+        processor.process(PluginInput::Mono(&[1.0]), &[], &mut out);
         out
     }
 
@@ -1355,7 +1393,7 @@ mod tests {
         let (slot, mut processor) = loaded();
         let input: Vec<f32> = (0..BLOCK * 2 + 1).map(|i| i as f32).collect();
         let mut out = vec![9.0; input.len() * 2];
-        processor.process(PluginInput::Mono(&input), &mut out);
+        processor.process(PluginInput::Mono(&input), &[], &mut out);
         let expected: Vec<f32> = input.iter().flat_map(|s| [*s, *s / 2.0]).collect();
         assert_eq!(out, expected);
         slot.close(processor);
@@ -1366,7 +1404,7 @@ mod tests {
         let (slot, mut processor) = loaded();
         let input: Vec<f32> = (0..BLOCK * 2 + 1).flat_map(|i| [i as f32, 100.0]).collect();
         let mut out = vec![9.0; input.len()];
-        processor.process(PluginInput::Stereo(&input), &mut out);
+        processor.process(PluginInput::Stereo(&input), &[], &mut out);
         let expected: Vec<f32> = (0..BLOCK * 2 + 1).flat_map(|i| [i as f32, 50.0]).collect();
         assert_eq!(out, expected);
         slot.close(processor);

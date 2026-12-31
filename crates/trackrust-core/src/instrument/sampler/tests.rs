@@ -320,7 +320,7 @@ fn parameters_are_limited() {
     assert!(!settings.set(GAIN, f64::NAN) && !settings.set(0, 0.5));
     assert_eq!(settings.get(0), None);
     // Automation only knows the ID, so no other instrument may have the same ones.
-    for kind in InstrumentKind::ALL {
+    for kind in InstrumentKind::BUILT_IN {
         for info in kind.params() {
             assert_eq!(InstrumentKind::of_param(info.id), Some((kind, info)));
             assert!(info.choices.is_empty() || info.stepped);

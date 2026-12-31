@@ -447,7 +447,15 @@ impl Control {
             AudioCommand::SetTrackInstrument {
                 track_id,
                 instrument,
-            } => self.player.set_instrument(track_id, instrument),
+            } => {
+                let result = self.player.set_instrument(track_id, instrument);
+                // It may have been a plugin.
+                self.announce_plugin(StripId::Instrument(track_id));
+                result
+            }
+            AudioCommand::SetInstrumentPlugin { track_id, plugin } => {
+                self.load_plugin(StripId::Instrument(track_id), &plugin)
+            }
             AudioCommand::SetInstrumentParam {
                 track_id,
                 param_id,
@@ -684,7 +692,8 @@ impl Control {
         let arrangement = self.player.arrangement();
         let tracks = arrangement.tracks.iter().map(|t| StripId::Track(t.id));
         let buses = arrangement.buses.iter().map(|bus| StripId::Bus(bus.id));
-        let strips: Vec<StripId> = tracks.chain(buses).collect();
+        let instruments = arrangement.tracks.iter().map(|t| StripId::Instrument(t.id));
+        let strips: Vec<StripId> = tracks.chain(buses).chain(instruments).collect();
         for strip in strips {
             self.announce_plugin(strip);
         }
@@ -941,6 +950,7 @@ mod tests {
             vendor: String::new(),
             version: String::new(),
             path: folder.join("missing.clap"),
+            is_instrument: false,
         };
         let point = |target, index| EditCommand::MoveAutomationPoint {
             target,
@@ -1027,6 +1037,14 @@ mod tests {
                 plugin: plugin.clone(),
             },
             AudioCommand::SetTrackPlugin {
+                track_id: 1,
+                plugin: plugin.clone(),
+            },
+            AudioCommand::SetInstrumentPlugin {
+                track_id: NOBODY,
+                plugin: plugin.clone(),
+            },
+            AudioCommand::SetInstrumentPlugin {
                 track_id: 1,
                 plugin: plugin.clone(),
             },

@@ -120,7 +120,9 @@ impl<'a> Strip<'a> {
 
     fn set_gain(&self, gain: f32) -> AudioCommand {
         match self.id {
-            StripId::Track(track_id) => AudioCommand::SetTrackGain { track_id, gain },
+            StripId::Track(track_id) | StripId::Instrument(track_id) => {
+                AudioCommand::SetTrackGain { track_id, gain }
+            }
             StripId::Bus(bus_id) => AudioCommand::SetBusGain {
                 bus_id,
                 gain_db: gain_to_db(gain),
@@ -130,7 +132,9 @@ impl<'a> Strip<'a> {
 
     fn set_pan(&self, pan: f32) -> AudioCommand {
         match self.id {
-            StripId::Track(track_id) => AudioCommand::SetTrackPan { track_id, pan },
+            StripId::Track(track_id) | StripId::Instrument(track_id) => {
+                AudioCommand::SetTrackPan { track_id, pan }
+            }
             StripId::Bus(bus_id) => AudioCommand::SetBusPan { bus_id, pan },
         }
     }
@@ -138,7 +142,9 @@ impl<'a> Strip<'a> {
     fn toggle_mute(&self) -> AudioCommand {
         let mute = !self.mute;
         match self.id {
-            StripId::Track(track_id) => AudioCommand::SetTrackMute { track_id, mute },
+            StripId::Track(track_id) | StripId::Instrument(track_id) => {
+                AudioCommand::SetTrackMute { track_id, mute }
+            }
             StripId::Bus(bus_id) => AudioCommand::SetBusMute { bus_id, mute },
         }
     }
@@ -146,7 +152,9 @@ impl<'a> Strip<'a> {
     fn toggle_solo(&self) -> AudioCommand {
         let solo = !self.solo;
         match self.id {
-            StripId::Track(track_id) => AudioCommand::SetTrackSolo { track_id, solo },
+            StripId::Track(track_id) | StripId::Instrument(track_id) => {
+                AudioCommand::SetTrackSolo { track_id, solo }
+            }
             StripId::Bus(bus_id) => AudioCommand::SetBusSolo { bus_id, solo },
         }
     }
@@ -435,7 +443,7 @@ fn show_strip(
     if let Some(place) = loudspeaker {
         let id = id.with("speaker");
         match strip.id {
-            StripId::Track(track_id) => {
+            StripId::Track(track_id) | StripId::Instrument(track_id) => {
                 let track = view.arrangement.track(track_id);
                 commands.extend(track.and_then(|track| monitor_button(ui, place, id, view, track)));
             }

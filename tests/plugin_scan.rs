@@ -73,7 +73,7 @@ fn finds_plugins_in_files_and_bundles() {
     let bundle = binary.ancestors().nth(3).unwrap();
 
     let report = scan(&[&file], PATIENT);
-    let [plugin] = report.plugins.as_slice() else {
+    let [plugin, instrument] = report.plugins.as_slice() else {
         panic!("{report:?}");
     };
     assert_eq!(plugin.name, "Test Gain");
@@ -81,6 +81,8 @@ fn finds_plugins_in_files_and_bundles() {
     assert_eq!(plugin.format, PluginFormat::Vst3);
     assert_eq!(plugin.id, vst3_test_plugin::descriptor().id);
     assert_eq!(plugin.path, file);
+    assert_eq!(instrument.name, "Test Instrument");
+    assert!(instrument.is_instrument && !plugin.is_instrument);
     // The file also contains one with six channels.
     assert_eq!(report.skipped[0].name, "Test Surround");
     assert!(matches!(
@@ -104,7 +106,7 @@ fn survives_a_plugin_that_crashes() {
     assert!(scan_error(&report, 0).contains("crashed"));
     assert!(scan_error(&report, 1).contains("without a result"));
     // The scan carries on with the next file.
-    assert_eq!(report.plugins.len(), 1);
+    assert_eq!(report.plugins.len(), 2);
 }
 
 #[test]

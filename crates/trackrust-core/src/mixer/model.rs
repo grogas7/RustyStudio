@@ -34,12 +34,17 @@ pub const MAX_DB: f32 = 6.020_6;
 /// The longest name of a bus, in characters.
 const MAX_NAME_LENGTH: usize = 64;
 
-/// Something with a strip in the mixer, and with a plugin of its own. Tracks and buses count
-/// their IDs separately.
+/// A place for a plugin. Tracks and buses, which have a strip in the mixer, count their IDs
+/// separately.
+///
+/// The instrument of a track is a place of its own, next to that of its effect. It has no strip: as
+/// far as the mixer is concerned, it stands for its track.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum StripId {
     Track(u64),
     Bus(u64),
+    /// The instrument of the track with this ID.
+    Instrument(u64),
 }
 
 /// Adds up what tracks send to it, and goes to the master. Also known as a return.
@@ -297,16 +302,20 @@ impl Arrangement {
     /// The name of a track or bus.
     pub fn strip_name(&self, strip: StripId) -> Option<&str> {
         match strip {
-            StripId::Track(id) => self.track(id).map(|track| &*track.name),
+            StripId::Track(id) | StripId::Instrument(id) => {
+                self.track(id).map(|track| &*track.name)
+            }
             StripId::Bus(id) => self.bus(id).map(|bus| &*bus.name),
         }
     }
 
-    /// The place for the plugin of a track or bus.
+    /// The place for the plugin of a track or bus, or for that of an instrument. Use
+    /// [`set_instrument_plugin`](Arrangement::set_instrument_plugin) to change the latter.
     pub fn strip_plugin_mut(&mut self, strip: StripId) -> Option<&mut Option<PluginRef>> {
         match strip {
             StripId::Track(id) => self.track_mut(id).map(|track| &mut track.plugin),
             StripId::Bus(id) => self.bus_mut(id).map(|bus| &mut bus.plugin),
+            StripId::Instrument(id) => self.track_mut(id).map(|track| &mut track.instrument_plugin),
         }
     }
 }

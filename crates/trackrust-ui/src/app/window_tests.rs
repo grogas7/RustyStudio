@@ -460,6 +460,7 @@ impl Window {
             vendor: vendor.into(),
             version: "1".into(),
             path: "p".into(),
+            is_instrument: false,
         };
         let plugins = vec![
             plugin(PluginFormat::Vst3, "IK Multimedia", "AmpliTube 5"),

@@ -698,6 +698,7 @@ mod tests {
             vendor: vendor.into(),
             version: "1.0".into(),
             path: "p".into(),
+            is_instrument: false,
         }
     }
 

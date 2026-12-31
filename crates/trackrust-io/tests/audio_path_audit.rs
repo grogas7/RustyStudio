@@ -34,7 +34,7 @@ use std::path::Path;
 /// Everything that runs on the audio thread is in these files, starting from the callback in
 /// `engine.rs`, which `backend.rs` gives to the device. The two about MIDI also run on the thread of
 /// the MIDI driver, and the one about the audio input on that of the input device.
-const FILES: [&str; 25] = [
+const FILES: [&str; 26] = [
     "trackrust-io/src/audio/engine.rs",
     "trackrust-io/src/audio/backend.rs",
     "trackrust-io/src/audio/input.rs",
@@ -54,6 +54,7 @@ const FILES: [&str; 25] = [
     "trackrust-core/src/midi.rs",
     "trackrust-io/src/midi.rs",
     "trackrust-core/src/plugin/mod.rs",
+    "trackrust-core/src/plugin/notes.rs",
     "trackrust-core/src/plugin/slot.rs",
     "trackrust-core/src/plugin/params.rs",
     "trackrust-core/src/plugin/suspension.rs",
@@ -125,7 +126,7 @@ const ALLOWED: [(&str, &str, &str); 17] = [
     ("input.rs", ".chunks(scratch.len().max(1))", "at least 1"),
     ("synth.rs", ".chunks_mut(STRIDE)", "a constant"),
     ("sampler.rs", ".chunks_mut(STRIDE)", "a constant"),
-    ("plugin/mod.rs", ".chunks(size.max(1))", "at least 1"),
+    ("plugin/mod.rs", ".step_by(max)", "at least 1"),
     (
         "clap.rs",
         ".chunks_mut(self.max_block_size",

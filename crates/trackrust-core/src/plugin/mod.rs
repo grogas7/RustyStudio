@@ -5,6 +5,13 @@
 //! plugin. Its [`PluginProcessor`] is lent to the audio callback and has to come back
 //! before the plugin can be shut down.
 //!
+//! # Effects and instruments
+//!
+//! Both are plugins, and nearly everything is the same for them. What a plugin is depends on what it
+//! says about itself, see [`is_instrument`]. An instrument needs no input: it gets the notes that
+//! [`PluginProcessor::note_on`] and the like collect, with the frames that they belong to. If it has
+//! an input, that is silent.
+//!
 //! Only `trackrust-io` may use slots and processors. The UI works with descriptors and
 //! parameter information, and changes parameters by sending commands.
 
@@ -13,6 +20,7 @@ mod clap;
 mod discovery;
 #[cfg_attr(not(windows), path = "editor_window_unsupported.rs")]
 mod editor_window;
+mod notes;
 pub(crate) mod params;
 mod scanner;
 mod slot;
@@ -46,6 +54,8 @@ enum PluginInput<'a> {
     Mono(&'a [f32]),
     /// Interleaved. A plugin with a single channel gets the average of both sides.
     Stereo(&'a [f32]),
+    /// So many frames of nothing, for instruments.
+    Silence(usize),
 }
 
 impl<'a> PluginInput<'a> {
@@ -53,19 +63,27 @@ impl<'a> PluginInput<'a> {
         match self {
             Self::Mono(samples) => samples.len(),
             Self::Stereo(samples) => samples.len() / 2,
+            Self::Silence(frames) => frames,
         }
     }
 
-    /// Divides it into blocks of up to `max_frames`.
-    fn blocks(self, max_frames: usize) -> impl Iterator<Item = Self> {
-        let (samples, size) = match self {
-            Self::Mono(samples) => (samples, max_frames),
-            Self::Stereo(samples) => (samples, max_frames * 2),
+    /// Divides it into blocks of up to `max_frames`, together with the frames where they start.
+    fn blocks(self, max_frames: usize) -> impl Iterator<Item = (usize, Self)> {
+        let (frames, max) = (self.frames(), max_frames.max(1));
+        let starts = (0..frames).step_by(max);
+        starts.map(move |start| (start, self.part(start, max.min(frames - start))))
+    }
+
+    fn part(self, start: usize, frames: usize) -> Self {
+        let part = |samples: &'a [f32], channels: usize| {
+            let rest = samples.get(start * channels..).unwrap_or_default();
+            rest.get(..frames * channels).unwrap_or(rest)
         };
-        samples.chunks(size.max(1)).map(move |block| match self {
-            Self::Mono(_) => Self::Mono(block),
-            Self::Stereo(_) => Self::Stereo(block),
-        })
+        match self {
+            Self::Mono(samples) => Self::Mono(part(samples, 1)),
+            Self::Stereo(samples) => Self::Stereo(part(samples, 2)),
+            Self::Silence(_) => Self::Silence(frames),
+        }
     }
 
     /// Writes what the plugin gets on one of its `channels`.
@@ -85,6 +103,7 @@ impl<'a> PluginInput<'a> {
                     };
                 }
             }
+            Self::Silence(_) => to.fill(0.0),
         }
     }
 }
@@ -118,6 +137,19 @@ pub struct PluginDescriptor {
     pub version: String,
     /// The `.clap` file, or the `.vst3` file or folder. One can contain several plugins.
     pub path: PathBuf,
+    /// Whether it plays notes, see [`is_instrument`]. Everything else is an effect. In files from
+    /// before version 0.3, there were only effects.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_instrument: bool,
+}
+
+/// Whether a plugin is an instrument, as opposed to an effect. `says_so` is whether it is in the
+/// category for instruments of its format, `audio_inputs` and `note_inputs` are how many it has.
+///
+/// Many effects can get notes as well, such as Guitar Rig, so this alone means nothing. But without
+/// any sound to work on, it cannot be an effect.
+fn is_instrument(says_so: bool, audio_inputs: usize, note_inputs: usize) -> bool {
+    says_so || audio_inputs == 0 && note_inputs > 0
 }
 
 /// Something found by a scan that cannot be used.
@@ -176,7 +208,7 @@ pub enum PluginError {
     LoadFailed(String),
     /// The file does not contain this plugin.
     NotFound(String),
-    /// The plugin does not have exactly one mono or stereo main input and output.
+    /// The plugin does not have exactly one mono or stereo main output, and as an effect also input.
     UnsupportedPorts(String),
     /// The plugin refused to start with the given sample rate and block size.
     ActivationFailed(String),
@@ -189,6 +221,10 @@ pub enum PluginError {
     ScanFailed(String),
     /// The plugin did not accept a state that was saved before.
     StateFailed,
+    /// An instrument in the place of an effect, or the other way round.
+    WrongKind {
+        is_instrument: bool,
+    },
 }
 
 impl fmt::Display for PluginError {
@@ -198,7 +234,8 @@ impl fmt::Display for PluginError {
             Self::NotFound(id) => write!(f, "the file does not contain the plugin {id}"),
             Self::UnsupportedPorts(ports) => write!(
                 f,
-                "only plugins with one mono or stereo input and output are supported, this one has {ports}"
+                "only effects with one mono or stereo input and output are supported, and instruments with \
+                 one such output, but this one has {ports}"
             ),
             Self::ActivationFailed(reason) => write!(f, "could not start the plugin: {reason}"),
             Self::UnknownParameter(id) => write!(f, "the plugin has no parameter {id}"),
@@ -206,6 +243,12 @@ impl fmt::Display for PluginError {
             Self::EditorFailed(reason) => write!(f, "could not open the editor: {reason}"),
             Self::ScanFailed(reason) => write!(f, "could not scan the plugin: {reason}"),
             Self::StateFailed => write!(f, "the plugin did not accept its saved settings"),
+            Self::WrongKind {
+                is_instrument: true,
+            } => write!(f, "this plugin is an instrument, not an effect"),
+            Self::WrongKind {
+                is_instrument: false,
+            } => write!(f, "this plugin is an effect, not an instrument"),
         }
     }
 }

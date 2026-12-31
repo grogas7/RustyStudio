@@ -158,6 +158,9 @@ pub(super) fn descriptors(factory: &ComPtr<IPluginFactory>, path: &Path) -> Vec<
                     vendor,
                     version: text(&details.version),
                     path: path.to_owned(),
+                    is_instrument: text(&details.subCategories)
+                        .split('|')
+                        .any(|category| category == "Instrument"),
                 })
             })
             .collect()

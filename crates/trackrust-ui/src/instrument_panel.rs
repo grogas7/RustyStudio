@@ -181,7 +181,7 @@ fn show_sample(
 /// Lists all instruments. Returns a command if the user chooses another one.
 pub(crate) fn choose_instrument(ui: &mut Ui, track: &Track) -> Option<AudioCommand> {
     let mut chosen = None;
-    let instruments = InstrumentKind::ALL.into_iter().map(Some);
+    let instruments = InstrumentKind::BUILT_IN.into_iter().map(Some);
     for option in [None].into_iter().chain(instruments) {
         let name = option.map_or("No Instrument", InstrumentKind::name);
         let button = Button::new(name).selected(option == track.instrument);

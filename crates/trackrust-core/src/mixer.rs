@@ -296,15 +296,19 @@ impl ArrangementSnapshot {
         }
     }
 
-    /// Puts a plugin on a track or bus. `instance` tells loaded plugins apart. If the audio
-    /// thread already has it from an earlier snapshot, there is no `processor` to pass.
+    /// Puts a plugin on a track or bus, or in the place of the instrument of a track. `instance` tells
+    /// loaded plugins apart. If the audio thread already has it from an earlier snapshot, there is no
+    /// `processor` to pass.
     pub fn set_plugin(
         &mut self,
         strip: StripId,
         instance: u64,
         processor: Option<Box<PluginProcessor>>,
     ) {
-        if let Some(strip) = self.strip_mut(strip) {
+        if let StripId::Instrument(track_id) = strip {
+            let processor = processor.map(InstrumentProcessor::for_plugin);
+            self.set_instrument(track_id, instance, processor, false);
+        } else if let Some(strip) = self.strip_mut(strip) {
             strip.plugin = Some(PluginState {
                 instance,
                 processor: Exclusive(processor),
@@ -312,12 +316,16 @@ impl ArrangementSnapshot {
         }
     }
 
-    /// Takes out every plugin, with its instance number.
+    /// Takes out every plugin, with its instance number. That includes those that are instruments.
     pub fn take_plugins(&mut self) -> Vec<(u64, Box<PluginProcessor>)> {
-        self.strips_mut()
+        let mut plugins: Vec<_> = self
+            .strips_mut()
             .filter_map(|strip| strip.plugin.as_mut())
             .filter_map(|plugin| Some((plugin.instance, plugin.processor.get_mut().take()?)))
-            .collect()
+            .collect();
+        let instruments = self.instruments_mut();
+        plugins.extend(instruments.filter_map(InstrumentState::take_plugin));
+        plugins
     }
 
     /// Puts an instrument on a track, in the same way as a plugin. If it is `leaving`, it fades
@@ -335,12 +343,20 @@ impl ArrangementSnapshot {
         }
     }
 
-    /// Takes out every instrument, with its instance number.
+    /// Takes out every instrument that is not a plugin, with its instance number.
     pub fn take_instruments(&mut self) -> Vec<(u64, Box<InstrumentProcessor>)> {
         self.tracks
             .iter_mut()
-            .filter_map(|track| track.instrument.take()?.into_processor())
+            .filter_map(|track| {
+                let is_own = |instrument: &mut InstrumentState| instrument.plugin_mut().is_none();
+                track.instrument.take_if(is_own)?.into_processor()
+            })
             .collect()
+    }
+
+    fn instruments_mut(&mut self) -> impl Iterator<Item = &mut InstrumentState> {
+        let tracks = self.tracks.iter_mut();
+        tracks.filter_map(|track| track.instrument.as_mut())
     }
 
     fn strips_mut(&mut self) -> impl Iterator<Item = &mut StripState> {
@@ -392,6 +408,11 @@ impl ArrangementSnapshot {
     pub fn stop_plugins(&mut self) {
         for strip in self.strips_mut() {
             if let Some(processor) = strip.processor_mut() {
+                processor.stop();
+            }
+        }
+        for instrument in self.instruments_mut() {
+            if let Some(processor) = instrument.plugin_mut() {
                 processor.stop();
             }
         }
@@ -546,6 +567,15 @@ impl ArrangementSnapshot {
 
     /// The plugin of a track or bus, if it has one.
     pub fn plugin(&mut self, strip: StripId) -> Option<&PluginProcessor> {
+        if let StripId::Instrument(track_id) = strip {
+            let id = StripId::Track(track_id);
+            let track = self.tracks.iter_mut().find(|track| track.strip.id == id)?;
+            return track
+                .instrument
+                .as_mut()?
+                .plugin_mut()
+                .map(|plugin| &*plugin);
+        }
         self.strip_mut(strip)?
             .processor_mut()
             .map(|plugin| &*plugin)
@@ -660,7 +690,7 @@ impl StripState {
         let gain = value(&self.gain_automation).map_or(self.gain, |db| db_to_gain(db as f32));
         let pan = value(&self.pan_automation).map_or(self.pan, |pan| pan as f32);
         match self.id {
-            StripId::Track(_) => side_gains(gain, pan),
+            StripId::Track(_) | StripId::Instrument(_) => side_gains(gain, pan),
             StripId::Bus(_) => balance_gains(gain, pan),
         }
     }

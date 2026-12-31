@@ -23,7 +23,7 @@ use std::fmt;
 use serde_derive::{Deserialize, Serialize};
 
 use crate::arrangement::Arrangement;
-use crate::instrument::{InstrumentKind, InstrumentParamInfo};
+use crate::instrument::{InstrumentKind, InstrumentParamInfo, plugin_param_place};
 use crate::mixer::{MAX_DB, SILENCE_DB, StripId};
 
 /// The limits of automation. They keep the time and the memory that a snapshot needs within
@@ -65,14 +65,14 @@ pub enum AutomationTarget {
 impl AutomationTarget {
     pub fn gain(strip: StripId) -> Self {
         match strip {
-            StripId::Track(id) => Self::TrackGain(id),
+            StripId::Track(id) | StripId::Instrument(id) => Self::TrackGain(id),
             StripId::Bus(id) => Self::BusGain(id),
         }
     }
 
     pub fn pan(strip: StripId) -> Self {
         match strip {
-            StripId::Track(id) => Self::TrackPan(id),
+            StripId::Track(id) | StripId::Instrument(id) => Self::TrackPan(id),
             StripId::Bus(id) => Self::BusPan(id),
         }
     }
@@ -81,6 +81,7 @@ impl AutomationTarget {
         match strip {
             StripId::Track(track_id) => Self::TrackPluginParam { track_id, param_id },
             StripId::Bus(bus_id) => Self::BusPluginParam { bus_id, param_id },
+            StripId::Instrument(track_id) => Self::InstrumentParam { track_id, param_id },
         }
     }
 
@@ -123,7 +124,18 @@ impl AutomationTarget {
         matches!(self, Self::InstrumentParam { track_id, .. } if track_id == id)
     }
 
-    /// What is known about the parameter, if it is one of an instrument.
+    /// The track and the place of the parameter in the plugin's own order, if it is one of an
+    /// instrument that is a plugin.
+    pub fn instrument_plugin_param(self) -> Option<(u64, usize)> {
+        match self {
+            Self::InstrumentParam { track_id, param_id } => {
+                Some((track_id, plugin_param_place(param_id)?))
+            }
+            _ => None,
+        }
+    }
+
+    /// What is known about the parameter, if it is one of an instrument of the program itself.
     pub fn instrument_param(self) -> Option<&'static InstrumentParamInfo> {
         match self {
             Self::InstrumentParam { param_id, .. } => {
@@ -341,9 +353,10 @@ impl Arrangement {
             }
             InstrumentParam { track_id, param_id } => {
                 let instrument = self.track(track_id).and_then(|track| track.instrument);
-                instrument.is_some_and(|instrument| {
-                    let mut params = instrument.params().iter();
-                    params.any(|info| info.id == param_id)
+                instrument.is_some_and(|instrument| match instrument {
+                    // As with effects, only the plugin knows how many it has.
+                    InstrumentKind::Plugin => plugin_param_place(param_id).is_some(),
+                    kind => kind.params().iter().any(|info| info.id == param_id),
                 })
             }
         }
@@ -375,6 +388,25 @@ impl Arrangement {
         Ok(())
     }
 
+    /// Lets lanes belong to other parameters. Those without a target are removed, and so is a lane
+    /// whose new parameter has one already.
+    pub fn change_automation_targets(
+        &mut self,
+        change: impl Fn(AutomationTarget) -> Option<AutomationTarget>,
+    ) {
+        let mut lanes: Vec<AutomationLane> = Vec::with_capacity(self.automation.len());
+        for mut lane in std::mem::take(&mut self.automation) {
+            if let Some(target) = change(lane.target)
+                && lanes.iter().all(|other| other.target != target)
+            {
+                lane.target = target;
+                lanes.push(lane);
+            }
+        }
+        lanes.sort_by_key(|lane| lane.target);
+        self.automation = lanes;
+    }
+
     /// Removes the lanes of all targets that `gone` applies to.
     pub fn remove_automation(&mut self, gone: impl Fn(AutomationTarget) -> bool) {
         self.automation.retain(|lane| !gone(lane.target));
@@ -400,6 +432,7 @@ mod tests {
             vendor: String::new(),
             version: String::new(),
             path: "p.clap".into(),
+            is_instrument: false,
         };
         let mut arrangement = Arrangement::default();
         arrangement.add_track(1);

@@ -1,7 +1,8 @@
 //! Runs every installed CLAP and VST3 plugin.
 //!
 //! Ignored by default because it needs real plugins and executes their code. Run with
-//! `cargo test -p trackrust-core --test installed_plugins -- --ignored --nocapture`.
+//! `cargo test -p trackrust-core --test installed_plugins -- --ignored --nocapture`. With
+//! `TRACKRUST_TEST_PLUGIN=Dexed`, only plugins with that in their name are loaded.
 
 use std::time::{Duration, Instant};
 
@@ -39,6 +40,33 @@ fn idle(slot: &mut PluginSlot, time: Duration) {
     }
 }
 
+/// Plays a note in the middle of a block, and lets go of it again.
+fn play_a_note(processor: &mut PluginProcessor) {
+    const START: usize = 100;
+    let blocks = |processor: &mut PluginProcessor, count: usize| -> Vec<f32> {
+        let mut sound = vec![0.0; count * BLOCK * 2];
+        for block in sound.chunks_mut(BLOCK * 2) {
+            processor.play(block);
+        }
+        sound.chunks(2).map(|sides| sides[0]).collect()
+    };
+    let peak = |sound: &[f32]| sound.iter().fold(0.0_f32, |peak, s| peak.max(s.abs()));
+    println!("  before the note: {:.6}", peak(&blocks(processor, 20)));
+    processor.advance(START);
+    processor.note_on(69, 100);
+    let sound = blocks(processor, 100);
+    let first = sound.iter().position(|sample| sample.abs() > 1e-4);
+    println!("  first sound at frame {first:?}, peak {:.4}", peak(&sound));
+    assert!(first.is_some_and(|first| (START..START + BLOCK).contains(&first)));
+    let steady = &sound[sound.len() / 2..];
+    let crossings = steady.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0);
+    let hertz = crossings.count() as f64 * f64::from(SAMPLE_RATE) / steady.len() as f64;
+    println!("  about {hertz:.0} crossings of zero per second");
+    processor.note_off(69);
+    let end = blocks(processor, 1_000);
+    println!("  long after the note: {:.6}", peak(&end[end.len() / 2..]));
+}
+
 #[test]
 #[ignore = "needs installed CLAP or VST3 plugins"]
 fn installed_plugins_process_audio_and_change_parameters() {
@@ -49,6 +77,9 @@ fn installed_plugins_process_audio_and_change_parameters() {
             println!("skipped {}: {}", skipped.name, skipped.reason);
         }
         plugins.extend(report.plugins);
+    }
+    if let Ok(wanted) = std::env::var("TRACKRUST_TEST_PLUGIN") {
+        plugins.retain(|plugin| plugin.name.contains(&wanted));
     }
     assert!(!plugins.is_empty(), "no usable plugins installed");
 
@@ -64,13 +95,27 @@ fn installed_plugins_process_audio_and_change_parameters() {
         let mut output = vec![0.0; BLOCK * 2];
         let mut run = |processor: &mut PluginProcessor| {
             let mut energy = 0.0;
-            for _ in 0..50 {
-                processor.process(&input, &mut output);
+            for block in 0..50 {
+                match (descriptor.is_instrument, block) {
+                    (false, _) => processor.process(&input, &mut output),
+                    (true, _) => {
+                        if block == 1 {
+                            processor.note_on(57, 100);
+                        }
+                        processor.play(&mut output);
+                    }
+                }
                 assert!(output.iter().all(|sample| sample.is_finite()));
                 energy = output.iter().map(|sample| sample * sample).sum::<f32>();
             }
+            if descriptor.is_instrument {
+                processor.note_off(57);
+            }
             energy
         };
+        if descriptor.is_instrument {
+            play_a_note(&mut processor);
+        }
         println!("  output energy, defaults: {:.4}", run(&mut processor));
 
         for param in params.iter().take(MAX_PARAMS) {

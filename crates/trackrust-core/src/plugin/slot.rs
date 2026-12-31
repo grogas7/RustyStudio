@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use super::clap::{ClapProcessor, ClapSlot};
+use super::notes::{MAX_NOTE_EVENTS, NoteQueue};
 use super::suspension::Suspension;
 use super::vst3::{self, Vst3Processor, Vst3Slot};
 use super::{
@@ -32,6 +33,8 @@ pub struct PluginProcessor {
     suspension: Arc<Suspension>,
     /// Whether the last block has left the plugin alone, or has faded out before that.
     is_suspended: bool,
+    /// The notes for the next block of an instrument. Effects have no room for any.
+    notes: NoteQueue,
 }
 
 enum FormatProcessor {
@@ -74,15 +77,23 @@ impl PluginSlot {
             format,
             suspension: Arc::new(Suspension::new()),
         };
-        let processor = slot.processor(processor);
+        let capacity = match slot.descriptor().is_instrument {
+            true => MAX_NOTE_EVENTS,
+            false => 0,
+        };
+        let processor = slot.processor(processor, NoteQueue::new(capacity));
         (slot, processor)
     }
 
-    fn processor(&self, format: FormatProcessor) -> Box<PluginProcessor> {
+    /// `notes` are those of the previous processor, if there was one, so that the plugin gets the ends
+    /// of all that it has begun. Not every plugin forgets them when it is restarted.
+    fn processor(&self, format: FormatProcessor, mut notes: NoteQueue) -> Box<PluginProcessor> {
+        notes.all_notes_off();
         Box::new(PluginProcessor {
             format,
             suspension: Arc::clone(&self.suspension),
             is_suspended: false,
+            notes,
         })
     }
 
@@ -221,7 +232,8 @@ impl PluginSlot {
         processor: Box<PluginProcessor>,
         state: &PluginState,
     ) -> Result<(Box<PluginProcessor>, Result<(), PluginError>), PluginError> {
-        let (processor, mut result) = match (&mut self.format, processor.format) {
+        let PluginProcessor { format, notes, .. } = *processor;
+        let (processor, mut result) = match (&mut self.format, format) {
             (FormatSlot::Clap(slot), FormatProcessor::Clap(processor)) => {
                 let (processor, result) = slot.restore_state(processor, &state.data)?;
                 (FormatProcessor::Clap(processor), result)
@@ -235,7 +247,7 @@ impl PluginSlot {
         for (param_id, value) in &state.manual {
             result = result.and(self.set_param(*param_id, *value));
         }
-        Ok((self.processor(processor), result))
+        Ok((self.processor(processor, notes), result))
     }
 
     /// Restarts the plugin at another sample rate. It keeps its parameter values.
@@ -244,7 +256,8 @@ impl PluginSlot {
         processor: Box<PluginProcessor>,
         sample_rate: u32,
     ) -> Result<Box<PluginProcessor>, PluginError> {
-        let processor = match (&mut self.format, processor.format) {
+        let PluginProcessor { format, notes, .. } = *processor;
+        let processor = match (&mut self.format, format) {
             (FormatSlot::Clap(slot), FormatProcessor::Clap(processor)) => {
                 FormatProcessor::Clap(slot.set_sample_rate(processor, sample_rate)?)
             }
@@ -253,7 +266,7 @@ impl PluginSlot {
             }
             _ => return Err(wrong_processor()),
         };
-        Ok(self.processor(processor))
+        Ok(self.processor(processor, notes))
     }
 
     /// Closes the editor and shuts the plugin down.
@@ -299,6 +312,46 @@ impl PluginProcessor {
         }
     }
 
+    /// The same for a parameter of which only the place among the others is known. Does nothing if there
+    /// are not that many.
+    pub fn automate_at(&mut self, place: usize, value: f64) {
+        let param_id = match &self.format {
+            FormatProcessor::Clap(processor) => processor.param_at(place),
+            FormatProcessor::Vst3(processor) => processor.param_at(place),
+        };
+        if let Some(param_id) = param_id {
+            self.automate(param_id, value);
+        }
+    }
+
+    /// Begins a note of an instrument, at the frame of the next block that [`advance`](Self::advance)
+    /// has got to. `velocity` is from 0 to 127. For the audio thread, like everything about notes.
+    pub fn note_on(&mut self, pitch: u8, velocity: u8) {
+        self.notes.note_on(pitch, velocity);
+    }
+
+    pub fn note_off(&mut self, pitch: u8) {
+        self.notes.note_off(pitch);
+    }
+
+    /// Lets go of all notes that the plugin has got from here.
+    pub fn all_notes_off(&mut self) {
+        self.notes.all_notes_off();
+    }
+
+    /// Goes on by some frames of the next block, so that the notes that follow are later.
+    pub fn advance(&mut self, frames: usize) {
+        self.notes.advance(frames);
+    }
+
+    /// Lets an instrument play its notes, and writes interleaved stereo to `output`.
+    pub fn play(&mut self, output: &mut [f32]) {
+        // The notes wait for a block that has any frames.
+        if !output.is_empty() {
+            self.run(PluginInput::Silence(output.len() / 2), output);
+        }
+    }
+
     /// Runs mono `input` through the plugin and writes interleaved stereo to `output`,
     /// which holds two samples per input sample. Every input channel of the plugin gets
     /// the same signal. A mono result goes to both sides, and a failing plugin is silent.
@@ -328,6 +381,7 @@ impl PluginProcessor {
             }
             (true, true) => {
                 output.fill(0.0);
+                self.notes.postpone();
                 self.suspension.count_block();
             }
             (true, false) => {
@@ -339,10 +393,12 @@ impl PluginProcessor {
     }
 
     fn run_plugin(&mut self, input: PluginInput, output: &mut [f32]) {
+        let notes = self.notes.events();
         match &mut self.format {
-            FormatProcessor::Clap(processor) => processor.process(input, output),
-            FormatProcessor::Vst3(processor) => processor.process(input, output),
+            FormatProcessor::Clap(processor) => processor.process(input, notes, output),
+            FormatProcessor::Vst3(processor) => processor.process(input, notes, output),
         }
+        self.notes.clear();
     }
 
     fn hand_over_manual_values(&self) {
@@ -389,6 +445,7 @@ pub fn shut_down() {
 
 #[cfg(test)]
 mod tests {
+    use super::super::is_instrument;
     use super::*;
     use crate::plugin::test_plugin::{self, GAIN_ID};
     use crate::plugin::vst3::test_plugin as vst3_plugin;
@@ -549,5 +606,134 @@ mod tests {
             assert_eq!(params[0], (GAIN_ID, 1.0));
             slot.close(processor);
         }
+    }
+
+    fn instruments() -> [Loaded; 3] {
+        [
+            test_plugin::instrument_slot(48_000, BLOCK),
+            test_plugin::instrument_slot_for::<true>(48_000, BLOCK),
+            vst3_plugin::instrument_slot(48_000, BLOCK),
+        ]
+    }
+
+    /// The left side of the next frames.
+    fn played(processor: &mut PluginProcessor, frames: usize) -> Vec<f32> {
+        let mut out = vec![9.0; frames * 2];
+        processor.play(&mut out);
+        let (sides, _) = out.as_chunks::<2>();
+        assert!(sides.iter().all(|[left, right]| *right == left / 2.0));
+        sides.iter().map(|[left, _]| *left).collect()
+    }
+
+    /// The level at full velocity, without anybody having touched the parameter.
+    fn full(slot: &mut PluginSlot) -> f32 {
+        let params = slot.params();
+        let named = |name| params.iter().find(|param| param.name == name);
+        named("Level").or(named("Gain")).unwrap().current as f32
+    }
+
+    #[test]
+    fn notes_are_played_exact_to_the_sample() {
+        for (mut slot, mut processor) in instruments() {
+            assert!(slot.descriptor().is_instrument);
+            let full = full(&mut slot);
+            assert_eq!(played(&mut processor, 3), [0.0; 3]);
+            // Longer than the blocks of the plugin.
+            let frames = 2 * BLOCK + 3;
+            processor.advance(BLOCK - 1);
+            processor.note_on(60, 127);
+            processor.advance(BLOCK);
+            processor.note_off(60);
+            processor.advance(4);
+            let mut expected = vec![0.0; frames];
+            expected[BLOCK - 1..2 * BLOCK - 1].fill(full);
+            assert_eq!(played(&mut processor, frames), expected);
+
+            // From live input: at the start of the next block, and as long as it takes.
+            processor.note_on(60, 127);
+            processor.note_on(64, 127);
+            assert_eq!(played(&mut processor, 0), []);
+            assert_eq!(played(&mut processor, 2), [2.0 * full; 2]);
+            assert_eq!(played(&mut processor, 2), [2.0 * full; 2]);
+            processor.advance(1);
+            processor.all_notes_off();
+            assert_eq!(played(&mut processor, 3), [2.0 * full, 0.0, 0.0]);
+            slot.close(processor);
+        }
+    }
+
+    /// Nothing may sound forever because the plugin did not get to know that a note has ended.
+    #[test]
+    fn a_suspended_instrument_does_not_miss_the_ends_of_notes() {
+        for (mut slot, mut processor) in instruments() {
+            let full = full(&mut slot);
+            processor.note_on(60, 127);
+            played(&mut processor, 2);
+            slot.suspend();
+            played(&mut processor, 2);
+            processor.note_off(60);
+            processor.note_on(62, 127);
+            assert_eq!(played(&mut processor, 2), [0.0; 2]);
+            processor.note_on(64, 127);
+            processor.note_off(64);
+            assert_eq!(played(&mut processor, 2), [0.0; 2]);
+            slot.resume();
+            assert_eq!(played(&mut processor, 2), [0.0; 2]);
+            processor.note_on(65, 127);
+            assert_eq!(played(&mut processor, 1), [full]);
+            slot.close(processor);
+        }
+    }
+
+    /// Whether the plugin forgets its notes when it is restarted is up to the plugin.
+    #[test]
+    fn restarted_instruments_let_go_of_their_notes() {
+        for (mut slot, mut processor) in instruments() {
+            processor.note_on(60, 127);
+            played(&mut processor, 2);
+            let mut processor = slot.set_sample_rate(processor, 44_100).unwrap();
+            assert_eq!(played(&mut processor, 2), [0.0; 2]);
+            processor.note_on(60, 127);
+            played(&mut processor, 2);
+            let state = slot.save_state(true);
+            let (mut processor, result) = slot.restore_state(processor, &state).unwrap();
+            assert_eq!((result, played(&mut processor, 2)), (Ok(()), vec![0.0; 2]));
+            slot.close(processor);
+        }
+    }
+
+    #[test]
+    fn parameters_can_be_automated_by_their_place() {
+        let (slot, mut processor) = test_plugin::instrument_slot(48_000, BLOCK);
+        processor.note_on(60, 127);
+        assert_eq!(played(&mut processor, 1), [0.5]);
+        // The level is the second one, although its ID is the lowest.
+        processor.automate_at(1, 0.25);
+        processor.automate_at(0, 1.0);
+        processor.automate_at(2, 1.0);
+        assert_eq!(played(&mut processor, 1), [0.25]);
+        assert_eq!(processor.params().values(), [1.0, 0.25]);
+        assert_eq!(played(&mut processor, 1), [0.5]);
+        slot.close(processor);
+    }
+
+    /// Effects do not get any notes, and have no room for them.
+    #[test]
+    fn effects_ignore_notes() {
+        for (slot, mut processor) in both_formats() {
+            assert!(!slot.descriptor().is_instrument);
+            processor.note_on(60, 127);
+            processor.note_off(60);
+            assert_eq!(processor.notes.events().len(), 0);
+            slot.close(processor);
+        }
+    }
+
+    #[test]
+    fn instruments_are_told_from_effects() {
+        // An effect that can also get notes, such as Guitar Rig.
+        assert!(!is_instrument(false, 1, 1) && !is_instrument(false, 0, 0));
+        // One that does not say so, and one with an input for a vocoder.
+        assert!(is_instrument(false, 0, 1) && is_instrument(true, 1, 1));
     }
 }

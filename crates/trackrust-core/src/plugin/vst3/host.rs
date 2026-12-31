@@ -13,10 +13,14 @@ use vst3::Steinberg::Vst::RestartFlags_::{
     kLatencyChanged, kParamIDMappingChanged, kParamTitlesChanged, kParamValuesChanged,
 };
 use vst3::Steinberg::Vst::{
-    IAttributeList, IAttributeList_::AttrID, IAttributeListTrait, IComponentHandler,
-    IComponentHandlerTrait, IHostApplication, IHostApplicationTrait, IMessage, IMessageTrait,
-    IParamValueQueue, IParamValueQueueTrait, IParameterChanges, IParameterChangesTrait, ParamID,
-    ParamValue, String128, TChar,
+    Event,
+    Event_::EventTypes_::{kNoteOffEvent, kNoteOnEvent},
+    Event__type0, IAttributeList,
+    IAttributeList_::AttrID,
+    IAttributeListTrait, IComponentHandler, IComponentHandlerTrait, IEventList, IEventListTrait,
+    IHostApplication, IHostApplicationTrait, IMessage, IMessageTrait, IParamValueQueue,
+    IParamValueQueueTrait, IParameterChanges, IParameterChangesTrait, NoteOffEvent, NoteOnEvent,
+    ParamID, ParamValue, String128, TChar,
 };
 use vst3::Steinberg::{
     FIDString, IBStream, IBStream_::IStreamSeekMode_, IBStreamTrait, IPlugFrame, IPlugFrameTrait,
@@ -26,6 +30,7 @@ use vst3::Steinberg::{
 use vst3::{Class, ComPtr, ComRef, ComWrapper, Interface};
 
 use super::super::editor_window::EditorWindow;
+use super::super::notes::{NoteChange, NoteEvent};
 
 /// A new value for a parameter, from 0 to 1.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -731,5 +736,165 @@ mod tests {
             assert_eq!(position, 2);
             assert_eq!(stream.seek(-9, end, &mut position), kInvalidArgument);
         }
+    }
+}
+
+/// The notes of one block, for an instrument.
+///
+/// Used on the audio thread like [`ParamChanges`], so everything is allocated in advance.
+pub(super) struct Events {
+    events: Vec<Cell<Event>>,
+    used: Cell<usize>,
+}
+
+impl Events {
+    pub fn with_capacity(capacity: usize) -> ComWrapper<Self> {
+        // SAFETY: Made of integers and floats, and of pointers in some kinds of events, for all of which
+        // zeros are valid.
+        let empty: Event = unsafe { std::mem::zeroed() };
+        ComWrapper::new(Self {
+            events: vec![Cell::new(empty); capacity],
+            used: Cell::new(0),
+        })
+    }
+
+    /// Replaces everything by those of the `notes` that are in the `frames` from `start` on.
+    pub fn set(&self, start: usize, frames: usize, notes: &[NoteEvent]) {
+        let is_in_block = |note: &&NoteEvent| (start..start + frames).contains(&note.offset);
+        let mut used = 0;
+        for (event, note) in self.events.iter().zip(notes.iter().filter(is_in_block)) {
+            event.set(to_event(note, note.offset - start));
+            used += 1;
+        }
+        self.used.set(used);
+    }
+}
+
+/// All notes are on the first bus and the first channel.
+fn to_event(note: &NoteEvent, frame: usize) -> Event {
+    let pitch = i16::from(note.pitch);
+    let (kind, data) = match note.change {
+        NoteChange::On { velocity } => (
+            kNoteOnEvent,
+            Event__type0 {
+                noteOn: NoteOnEvent {
+                    channel: 0,
+                    pitch,
+                    tuning: 0.0,
+                    velocity,
+                    // Not known yet.
+                    length: 0,
+                    noteId: note.id,
+                },
+            },
+        ),
+        NoteChange::Off => (
+            kNoteOffEvent,
+            Event__type0 {
+                noteOff: NoteOffEvent {
+                    channel: 0,
+                    pitch,
+                    velocity: 0.0,
+                    noteId: note.id,
+                    tuning: 0.0,
+                },
+            },
+        ),
+    };
+    Event {
+        busIndex: 0,
+        sampleOffset: frame as i32,
+        ppqPosition: 0.0,
+        flags: 0,
+        r#type: kind as u16,
+        __field0: data,
+    }
+}
+
+impl Class for Events {
+    type Interfaces = (IEventList,);
+}
+
+impl IEventListTrait for Events {
+    unsafe fn getEventCount(&self) -> int32 {
+        self.used.get() as i32
+    }
+
+    unsafe fn getEvent(&self, index: int32, event: *mut Event) -> tresult {
+        let index = usize::try_from(index).unwrap_or(usize::MAX);
+        match self.events.iter().take(self.used.get()).nth(index) {
+            Some(found) if !event.is_null() => {
+                // SAFETY: The plugin passes a pointer to an event.
+                unsafe { event.write(found.get()) };
+                kResultOk
+            }
+            _ => kInvalidArgument,
+        }
+    }
+
+    /// Plugins only read this one.
+    unsafe fn addEvent(&self, _: *mut Event) -> tresult {
+        kResultFalse
+    }
+}
+
+#[cfg(test)]
+mod note_tests {
+    use super::*;
+
+    #[test]
+    fn notes_become_events_with_their_offsets() {
+        let note = |offset, pitch, id, change| NoteEvent {
+            offset,
+            pitch,
+            id,
+            change,
+        };
+        let notes = [
+            note(3, 60, 7, NoteChange::On { velocity: 0.5 }),
+            note(100, 60, 7, NoteChange::Off),
+            note(130, 64, 8, NoteChange::On { velocity: 1.0 }),
+            note(200, 64, 8, NoteChange::Off),
+        ];
+        let events = Events::with_capacity(8);
+        let read = |events: &Events| -> Vec<Event> {
+            // SAFETY: All events are made of plain numbers here.
+            unsafe {
+                let read = |index| {
+                    let mut event: Event = std::mem::zeroed();
+                    assert_eq!(events.getEvent(index, &mut event), kResultOk);
+                    event
+                };
+                (0..events.getEventCount()).map(read).collect()
+            }
+        };
+        // In two parts, if the block is longer than the plugin likes.
+        events.set(0, 128, &notes);
+        let first = read(&events);
+        events.set(128, 128, &notes);
+        let second = read(&events);
+        let about = |event: &Event| (event.sampleOffset, event.r#type as i32);
+        let (on, off) = (kNoteOnEvent as i32, kNoteOffEvent as i32);
+        assert_eq!(
+            first.iter().map(about).collect::<Vec<_>>(),
+            [(3, on), (100, off)]
+        );
+        assert_eq!(
+            second.iter().map(about).collect::<Vec<_>>(),
+            [(2, on), (72, off)]
+        );
+        // SAFETY: Their types are known.
+        unsafe {
+            let begin = first[0].__field0.noteOn;
+            assert_eq!((begin.pitch, begin.velocity, begin.noteId), (60, 0.5, 7));
+            let end = first[1].__field0.noteOff;
+            assert_eq!((end.pitch, end.noteId, end.channel), (60, 7, 0));
+            assert_ne!(events.getEvent(2, &mut std::mem::zeroed()), kResultOk);
+            assert_ne!(events.getEvent(-1, &mut std::mem::zeroed()), kResultOk);
+        }
+        // No more than there is room for.
+        let many = vec![notes[0]; 20];
+        events.set(0, 128, &many);
+        assert_eq!(read(&events).len(), 8);
     }
 }

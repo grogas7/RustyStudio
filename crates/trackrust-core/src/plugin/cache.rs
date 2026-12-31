@@ -14,7 +14,7 @@ use crate::files::{read_ron, write_ron};
 
 /// To be increased when descriptors change, or what a scan finds out. Files with another version
 /// are not used.
-const CACHE_VERSION: u32 = 1;
+const CACHE_VERSION: u32 = 2;
 
 /// The part of the file that has to be the same in all versions.
 #[derive(Default, Deserialize)]
@@ -102,6 +102,7 @@ mod tests {
             vendor: "Sürround \"8\"".into(),
             version: "1.2.3".into(),
             path,
+            is_instrument: format == PluginFormat::Vst3,
         };
         ScanReport {
             plugins: vec![
@@ -171,7 +172,7 @@ mod tests {
         let text = fs::read_to_string(&cache).unwrap();
         for damaged in [
             "",
-            "(cache_version: 1)",
+            "(cache_version: 2)",
             "nonsense",
             &text[..text.len() / 2],
         ] {

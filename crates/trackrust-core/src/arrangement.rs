@@ -67,6 +67,10 @@ pub struct Track {
     /// The same for the sampler, including its sample.
     #[serde(default, skip_serializing_if = "SamplerSettings::is_default")]
     pub sampler: SamplerSettings,
+    /// Which plugin the instrument is, if it is one. There always is one with
+    /// [`InstrumentKind::Plugin`], and never otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instrument_plugin: Option<PluginRef>,
     pub plugin: Option<PluginRef>,
     /// To different buses, and at most
     /// [`MAX_SENDS_PER_TRACK`](crate::mixer::MAX_SENDS_PER_TRACK).
@@ -88,6 +92,7 @@ impl Track {
             instrument: None,
             instrument_params: SynthParams::default(),
             sampler: SamplerSettings::default(),
+            instrument_plugin: None,
             plugin: None,
             sends: Vec::new(),
         }
@@ -107,19 +112,30 @@ impl Track {
         }
     }
 
-    /// Everything that the user has set for its instrument. `None` if it has none.
+    /// The name of its instrument, for display.
+    pub fn instrument_name(&self) -> Option<&str> {
+        let kind = self.instrument?;
+        let plugin = self.instrument_plugin.as_ref();
+        Some(plugin.map_or(kind.name(), |plugin| &plugin.name))
+    }
+
+    /// Everything that the user has set for its instrument. `None` if it has none, or if it is a
+    /// plugin.
     pub fn instrument_settings(&self) -> Option<InstrumentSettings> {
         Some(match self.instrument? {
             InstrumentKind::Synth => self.instrument_params.into(),
             InstrumentKind::Sampler => self.sampler.clone().into(),
+            InstrumentKind::Plugin => return None,
         })
     }
 
-    /// The value of a parameter of its instrument, or `None` if that has no such parameter.
+    /// The value of a parameter of its instrument, or `None` if that has no such parameter. For plugins,
+    /// ask the plugin.
     pub fn instrument_param(&self, param_id: u32) -> Option<f64> {
         match self.instrument? {
             InstrumentKind::Synth => self.instrument_params.get(param_id),
             InstrumentKind::Sampler => self.sampler.get(param_id),
+            InstrumentKind::Plugin => None,
         }
     }
 
@@ -129,7 +145,7 @@ impl Track {
         match self.instrument {
             Some(InstrumentKind::Synth) => self.instrument_params.set(param_id, value),
             Some(InstrumentKind::Sampler) => self.sampler.set(param_id, value),
-            None => false,
+            Some(InstrumentKind::Plugin) | None => false,
         }
     }
 
@@ -582,21 +598,37 @@ impl Arrangement {
         self.remove_automation(|target| target.strip() == Some(StripId::Track(id)));
     }
 
-    /// Gives a track another instrument, or takes the one that it has away. Returns whether that
-    /// changes anything. If so, everything about the previous one is gone: what the user has set,
+    /// Gives a track another instrument of the program, or takes the one that it has away. Returns
+    /// whether that changes anything. If so, everything about the previous one is gone: what the user has set,
     /// and the automation of its parameters.
     ///
     /// An instrument is there to be played, so a track without a source for its input gets MIDI
     /// together with it. When the instrument is taken away, there is nothing left that could play
     /// MIDI, so the track has no source again. If the user has chosen audio, that stays.
     pub fn set_instrument(&mut self, track_id: u64, instrument: Option<InstrumentKind>) -> bool {
+        let is_new = |track: &Track| track.instrument != instrument;
+        // A plugin takes more than that.
+        instrument != Some(InstrumentKind::Plugin)
+            && self.track(track_id).is_some_and(is_new)
+            && self.replace_instrument(track_id, instrument, None)
+    }
+
+    /// Gives a track a plugin as its instrument, in the same way, even if it is the same as before.
+    pub fn set_instrument_plugin(&mut self, track_id: u64, plugin: PluginRef) -> bool {
+        self.replace_instrument(track_id, Some(InstrumentKind::Plugin), Some(plugin))
+    }
+
+    fn replace_instrument(
+        &mut self,
+        track_id: u64,
+        instrument: Option<InstrumentKind>,
+        plugin: Option<PluginRef>,
+    ) -> bool {
         let Some(track) = self.track_mut(track_id) else {
             return false;
         };
-        if track.instrument == instrument {
-            return false;
-        }
         track.instrument = instrument;
+        track.instrument_plugin = plugin;
         track.instrument_params = SynthParams::default();
         track.sampler = SamplerSettings::default();
         track.input_source = match (instrument, track.input_source) {

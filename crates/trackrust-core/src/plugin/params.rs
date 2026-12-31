@@ -27,6 +27,8 @@ pub(crate) struct ParamTable<T> {
     params: Vec<Param<T>>,
     /// Where the first parameters are, in the plugin's own order.
     reported: Vec<usize>,
+    /// The IDs of all parameters in the plugin's own order.
+    ids: Vec<u32>,
     /// Never grows beyond its capacity.
     automated: Vec<Automated>,
 }
@@ -62,20 +64,26 @@ impl<T: Copy> ParamTable<T> {
             value: info.current,
         });
         let mut params: Vec<Param<T>> = params.collect();
-        let first = params.iter().take(ParamSnapshot::CAPACITY);
-        let first: Vec<u32> = first.map(|param| param.id).collect();
+        let ids: Vec<u32> = params.iter().map(|param| param.id).collect();
         params.sort_by_key(|param| param.id);
         let mut table = Self {
             params,
             reported: Vec::new(),
+            ids,
             automated: Vec::with_capacity(MAX_AUTOMATION_LANES),
         };
-        table.reported = first.iter().filter_map(|id| table.index(*id)).collect();
+        let first = table.ids.iter().take(ParamSnapshot::CAPACITY);
+        table.reported = first.filter_map(|id| table.index(*id)).collect();
         table
     }
 
     fn index(&self, id: u32) -> Option<usize> {
         self.params.binary_search_by_key(&id, |param| param.id).ok()
+    }
+
+    /// The ID of a parameter, given its place in the plugin's own order.
+    pub fn id_at(&self, place: usize) -> Option<u32> {
+        self.ids.get(place).copied()
     }
 
     pub fn format(&self, id: u32) -> Option<T> {

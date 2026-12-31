@@ -324,7 +324,7 @@ impl TrackRustApp {
 
     fn select(&mut self, strip: StripId) {
         match strip {
-            StripId::Track(track_id) => {
+            StripId::Track(track_id) | StripId::Instrument(track_id) => {
                 self.selected_track = Some(track_id);
                 self.selected_bus = None;
             }
@@ -512,10 +512,13 @@ impl TrackRustApp {
             Action::ShowAutomation(target) => self.timeline.automation.open(target),
             Action::ImportFile(path) => commands.extend(self.import(path)),
             Action::ScanPlugins => commands.push(AudioCommand::ScanPlugins),
-            Action::LoadPlugin(plugin) => {
-                let strip = self.selected_strip();
-                commands.extend(strip.map(|strip| load_plugin(strip, plugin)));
-            }
+            Action::LoadPlugin(plugin) => match self.selected_strip() {
+                Some(StripId::Bus(_)) if plugin.is_instrument => {
+                    let error = "Only tracks can have an instrument. Select a track first";
+                    self.view.error = Some(error.into());
+                }
+                strip => commands.extend(strip.map(|strip| load_plugin(strip, plugin))),
+            },
             Action::LoadPluginOn(strip, plugin) => {
                 self.select(strip);
                 commands.push(load_plugin(strip, plugin));
@@ -523,6 +526,10 @@ impl TrackRustApp {
             Action::UnloadPlugin(strip) => commands.push(match strip {
                 StripId::Track(track_id) => AudioCommand::ClearTrackPlugin { track_id },
                 StripId::Bus(bus_id) => AudioCommand::ClearBusPlugin { bus_id },
+                StripId::Instrument(track_id) => AudioCommand::SetTrackInstrument {
+                    track_id,
+                    instrument: None,
+                },
             }),
             Action::ImportWav => return Some(Dialog::ImportWav),
             Action::LoadSample(track_id) => return Some(Dialog::LoadSample(track_id)),
@@ -844,8 +851,13 @@ impl TrackRustApp {
     }
 }
 
+/// Instruments go to their own place on the track.
 fn load_plugin(strip: StripId, plugin: PluginDescriptor) -> AudioCommand {
     match strip {
+        StripId::Track(track_id) | StripId::Instrument(track_id) if plugin.is_instrument => {
+            AudioCommand::SetInstrumentPlugin { track_id, plugin }
+        }
+        StripId::Instrument(track_id) => AudioCommand::SetInstrumentPlugin { track_id, plugin },
         StripId::Track(track_id) => AudioCommand::SetTrackPlugin { track_id, plugin },
         StripId::Bus(bus_id) => AudioCommand::SetBusPlugin { bus_id, plugin },
     }
@@ -970,6 +982,17 @@ impl ViewState {
             } => {
                 if let Some(track) = arrangement.track_mut(track_id) {
                     track.set_instrument_param(param_id, value);
+                }
+            }
+            AudioCommand::SetPluginParam {
+                strip,
+                param_id,
+                value,
+            } => {
+                let plugin = self.loaded_plugins.get_mut(&strip);
+                let mut params = plugin.into_iter().flat_map(|plugin| &mut plugin.params);
+                if let Some(param) = params.find(|param| param.id == param_id) {
+                    param.current = value;
                 }
             }
             AudioCommand::SetMasterGain(gain) => arrangement.master.set_gain(gain),

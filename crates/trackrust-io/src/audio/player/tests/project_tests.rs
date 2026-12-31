@@ -62,7 +62,7 @@ impl Drop for TestFolder {
 }
 
 /// A player that can load the test plugins by their IDs, and nothing else.
-fn player_with_plugins(rates: &'static [u32]) -> Fixture {
+pub(super) fn player_with_plugins(rates: &'static [u32]) -> Fixture {
     let mut fixture = player(rates);
     fixture.player.load_plugin = Box::new(|descriptor, sample_rate, max_block_size| {
         if descriptor.path == Path::new("gone") {
@@ -75,6 +75,13 @@ fn player_with_plugins(rates: &'static [u32]) -> Fixture {
             (PluginFormat::Clap, "trackrust.test.gain1") => {
                 Ok(test_plugin::slot::<1>(sample_rate, max_block_size))
             }
+            (PluginFormat::Clap, "trackrust.test.instrument") => {
+                Ok(test_plugin::instrument_slot(sample_rate, max_block_size))
+            }
+            #[cfg(windows)]
+            (PluginFormat::Vst3, id) if id == vst3_test_plugin::instrument_descriptor().id => Ok(
+                vst3_test_plugin::instrument_slot(sample_rate, max_block_size),
+            ),
             #[cfg(windows)]
             (PluginFormat::Vst3, id) if id == vst3_test_plugin::descriptor().id => {
                 Ok(vst3_test_plugin::slot(sample_rate, max_block_size))

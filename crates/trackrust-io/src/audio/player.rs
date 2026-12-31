@@ -74,7 +74,7 @@ pub struct Player {
     /// to its peaks, wherever it is. That may be in the arrangement, in the history, or in
     /// the clipboard of the UI.
     users: HashMap<u64, Weak<Vec<(f32, f32)>>>,
-    /// The plugin of each track and bus that has one.
+    /// The plugin of each track and bus that has one, and those that are instruments.
     plugins: BTreeMap<StripId, LoadedPlugin>,
     /// The plugins of tracks that have been removed but can be restored by undoing. They stay
     /// loaded, so that they come back exactly as they were.
@@ -82,7 +82,7 @@ pub struct Player {
     /// The tracks that such a plugin has left or returned to since the last
     /// [`update`](Self::update).
     changed_plugins: Vec<StripId>,
-    /// The instrument of each track that has one in the snapshot.
+    /// The instrument of each track that has one in the snapshot, except for those that are plugins.
     instruments: BTreeMap<u64, LoadedInstrument>,
     /// Buses, sends and instruments that have been removed, until they have faded out.
     leaving: Leaving,
@@ -349,7 +349,7 @@ impl Player {
             self.changed_plugins.push(strip);
         }
         let can_return = |strip: &StripId| match strip {
-            StripId::Track(id) => self.history.can_restore_track(*id),
+            StripId::Track(id) | StripId::Instrument(id) => self.history.can_restore_track(*id),
             StripId::Bus(_) => false,
         };
         let forgotten: Vec<LoadedPlugin> = self
@@ -362,17 +362,29 @@ impl Player {
         }
         // A plugin that has been parked may have failed since then.
         let mut lost = Vec::new();
-        for track in &mut self.arrangement.tracks {
-            let strip = StripId::Track(track.id);
-            if track.plugin.is_some() && !self.plugins.contains_key(&strip) {
-                track.plugin = None;
-                lost.push(strip);
+        for track in &self.arrangement.tracks {
+            let has = |strip: StripId| self.plugins.contains_key(&strip);
+            if track.plugin.is_some() && !has(StripId::Track(track.id)) {
+                lost.push(StripId::Track(track.id));
+            }
+            if track.instrument_plugin.is_some() && !has(StripId::Instrument(track.id)) {
+                lost.push(StripId::Instrument(track.id));
             }
         }
         for strip in lost {
-            self.forget_automation(|target| is_param_of(target, strip));
+            self.clear_place(strip);
         }
         self.changed();
+    }
+
+    /// Forgets that there was a plugin, together with the automation of its parameters.
+    fn clear_place(&mut self, strip: StripId) {
+        if let StripId::Instrument(track_id) = strip {
+            self.arrangement.set_instrument(track_id, None);
+        } else if let Some(plugin) = self.arrangement.strip_plugin_mut(strip) {
+            *plugin = None;
+        }
+        self.forget_automation(|target| is_param_of(target, strip));
     }
 
     /// Removes automation together with what it belongs to, also from the history. Buses, sends
@@ -413,10 +425,21 @@ impl Player {
     ) -> Result<(), AudioError> {
         self.change_source(track_id, |player| {
             if player.arrangement.set_instrument(track_id, instrument) {
+                player.take_plugin_out(StripId::Instrument(track_id));
                 player.forget_automation(|target| target.is_of_instrument(track_id));
                 player.changed();
             }
         })
+    }
+
+    /// Loads a plugin as the instrument of a track, which keeps what it has if this fails. The same
+    /// rules apply as for [`set_instrument`](Self::set_instrument).
+    pub fn set_instrument_plugin(
+        &mut self,
+        track_id: u64,
+        descriptor: &PluginDescriptor,
+    ) -> Result<(), AudioError> {
+        self.load_plugin(StripId::Instrument(track_id), descriptor)
     }
 
     /// Changes a parameter of the instrument of a track, if it has one with such a parameter.
@@ -711,7 +734,8 @@ impl Player {
     }
 
     /// Loads a plugin and puts it on a track or bus in place of the current one, which is kept
-    /// if this fails. The automation of its parameters stays if it is the same plugin.
+    /// if this fails. The automation of its parameters stays if it is the same plugin. Effects and
+    /// instruments have different places.
     pub fn load_plugin(
         &mut self,
         strip: StripId,
@@ -722,14 +746,26 @@ impl Player {
         }
         if self.arrangement.strip_name(strip).is_none() {
             return Err(match strip {
-                StripId::Track(_) => AudioError::TrackNotFound,
+                StripId::Track(_) | StripId::Instrument(_) => AudioError::TrackNotFound,
                 StripId::Bus(_) => MixerError::BusNotFound.into(),
             });
         }
         let sample_rate = self.engine.device_info().sample_rate;
         let (slot, processor) = (self.load_plugin)(descriptor, sample_rate, MAX_BLOCK_FRAMES)?;
-        self.install_plugin(strip, slot, processor);
-        Ok(())
+        let is_instrument = slot.descriptor().is_instrument;
+        if is_instrument != matches!(strip, StripId::Instrument(_)) {
+            slot.close(processor);
+            return Err(PluginError::WrongKind { is_instrument }.into());
+        }
+        match strip {
+            StripId::Instrument(track_id) => self.change_source(track_id, |player| {
+                player.install_plugin(strip, slot, processor);
+            }),
+            _ => {
+                self.install_plugin(strip, slot, processor);
+                Ok(())
+            }
+        }
     }
 
     pub(super) fn install_plugin(
@@ -746,8 +782,18 @@ impl Player {
         } else {
             self.unload_plugin(strip);
         }
-        if let Some(plugin) = self.arrangement.strip_plugin_mut(strip) {
-            *plugin = Some(slot.descriptor().clone());
+        let descriptor = slot.descriptor().clone();
+        match strip {
+            StripId::Instrument(track_id) if !is_same => {
+                self.arrangement.set_instrument_plugin(track_id, descriptor);
+                self.history
+                    .forget_automation(|target| target.is_of_instrument(track_id));
+            }
+            _ => {
+                if let Some(plugin) = self.arrangement.strip_plugin_mut(strip) {
+                    *plugin = Some(descriptor);
+                }
+            }
         }
         let plugin = LoadedPlugin {
             instance: self.next_instance,
@@ -770,8 +816,18 @@ impl Player {
         let Some(mut plugin) = self.plugins.remove(&strip) else {
             return;
         };
-        if let Some(plugin) = self.arrangement.strip_plugin_mut(strip) {
-            *plugin = None;
+        match strip {
+            // Whatever takes its place is up to the caller. If the audio thread has it, it fades out.
+            StripId::Instrument(track_id) => {
+                if plugin.processor.is_none() {
+                    self.leaving.add_instrument(track_id, plugin.instance);
+                }
+            }
+            _ => {
+                if let Some(plugin) = self.arrangement.strip_plugin_mut(strip) {
+                    *plugin = None;
+                }
+            }
         }
         plugin.slot.close_editor();
         self.close_plugin(plugin);
@@ -805,9 +861,14 @@ impl Player {
 
     /// Notices what the user has changed in the windows of plugins.
     fn collect_plugin_edits(&mut self) {
-        for plugin in self.plugins.values_mut() {
+        for (strip, plugin) in &mut self.plugins {
             if plugin.slot.take_edited() {
                 self.project.touch();
+                // The audio thread only reports the values of one plugin, which is an effect.
+                if matches!(strip, StripId::Instrument(_)) && !self.changed_plugins.contains(strip)
+                {
+                    self.changed_plugins.push(*strip);
+                }
             }
         }
     }
@@ -917,14 +978,24 @@ impl Player {
         for (track_id, instance) in self.leaving.instruments() {
             snapshot.set_instrument(track_id, instance, None, true);
         }
+        let is_taken =
+            |leaving: &Leaving, track_id: u64| leaving.instruments().any(|(id, _)| id == track_id);
         for (track_id, instrument) in &mut self.instruments {
-            if self.leaving.instruments().any(|(id, _)| id == *track_id) {
+            if is_taken(&self.leaving, *track_id) {
                 continue;
             }
             let processor = instrument.processor.take();
             snapshot.set_instrument(*track_id, instrument.instance, processor, false);
         }
-        for (strip, plugin) in self.plugins.iter_mut().chain(self.leaving.plugins_mut()) {
+        for (strip, plugin) in &mut self.plugins {
+            if let StripId::Instrument(track_id) = strip
+                && is_taken(&self.leaving, *track_id)
+            {
+                continue;
+            }
+            snapshot.set_plugin(*strip, plugin.instance, plugin.processor.take());
+        }
+        for (strip, plugin) in self.leaving.plugins_mut() {
             snapshot.set_plugin(*strip, plugin.instance, plugin.processor.take());
         }
         self.engine.set_snapshot(snapshot);
@@ -1116,9 +1187,6 @@ impl Player {
             let Err(error) = plugin.fit(sample_rate) else {
                 return true;
             };
-            if let Some(plugin) = self.arrangement.strip_plugin_mut(*strip) {
-                *plugin = None;
-            }
             lost.push(*strip);
             self.arrangement_changed = true;
             self.project.touch();
@@ -1128,7 +1196,7 @@ impl Player {
             false
         });
         for strip in lost {
-            self.forget_automation(|target| is_param_of(target, strip));
+            self.clear_place(strip);
         }
         // If one of these fails, its track comes back without a plugin.
         self.parked
@@ -1138,6 +1206,9 @@ impl Player {
 }
 
 fn is_param_of(target: AutomationTarget, strip: StripId) -> bool {
+    if let StripId::Instrument(track_id) = strip {
+        return target.is_of_instrument(track_id);
+    }
     target
         .plugin_param()
         .is_some_and(|(owner, _)| owner == strip)

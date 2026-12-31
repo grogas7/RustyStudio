@@ -19,7 +19,7 @@ use trackrust_core::edit::{Clipboard, EditCommand};
 use trackrust_core::input::InputSource;
 use trackrust_core::instrument::{
     InstrumentKind, InstrumentProcessor, InstrumentSettings, Sample, SampleAudio, SamplerSettings,
-    SynthParams, sampler, synth,
+    SynthParams, plugin_param_id, sampler, synth,
 };
 use trackrust_core::master::LIMITER_CEILING;
 use trackrust_core::message::{
@@ -28,7 +28,9 @@ use trackrust_core::message::{
 use trackrust_core::midi::{MAX_MIDI_QUEUE, MidiClip, MidiEvent, MidiNote};
 use trackrust_core::mixer::{ArrangementSnapshot, ClipSamples, StripId, Transport};
 use trackrust_core::plugin::test_plugin::{self, GAIN_ID};
-use trackrust_core::plugin::{PluginProcessor, PluginStateData, vst3_test_plugin};
+use trackrust_core::plugin::{
+    ParamInfo, PluginProcessor, PluginSlot, PluginStateData, vst3_test_plugin,
+};
 use trackrust_core::undo::UndoStack;
 use trackrust_io::audio::{
     AudioBackend, AudioCallback, AudioError, DeviceInfo, PlaybackEngine, input_channel,
@@ -1127,6 +1129,138 @@ fn the_sampler_with_automation_does_not_allocate() {
     let last = Arc::get_mut(&mut retired).unwrap();
     assert_eq!(last.take_instruments().len(), 1);
     slot.close(last.take_plugins().remove(0).1);
+}
+
+/// Plugins as instruments, with notes from a clip and from a MIDI device at the same time, automation, a
+/// plugin on the same track, a send, a bus and the limiter. Snapshots that only change values must not
+/// interrupt the notes, and the plugin comes back in the end.
+#[test]
+fn instrument_plugins_do_not_make_the_callback_allocate() {
+    for (slot, instrument) in [
+        test_plugin::instrument_slot(RATE, 1024),
+        vst3_test_plugin::instrument_slot(RATE, 1024),
+    ] {
+        play_instrument_plugin(slot, instrument);
+    }
+}
+
+fn play_instrument_plugin(mut slot: PluginSlot, instrument: Box<PluginProcessor>) {
+    let mut input = arrangement();
+    let mixer = &mut input.0;
+    for track_id in 2..=TRACKS {
+        mixer.remove_track(track_id);
+    }
+    mixer.clips.clear();
+    mixer.master.limiter = true;
+    mixer.add_bus(1, "Reverb").unwrap();
+    mixer.add_send(1, 1).unwrap();
+    mixer.set_loop_range(Some(TimeSelection {
+        start: 0.0,
+        end: 4.0,
+    }));
+    mixer.set_instrument_plugin(1, slot.descriptor().clone());
+    mixer.tracks[0].armed = true;
+    // One that is held all the time, and many short ones.
+    let short = (0..256).map(|index| MidiNote {
+        pitch: 36 + index as u8 % 48,
+        velocity: 20,
+        start_beat: f64::from(index) / 64.0,
+        length_beats: 0.1,
+        channel: 0,
+    });
+    let long = MidiNote {
+        pitch: 100,
+        velocity: 127,
+        start_beat: 0.0,
+        length_beats: 4.0,
+        channel: 0,
+    };
+    let clips = vec![MidiClip {
+        id: mixer.new_clip_id(),
+        track_id: 1,
+        start_beat: 0.0,
+        length_beats: 4.0,
+        name: "Notes".into(),
+        notes: short.chain([long]).collect(),
+    }];
+    EditCommand::AddMidiClips { clips }.apply(mixer).unwrap();
+    let params = slot.params();
+    let is_level = |param: &ParamInfo| param.name == "Level" || param.name == "Gain";
+    let level = params.iter().position(is_level).unwrap();
+    let target = |place| AutomationTarget::InstrumentParam {
+        track_id: 1,
+        param_id: plugin_param_id(place).unwrap(),
+    };
+    for (place, beat, value) in [(0, 0.0, 0.3), (0, 4.0, 1.0), (1, 0.0, 0.4), (1, 3.0, 0.9)] {
+        let add = EditCommand::AddAutomationPoint {
+            target: target(place),
+            beat,
+            value,
+        };
+        add.apply(mixer).unwrap();
+    }
+
+    let (effect_slot, effect) = test_plugin::slot::<2>(RATE, 1024);
+    let snapshot = |input: &(Arrangement, ClipSamples), effect, instrument| {
+        let mut snapshot = ArrangementSnapshot::new(&input.0, &input.1, RATE).unwrap();
+        snapshot.set_plugin(StripId::Track(1), 7, effect);
+        snapshot.set_plugin(StripId::Instrument(1), 8, instrument);
+        snapshot
+    };
+    let first = snapshot(&input, Some(effect), Some(instrument));
+    let (mut engine, mut callback, mut reader, mut midi) = playing_with_midi(first);
+    engine.send(RtCommand::SetLoop(true)).unwrap();
+    let select = RtCommand::SelectStrip(StripId::Instrument(1));
+    engine.send(select).unwrap();
+    let mut out = [0.0_f32; FRAMES * 2];
+    // More than a whole turn of the loop.
+    for call in 0..4 * CALLS {
+        for pitch in 60..64 {
+            let event = match call % 2 {
+                0 => MidiEvent::note_on(0, pitch, 30),
+                _ => MidiEvent::note_off(0, pitch),
+            };
+            midi.send(event);
+        }
+        if call % 7 == 0 {
+            let part = call as f64 / (4 * CALLS) as f64;
+            slot.set_param(params[level].id, 0.3 + part / 2.0).unwrap();
+        }
+        if call % 10 == 5 {
+            // Nothing but values. The notes go on, so there is no moment of silence.
+            input.0.tracks[0].set_pan(if call % 20 == 5 { -0.5 } else { -0.4 });
+            let switch = EditCommand::SetAutomationEnabled {
+                target: target(level),
+                enabled: call % 20 == 5,
+            };
+            switch.apply(&mut input.0).unwrap();
+            engine.set_snapshot(snapshot(&input, None, None));
+        }
+        assert_no_alloc(|| callback(&mut out));
+        drop(engine.take_retired());
+        assert!(out.iter().all(|sample| sample.abs() <= LIMITER_CEILING));
+        // The note that is held is louder than all others can hide.
+        assert!(
+            call < 2 || out.iter().step_by(2).all(|left| *left > 0.05),
+            "{call}"
+        );
+    }
+    let now = *reader.read();
+    assert!(now.levels.get(0)[0] > 0.05 && now.bus_levels.get(0)[0] > 0.05);
+    assert_eq!(now.plugin_strip, Some(StripId::Instrument(1)));
+    assert_eq!(now.params.values().len(), 2);
+
+    engine.set_snapshot(ArrangementSnapshot::empty());
+    assert_no_alloc(|| callback(&mut out));
+    let mut retired = engine.take_retired().remove(0);
+    let last = Arc::get_mut(&mut retired).unwrap();
+    // A plugin does not count as one of the program's own instruments.
+    assert!(last.take_instruments().is_empty());
+    let mut plugins = last.take_plugins();
+    plugins.sort_by_key(|(instance, _)| *instance);
+    let (_, instrument) = plugins.remove(1);
+    slot.close(instrument);
+    effect_slot.close(plugins.remove(0).1);
 }
 
 /// Edits happen on the control thread. All that the audio thread gets is another snapshot,

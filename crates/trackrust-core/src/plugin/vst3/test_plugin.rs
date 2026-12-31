@@ -8,6 +8,10 @@
 //! Both of them can save their state: the component the gain, and the controller the mode, which
 //! the component knows nothing about.
 //!
+//! There is an instrument as well, see [`instrument_slot`]. It is the same as that of the CLAP one:
+//! the velocities of all keys that are down, times the gain. Its controller is the same as that of the
+//! gain plugin.
+//!
 //! The editor behaves as if the user moved the gain to [`EDITOR_GAIN`] as soon as it opens.
 
 use std::cell::{Cell, RefCell};
@@ -16,18 +20,25 @@ use std::path::Path;
 use std::ptr;
 
 use vst3::Steinberg::Vst::{
-    BusDirection, BusDirections_::kInput, BusInfo, BusTypes_, IAudioProcessor,
-    IAudioProcessorTrait, IComponent, IComponentHandler, IComponentHandlerTrait, IComponentTrait,
-    IEditController, IEditControllerTrait, IParamValueQueueTrait, IParameterChangesTrait, IoMode,
-    MediaType, MediaTypes_::kAudio, ParamID, ParamValue, ParameterInfo,
-    ParameterInfo_::ParameterFlags_, ProcessData, ProcessSetup, RoutingInfo, SpeakerArr::kStereo,
+    BusDirection,
+    BusDirections_::kInput,
+    BusInfo, BusTypes_, Event,
+    Event_::EventTypes_::{kNoteOffEvent, kNoteOnEvent},
+    IAudioProcessor, IAudioProcessorTrait, IComponent, IComponentHandler, IComponentHandlerTrait,
+    IComponentTrait, IEditController, IEditControllerTrait, IEventListTrait, IParamValueQueueTrait,
+    IParameterChangesTrait, IoMode, MediaType,
+    MediaTypes_::{kAudio, kEvent},
+    ParamID, ParamValue, ParameterInfo,
+    ParameterInfo_::ParameterFlags_,
+    ProcessData, ProcessSetup, RoutingInfo,
+    SpeakerArr::kStereo,
     SpeakerArrangement, String128, TChar, UnitID,
 };
 use vst3::Steinberg::{
     FIDString, FUnknown, IBStream, IBStreamTrait, IPlugFrame, IPlugFrameTrait, IPlugView,
-    IPlugViewTrait, IPluginBaseTrait, IPluginFactory, IPluginFactoryTrait, PClassInfo,
-    PFactoryInfo, TBool, TUID, ViewRect, char16, int16, int32, kInvalidArgument, kNotImplemented,
-    kResultFalse, kResultOk, tresult, uint32,
+    IPlugViewTrait, IPluginBaseTrait, IPluginFactory, IPluginFactory2, IPluginFactory2Trait,
+    IPluginFactoryTrait, PClassInfo, PClassInfo2, PFactoryInfo, TBool, TUID, ViewRect, char16,
+    int16, int32, kInvalidArgument, kNotImplemented, kResultFalse, kResultOk, tresult, uint32,
 };
 use vst3::{Class, ComPtr, ComRef, ComWrapper};
 
@@ -55,6 +66,7 @@ const PLUGIN_CLASS: TUID = [1; 16];
 /// The same, but with six channels.
 const SURROUND_CLASS: TUID = [2; 16];
 const CONTROLLER_CLASS: TUID = [3; 16];
+const INSTRUMENT_CLASS: TUID = [4; 16];
 
 thread_local! {
     /// The objects of the test plugin that exist on this thread.
@@ -87,7 +99,7 @@ pub fn factory() -> ComPtr<IPluginFactory> {
         .expect("the factory implements its interface")
 }
 
-/// The plugins of [`factory`]: the usable one, and one with six channels.
+/// The plugins of [`factory`]: the usable one, one with six channels, and the instrument.
 pub(super) fn all_descriptors() -> Vec<PluginDescriptor> {
     descriptors(&factory(), Path::new("test"))
 }
@@ -103,10 +115,25 @@ pub fn slot(sample_rate: u32, max_block_size: usize) -> (PluginSlot, Box<PluginP
         .expect("the test plugin starts")
 }
 
+pub fn instrument_descriptor() -> PluginDescriptor {
+    all_descriptors().remove(2)
+}
+
+/// A loaded test instrument.
+pub fn instrument_slot(
+    sample_rate: u32,
+    max_block_size: usize,
+) -> (PluginSlot, Box<PluginProcessor>) {
+    let descriptor = instrument_descriptor();
+    Vst3Slot::from_factory(&factory(), &descriptor, sample_rate, max_block_size)
+        .map(PluginSlot::from_vst3)
+        .expect("the test instrument starts")
+}
+
 struct Factory;
 
 impl Class for Factory {
-    type Interfaces = (IPluginFactory,);
+    type Interfaces = (IPluginFactory2,);
 }
 
 fn copy_text(to: &mut [c_char], from: &str) {
@@ -130,14 +157,15 @@ impl IPluginFactoryTrait for Factory {
     }
 
     unsafe fn countClasses(&self) -> int32 {
-        3
+        4
     }
 
     unsafe fn getClassInfo(&self, index: int32, info: *mut PClassInfo) -> tresult {
         let (class, category, name) = match index {
             0 => (CONTROLLER_CLASS, "Component Controller Class", "Test Gain"),
             1 => (PLUGIN_CLASS, "Audio Module Class", "Test Gain"),
-            _ => (SURROUND_CLASS, "Audio Module Class", "Test Surround"),
+            2 => (SURROUND_CLASS, "Audio Module Class", "Test Surround"),
+            _ => (INSTRUMENT_CLASS, "Audio Module Class", "Test Instrument"),
         };
         let info = unsafe { &mut *info };
         info.cid = class;
@@ -153,9 +181,11 @@ impl IPluginFactoryTrait for Factory {
         _: FIDString,
         object: *mut *mut c_void,
     ) -> tresult {
-        let component = |channels| {
+        let component = |channels, is_instrument| {
             ComWrapper::new(Component {
                 channels,
+                is_instrument,
+                keys: Cell::new([0.0; 128]),
                 gain: Cell::new(1.0),
                 _counted: Counted::new(),
             })
@@ -163,8 +193,9 @@ impl IPluginFactoryTrait for Factory {
             .map(|component| component.into_raw().cast())
         };
         let new = match unsafe { *class.cast::<TUID>() } {
-            PLUGIN_CLASS => component(2),
-            SURROUND_CLASS => component(6),
+            PLUGIN_CLASS => component(2, false),
+            SURROUND_CLASS => component(6, false),
+            INSTRUMENT_CLASS => component(2, true),
             CONTROLLER_CLASS => ComWrapper::new(Controller::new())
                 .to_com_ptr::<IEditController>()
                 .map(|controller| controller.into_raw().cast()),
@@ -176,6 +207,15 @@ impl IPluginFactoryTrait for Factory {
         } else {
             kInvalidArgument
         }
+    }
+}
+
+impl IPluginFactory2Trait for Factory {
+    /// Leaves out everything but the category, as if it were not known.
+    unsafe fn getClassInfo2(&self, index: int32, info: *mut PClassInfo2) -> tresult {
+        let categories = if index == 3 { "Instrument|Synth" } else { "Fx" };
+        copy_text(unsafe { &mut (*info).subCategories }, categories);
+        kResultOk
     }
 }
 
@@ -195,6 +235,9 @@ unsafe fn read_value(stream: *mut IBStream) -> Option<f64> {
 
 struct Component {
     channels: usize,
+    is_instrument: bool,
+    /// The velocity of each key that is down, or 0.
+    keys: Cell<[f32; 128]>,
     gain: Cell<f64>,
     _counted: Counted,
 }
@@ -230,6 +273,8 @@ impl IComponentTrait for Component {
     /// Has a side chain, like Guitar Rig 7.
     unsafe fn getBusCount(&self, media: MediaType, direction: BusDirection) -> int32 {
         match (media == kAudio as i32, direction == kInput as i32) {
+            (true, true) if self.is_instrument => 0,
+            (false, true) if self.is_instrument && media == kEvent as i32 => 1,
             (true, true) => 2,
             (true, false) => 1,
             _ => 0,
@@ -275,6 +320,50 @@ impl IComponentTrait for Component {
 
     unsafe fn getState(&self, stream: *mut IBStream) -> tresult {
         unsafe { write_value(stream, self.gain.get()) }
+    }
+}
+
+impl Component {
+    /// Plays the notes of an instrument to both channels of its output.
+    unsafe fn play(&self, data: &ProcessData, output: *mut *mut f32) -> tresult {
+        let Some(events) = (unsafe { ComRef::from_raw(data.inputEvents) }) else {
+            return kInvalidArgument;
+        };
+        let mut keys = self.keys.get();
+        let (mut next, count) = (0, unsafe { events.getEventCount() });
+        for frame in 0..data.numSamples {
+            while next < count {
+                let mut event: Event = unsafe { std::mem::zeroed() };
+                unsafe { events.getEvent(next, &mut event) };
+                if event.sampleOffset > frame {
+                    break;
+                }
+                next += 1;
+                let (pitch, velocity) = match event.r#type as i32 {
+                    kind if kind == kNoteOnEvent as i32 => {
+                        let note = unsafe { event.__field0.noteOn };
+                        (note.pitch, note.velocity)
+                    }
+                    kind if kind == kNoteOffEvent as i32 => {
+                        (unsafe { event.__field0.noteOff.pitch }, 0.0)
+                    }
+                    _ => return kInvalidArgument,
+                };
+                keys[pitch as usize] = velocity;
+            }
+            let sum = keys.iter().sum::<f32>() * self.gain.get() as f32;
+            unsafe {
+                *(*output).add(frame as usize) = sum;
+                *(*output.add(1)).add(frame as usize) = sum / 2.0;
+            }
+        }
+        self.keys.set(keys);
+        // There must not be any that are later than the block.
+        if next == count {
+            kResultOk
+        } else {
+            kResultFalse
+        }
     }
 }
 
@@ -339,8 +428,11 @@ impl IAudioProcessorTrait for Component {
                 queue.addPoint(0, self.gain.get(), ptr::null_mut());
             }
 
-            let input = (*data.inputs).__field0.channelBuffers32;
             let output = (*data.outputs).__field0.channelBuffers32;
+            if self.is_instrument {
+                return self.play(data, output);
+            }
+            let input = (*data.inputs).__field0.channelBuffers32;
             for channel in 0..self.channels {
                 let gain = self.gain.get() as f32 / (channel + 1) as f32;
                 for frame in 0..data.numSamples as usize {

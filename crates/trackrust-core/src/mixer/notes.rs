@@ -4,6 +4,7 @@ use crate::arrangement::Arrangement;
 use crate::automation::AutomationLane;
 use crate::instrument::InstrumentProcessor;
 use crate::midi::{MidiEvent, MidiEventKind};
+use crate::plugin::PluginProcessor;
 
 use super::{BlockTime, Exclusive, MAX_BLOCK_FRAMES, Segments};
 
@@ -86,6 +87,19 @@ impl InstrumentState {
         Some((self.instance, self.processor.0?))
     }
 
+    /// Takes the processor out if it is a plugin, with its instance number.
+    pub fn take_plugin(&mut self) -> Option<(u64, Box<PluginProcessor>)> {
+        let processor = self.processor.get_mut();
+        processor.as_ref()?.plugin()?;
+        let plugin = processor.take()?.into_plugin().ok()?;
+        Some((self.instance, plugin))
+    }
+
+    /// The plugin, if it is one.
+    pub fn plugin_mut(&mut self) -> Option<&mut PluginProcessor> {
+        self.processor.get_mut().as_mut()?.plugin_mut()
+    }
+
     /// Takes the instrument over from the previous snapshot if it is the same one. The notes that
     /// sound go on, unless they are to be `released`, or belong to a MIDI device that is not heard
     /// any more because the track is `unplugged`.
@@ -161,6 +175,8 @@ impl InstrumentState {
         // New notes would only be cut off again.
         let notes = if self.leaving { &[] } else { notes };
         play(processor, segments, notes, block);
+        processor.finish_block(sound);
+        let (block, _) = sound.as_chunks_mut::<2>();
         if self.leaving {
             let step = 1.0 / block.len().max(1) as f32;
             let mut gain = 1.0;
