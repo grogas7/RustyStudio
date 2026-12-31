@@ -59,6 +59,8 @@ only if the output has another sample rate or buffer size.
 - **What arming means is decided by the source of a track** (`trackrust-core/src/input.rs`). Ask
   `Track::takes_midi` and the like, never `armed` alone. Source, arming and monitoring are plain values in the
   snapshot: they must not interrupt the notes of clips. Only the keys that are down are let go of.
+- **Arming decides about monitoring**: change these with `Track::set_armed` and `Track::set_input_source`, never
+  by their fields. Nothing but the user turns monitoring on, not even opening a project.
 - **One buffer always waits in the queue** as a reserve (`InputReceiver::keep`). Without it, recordings have gaps.
 
 While audio is recorded, the callback puts what it takes from the input into another queue, for a writer thread
@@ -74,7 +76,9 @@ keeps the samples. `player/capture.rs` makes clips of them.
 In the UI, `timeline.rs` finds out what the pointer is on, and `editor.rs` turns that into
 commands. The lanes of `automation.rs` do the same for points. One gesture is one command, so
 that it is one step to undo. `piano_roll.rs` edits the notes of a clip below the timeline, with
-the same `Scale`. `Editor::keys_are_for_notes` tells which of the two gets the keys. Everything
+the same `Scale`. Tracks have different heights (`Track::height`, which only the UI cares about), so ask
+`Rows` in `timeline.rs` where one is. The middle button only moves the view, so what is dragged has to look for
+the primary button, see `drag_origin`. `Editor::keys_are_for_notes` tells which of the two gets the keys. Everything
 else that the user can ask for, by menu, panel or key, is an `Action` (`action.rs`), which
 `app.rs` carries out. `app/window_tests.rs` tests the whole window without opening one. The
 strips in `mixer.rs` and the rows of the timeline use the same widgets (`track_controls.rs`) and

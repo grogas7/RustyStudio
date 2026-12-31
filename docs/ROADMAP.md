@@ -426,7 +426,7 @@ Not in scope: punch-in, overdubbing, several takes, the inputs of ASIO drivers, 
 
 0.3 — Instruments (M7b)
 
-Status: complete on 2026-12-31, not released yet. Windows installer only; macOS packaging still pending runner availability.
+Status: released on 2026-12-31 with the tag v0.3.0, with M7b1 and M7b2, see https://github.com/grogas7/TrackRust/releases/tag/v0.3.0. Windows installer only; macOS packaging still pending runner availability.
 
 Depends on: M7a
 
@@ -471,6 +471,32 @@ Scope:
 Acceptance criteria: Dexed plays in both formats on WASAPI and ASIO; its preset, parameters and automation are the same after a restart; no allocation in the audio callback.
 
 Not in scope: controllers and pitch bend, plugins with several outputs or channels, the tempo for plugins, isolation of plugins.
+
+
+
+0.4 — Timeline and Recording Workflow
+
+Status: complete on 2026-12-31, not released yet. Windows installer only; macOS packaging still pending runner availability.
+
+Depends on: 0.3
+
+Goal: Get around in the timeline and start a recording with fewer clicks.
+
+Scope:
+
+- Dragging with the middle mouse button moves the timeline in both directions. The plain wheel scrolls through the tracks, or in time if all of them are in view.
+
+- The height of each track can be changed by dragging its lower edge, from 30 to 300 points. It is saved with the project as an optional field, and is not a step to undo.
+
+- One button to play and to stop.
+
+- Arming a track for audio turns monitoring on, and disarming it or choosing another input turns it off. The button for monitoring is gone, but its command remains, for other ways of monitoring later.
+
+- The button to arm a track and the choice of its input are below its name. New tracks listen to audio. Tracks of older projects that have no input get audio, or MIDI with an instrument.
+
+Acceptance criteria: moving the view never selects, seeks or edits; heights are the same after saving and opening; format_version stays 1; MIDI is recorded as before.
+
+Not in scope: other modes of monitoring, zooming in height, heights for buses and the master.
 
 
 
@@ -717,6 +743,18 @@ As of M9a, in audio input:
 - Input source, arming and monitoring are not undoable, like all settings of a track. They are saved with the project.
 
 - If the input is unplugged, it is turned off and has to be chosen again.
+
+As of 0.4, in the timeline and in monitoring:
+
+- A track that is armed for audio always plays the input, unless it is muted. Several armed tracks add up.
+
+- Opening a project never turns monitoring on. A track that was armed for audio without it stays silent until it is armed again.
+
+- Whether a track without an input is from an older project is decided by the version in the file (app_version), because format_version has not changed.
+
+- With Follow on, the view returns to the playhead after it was moved during playback.
+
+- Live monitoring was not heard with 0.4 on the development machine, because both microphones were muted there. The tests use a simulated device.
 
 As of M9b, in audio recording:
 

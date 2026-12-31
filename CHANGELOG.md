@@ -2,6 +2,43 @@
 
 What has changed in each version of TrackRust, for its users.
 
+## 0.4.0 (2026-12-31)
+
+A timeline that is easier to get around in, and fewer clicks to record. There is an installer for Windows,
+but no package for macOS yet.
+
+### New
+
+- **Move the view with the middle mouse button.** Drag anywhere over the clips or the ruler, in time and
+  through the tracks. It never selects or changes anything.
+- **Height of tracks.** Drag the lower edge of a track, from 30 to 300 points. Clips, waveforms, automation
+  and controls follow at once. A double click brings the usual height back. Heights are saved with the
+  project.
+
+### Changed
+
+- **The mouse wheel scrolls in time if all tracks are in view.** Otherwise, it goes through the tracks as
+  before, now over the ruler as well. Shift and Ctrl with the wheel still scroll in time and zoom.
+- **One button to play and to stop**, instead of two. Pausing still has its own.
+- **A track that is armed for audio can be heard**, through its plugin, gain, pan and sends. There is no
+  loudspeaker to click any more. Disarming the track or choosing another input ends it. Use headphones, or
+  there will be feedback.
+- **R and the input of a track are below its name**, no longer at the right end.
+- **New tracks listen to audio.** With its first instrument, a track listens to MIDI, also if its input was
+  audio before, and to audio again when the instrument is removed.
+- The record button says in one sentence how to arm a track if none is armed.
+- Tracks of older projects that have no input get audio, or MIDI if they have an instrument.
+
+### What to know before you start
+
+- Opening a project never turns monitoring on by itself. If a track was armed for audio without it, disarm
+  and arm the track to hear the input.
+- To record without hearing the input, mute the track. It is recorded all the same.
+- "Arm or disarm all inputs" (Alt+R) arms all tracks with audio as well, and all of them play the input then.
+
+The full list is in
+[Known issues](https://github.com/grogas7/TrackRust/blob/main/docs/KNOWN_ISSUES.md).
+
 ## 0.3.0 (2026-12-31)
 
 New sounds for your notes: a sampler, and instruments from other makers. There is an installer for Windows,

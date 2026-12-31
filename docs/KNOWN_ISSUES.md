@@ -1,4 +1,4 @@
-# Known issues and limitations of 0.3.0
+# Known issues and limitations of 0.4.0
 
 What does not work, or not in the way you may expect. The [roadmap](ROADMAP.md) has what is planned for
 later. Please report anything else as an
@@ -47,6 +47,13 @@ later. Please report anything else as an
 - What you hear is late by at least two buffers of the input and one of the output, which is about 30 ms with
   WASAPI. One of these buffers, about 10 ms, is a reserve: without it, there would be gaps in the sound. Some
   microphones and audio interfaces can play their input directly, without any of that.
+- **A track that is armed for audio always plays the input.** There is no button to turn only that off. Mute
+  the track to record without hearing it. With loudspeakers there is feedback, so use headphones.
+- **Several armed tracks all play the input**, so it gets louder with each of them. Tracks listen to audio
+  unless they have an instrument, so "Arm or disarm all inputs" (Alt+R) arms those as well.
+- Projects from version 0.3.0 and older can have tracks that are armed for audio, but were not monitored.
+  They stay silent until they are disarmed and armed again. The same goes for an armed track whose
+  instrument is removed.
 - If the input is unplugged, it is turned off, and has to be chosen again when it is back.
 
 ## Recording audio
@@ -129,11 +136,15 @@ later. Please report anything else as an
 ## Editing and undo
 
 - Undo covers clips, notes, tracks, automation, tempo, loop range and snapping. It does **not** cover
-  gain, pan, mute, solo, arming, the input of tracks and its monitor, buses, sends, the master, plugins and instruments.
+  gain, pan, mute, solo, arming, the input and the height of tracks, buses, sends, the master, plugins and instruments.
 - Undoing "Insert new MIDI clip" leaves the instrument on the track.
 - Removing a plugin, an instrument, a bus or a send also removes its automation, and that cannot be
   undone. A track that is restored by undo only gets its sends to buses that still exist.
 - **Undo does not remove the star for unsaved changes**, not even back to the state that was saved.
+- While playing with **Follow** on, the timeline returns to the playhead when the middle mouse button is
+  released. Turn Follow off to look somewhere else.
+- The button at the bottom only stops while something plays. After a pause, W or a click on the ruler goes
+  back to the start.
 - Where clips overlap, all of them are heard, but only the newest one is seen.
 - Copying clips also writes their names to the clipboard of the system.
 - The time signature is always 4/4.

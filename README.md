@@ -23,7 +23,7 @@ synthesizer and a sampler of its own, or with instrument plugins.
 - **Low latency**: ASIO and WASAPI, with a choice of outputs
 - **Projects** with all settings, a copy that is saved in the background, and recovery after a crash
 
-This is version 0.3.0, an early one. Please read [what it cannot do yet](#known-limitations).
+This is version 0.4.0, an early one. Please read [what it cannot do yet](#known-limitations).
 
 ## Install
 
@@ -35,7 +35,7 @@ those cost money every year, so Windows warns you about it once. `SHA256SUMS.txt
 
 Windows 10 or 11, 64 bit.
 
-1. Open `TrackRust-0.3.0-windows-x64.msi`. If "Windows protected your PC" appears, click **More info**
+1. Open `TrackRust-0.4.0-windows-x64.msi`. If "Windows protected your PC" appears, click **More info**
    and then **Run anyway**.
 2. Follow the installer. It asks for the permission of an administrator, because TrackRust is
    installed for all users.
@@ -59,7 +59,7 @@ then, see [Build from source](#macos-future-and-untested).
 1. **Import a WAV file.** Click the name of a track to select it, then **Import WAV** above the
    timeline. The file appears at the playhead. It needs the sample rate of your audio device, which is
    shown in the settings of the device, at the top right.
-2. **Play.** Press Space. Drag clips to move them, and their edges to trim them. S splits the clip
+2. **Play.** Press Space, or the button with the triangle at the bottom. Drag clips to move them, and their edges to trim them. S splits the clip
    under the pointer, and Ctrl+Z takes everything back.
 3. **Add some notes.** Select another track and press G. This adds a MIDI clip with the TrackRust
    Synth, and opens the piano roll. Double-click in the grid to add notes. The field with the ♪ in
@@ -99,17 +99,32 @@ and in the other tabs. Entries that are greyed out do not exist yet.
 ### Timeline
 
 - **Import WAV** adds a file to the selected track, at the playhead.
-- Click the ruler to move the playhead. Zoom with Ctrl and the mouse wheel, with + and -, or
-  with the buttons, and scroll in time with Shift and the wheel. With **Follow** on, the
-  timeline scrolls along with the playhead while playing.
+- Click the ruler to move the playhead. With **Follow** on, the timeline scrolls along with the playhead
+  while playing.
+- Hold the middle mouse button and drag to move the view, in time and through the tracks. It never
+  selects or changes anything.
+
+  | Mouse | Over the clips and the ruler |
+  |---|---|
+  | Middle button, drag | Move the view in both directions |
+  | Wheel | Scroll through the tracks, or in time if all of them are in view |
+  | Shift + wheel | Scroll in time |
+  | Ctrl + wheel | Zoom around the pointer, like + and - and the buttons |
+
+- Drag the lower edge of a track to change its height, from 30 to 300 points. Clips, waveforms and the
+  automation follow. Double-click the edge for the usual height. Heights are saved with the project, but
+  are not a step to undo.
+- The first button at the bottom plays, and stops while something plays. Stopping goes back to the start,
+  and the button for pausing next to it does not. W goes back to the start after a pause.
 - Click clips to select them, with Ctrl or Shift for several, or drag a rectangle around them
   in an empty lane. Drag them in time and to other tracks, and drag their edges to trim them.
   The files themselves are never changed. Where clips overlap, all of them are heard.
 - With **Snap** on, all of this happens on the grid: bars, quarter notes or eighth notes.
 - Drag in the ruler to select time. The loop button repeats it, or everything if nothing is
   selected.
-- At the right end of each track are its plugin and instrument, pan, gain, levels, mute, solo,
-  automation, and whether it is armed, for what, and whether its input can be heard. The gain is the green arrow: drag it to the
+- Below the name of each track are **R**, which arms it, and its input: audio, MIDI or none. At the right
+  end are its plugin and instrument, pan, gain, levels, mute, solo and automation, and a loudspeaker that
+  shows whether it can be heard. The gain is the green arrow: drag it to the
   right for more. The line in it is at 0 dB, and the levels of both sides are below it.
   Double-click pan or gain to reset it. Right-click the name of a track to remove it.
 
@@ -209,8 +224,8 @@ automation, and **Editor** opens the plugin's own window, for example to choose 
 the plugin is saved with the project. **Remove instrument** unloads it.
 
 To play and record with a keyboard, choose it in **Settings**, **MIDI Devices**. Then arm a track
-with **R**: it plays what comes from the keyboard. The input of the track, next to **R**, has to be
-**MIDI**, which it is as soon as the track has an instrument. The record button in the transport bar
+with **R**, below its name: it plays what comes from the keyboard. The input of the track, next to **R**, has
+to be **MIDI**, which it is as soon as the track has an instrument. Without one, it is **Audio**. The record button in the transport bar
 plays from the playhead and records to all tracks that are armed like that. Press it again, or stop, to end the recording,
 which becomes a clip on each of them. If something is missing, a message above the button says what.
 The loop is ignored while recording, and moving the playhead or
@@ -218,14 +233,15 @@ changing the tempo ends it.
 
 ### Recording audio
 
-1. **Put on headphones.** With loudspeakers, the microphone picks up what they play, and it howls when you
-   listen to it.
+1. **Put on headphones.** You hear the input as soon as a track is armed for it. With loudspeakers, the
+   microphone picks up what they play, and it howls.
 2. Choose the **Input device** in **Settings**, **Audio Devices**. It needs the same sample rate as the
    output, and is best the same device. The meter below it moves when it hears something.
-3. Click the input of a track, next to **R**, and choose **Audio Input**. Arm the track with **R**. A small
-   meter appears next to these buttons.
-4. To hear yourself through the plugin and the fader of the track, click the loudspeaker above it. The
-   recording is the same with and without it: always what comes from the device.
+3. Arm a track with **R**, below its name. Its input, next to **R**, is **Audio** unless you have changed
+   it or the track has an instrument. A small meter appears below these buttons.
+4. You now hear yourself through the plugin, the fader and the sends of the track. That ends when you disarm
+   it or choose another input. The recording is always what comes from the device, without any of this. So
+   mute the track if you do not want to hear it: it is recorded all the same.
 5. Press the **record button**. Playback begins at the playhead, and the track is red while it is recorded.
    Press it again to end the recording. Stopping, moving the playhead and changing the tempo end it as well.
 
