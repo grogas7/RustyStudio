@@ -161,6 +161,27 @@ pub(crate) fn separator(ui: &mut Ui, space: f32) {
     ui.painter().hline(rect.x_range(), rect.center().y, stroke);
 }
 
+/// The heading of a section on a page, with a line below.
+pub(crate) fn section(ui: &mut Ui, title: &str) {
+    ui.add_space(8.0);
+    let size = vec2(ui.available_width(), 24.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(Role::Heading, true, title));
+    // Letters with some space in between.
+    let mut text = String::new();
+    for letter in title.to_uppercase().chars() {
+        text.push(letter);
+        text.push('\u{200a}');
+    }
+    let color = colors().heading;
+    let position = rect.left_center() + vec2(8.0, -2.0);
+    let font = FontId::proportional(11.5);
+    ui.painter()
+        .text(position, Align2::LEFT_CENTER, text, font, color);
+    ui.painter()
+        .hline(rect.x_range(), rect.bottom() - 1.0, (1.0, color));
+}
+
 /// The names of all icons that are taken from a font. All of them have to be in the fonts of
 /// egui.
 pub(crate) mod icon {

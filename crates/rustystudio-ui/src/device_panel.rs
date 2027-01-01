@@ -1,4 +1,8 @@
 //! Device settings: backend, output, buffer size, audio input, and what the devices report.
+//!
+//! There is one panel for all places: the window that the button at the top right opens, and the pages
+//! Welcome and Settings. It keeps nothing of its own. What it shows is in the [`ViewState`], which follows the
+//! control thread, and what the user does goes there as [`AudioCommand`]s. So all places always show the same.
 
 use egui::{ComboBox, DragValue, Grid, Label, Response, RichText, Sense, Ui, WidgetInfo, vec2};
 use rustystudio_core::input::LatencyCompensation;
@@ -7,6 +11,7 @@ use rustystudio_core::message::{AudioCommand, BackendKind, DeviceInfo};
 use crate::app::ViewState;
 use crate::theme::colors;
 use crate::track_controls::paint_level_across;
+use crate::widgets::section;
 
 /// Enough for most names, which Windows makes rather long.
 const OUTPUT_WIDTH: f32 = 340.0;
@@ -23,6 +28,14 @@ const NO_DRIVER_INPUTS: &str = "ASIO driver has no input channels";
 /// Whoever hears the input through loudspeakers next to the microphone will not forget it.
 const HEADPHONES: &str = "Tracks that are armed for audio play what the input picks up. \
     Use headphones to avoid feedback.";
+
+/// The panel with its heading, as a part of a page.
+pub(crate) fn show_on_page(ui: &mut Ui, view: &mut ViewState, commands: &mut Vec<AudioCommand>) {
+    section(ui, "Audio Devices");
+    ui.add_space(8.0);
+    ui.spacing_mut().item_spacing.y = 6.0;
+    show(ui, view, commands);
+}
 
 pub(crate) fn show(ui: &mut Ui, view: &mut ViewState, commands: &mut Vec<AudioCommand>) {
     let Some((backend, info)) = view.device.clone() else {

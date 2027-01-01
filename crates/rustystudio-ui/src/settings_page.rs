@@ -17,7 +17,7 @@ use crate::device_panel;
 use crate::settings::{AUTOSAVE_SECONDS, DISPLAY_SCALES, Settings};
 use crate::theme::{ColorScheme, colors};
 use crate::updates::Updates;
-use crate::widgets::{Row, icon};
+use crate::widgets::{Row, icon, section};
 
 const NAVIGATION_WIDTH: f32 = 192.0;
 const ROW_HEIGHT: f32 = 31.0;
@@ -137,12 +137,7 @@ pub(crate) fn show(
             ui.spacing_mut().item_spacing.y = 0.0;
             match category {
                 Category::Appearance => show_appearance(ui, &mut view.settings),
-                Category::AudioDevices => {
-                    section(ui, "Audio Devices");
-                    ui.add_space(8.0);
-                    ui.spacing_mut().item_spacing.y = 6.0;
-                    device_panel::show(ui, view, commands);
-                }
+                Category::AudioDevices => device_panel::show_on_page(ui, view, commands),
                 Category::FileLocations => {
                     section(ui, "File Locations");
                     let folder = folders.audio.map(|folder| folder.display().to_string());
@@ -359,27 +354,6 @@ fn show_plugins(ui: &mut Ui, view: &ViewState, commands: &mut Vec<AudioCommand>)
             ui.weak(plugin.reason.to_string());
         }
     }
-}
-
-/// A heading with a line below.
-fn section(ui: &mut Ui, title: &str) {
-    ui.add_space(8.0);
-    let size = vec2(ui.available_width(), 24.0);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
-    response.widget_info(|| WidgetInfo::labeled(Role::Heading, true, title));
-    // Letters with some space in between.
-    let mut text = String::new();
-    for letter in title.to_uppercase().chars() {
-        text.push(letter);
-        text.push('\u{200a}');
-    }
-    let color = colors().heading;
-    let position = rect.left_center() + vec2(8.0, -2.0);
-    let font = FontId::proportional(11.5);
-    ui.painter()
-        .text(position, Align2::LEFT_CENTER, text, font, color);
-    ui.painter()
-        .hline(rect.x_range(), rect.bottom() - 1.0, (1.0, color));
 }
 
 /// A line of the page with a thin line below. Returns where it is.
