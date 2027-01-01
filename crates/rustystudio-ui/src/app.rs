@@ -29,14 +29,15 @@ use crate::left_panel::{self, LeftPanel};
 use crate::mixer::{self, Mixer};
 use crate::piano_roll::{self, PianoRoll};
 use crate::plugin_rack::{self, PluginRack};
-use crate::projects::{self, Dialog, Next, Projects, Step};
+use crate::projects::{self, Dialog, Next, Projects, Step, name_of};
+use crate::recent::RecentFiles;
 use crate::settings::{Settings, TrackColors};
 use crate::settings_page::{self, Category};
 use crate::shell::{self, Shell, Tab};
 use crate::theme::{self, colors};
 use crate::timeline::{self, Timeline};
 use crate::updates::{self, Updates};
-use crate::{device_panel, open_plugins, toolbar, transport};
+use crate::{device_panel, open_plugins, toolbar, transport, welcome};
 
 /// How often to look for telemetry and events while nothing is moving.
 const IDLE_REFRESH: Duration = Duration::from_millis(100);
@@ -81,6 +82,7 @@ pub struct RustyStudioApp {
     /// Where the program keeps its own files. `None` if it has to do without.
     folders: Option<AppFolders>,
     projects: Projects,
+    recent: RecentFiles,
     updates: Updates,
     /// What to do about the project, as soon as the current frame has been shown.
     steps: Vec<Step>,
@@ -190,6 +192,7 @@ impl RustyStudioApp {
             input_chosen: false,
             folders,
             projects: Projects::default(),
+            recent: RecentFiles::default(),
             updates: Updates::default(),
             steps: Vec::new(),
             title: String::new(),
@@ -246,13 +249,22 @@ impl RustyStudioApp {
             self.updates.apply(&event);
             self.steps.extend(self.projects.apply(&event));
             match &event {
-                AudioEvent::ProjectOpened { .. } => self.forget_project(),
+                AudioEvent::ProjectOpened { .. } => {
+                    self.forget_project();
+                    // Whoever opens a project on these pages wants to see it.
+                    if matches!(self.shell.tab, Tab::Welcome | Tab::Projects) {
+                        self.shell.perform(&Action::OpenTab(Tab::Edit));
+                    }
+                }
                 // Not one that was recovered and may not exist, or has unsaved changes.
                 AudioEvent::ProjectChanged(ProjectStatus {
                     path: Some(path),
                     dirty: false,
-                }) => self.view.settings.remember_project(path),
-                AudioEvent::ProjectFailed(_) => self.view.settings.prune_recent(),
+                }) => {
+                    self.view.settings.remember_project(path);
+                    self.recent.refresh();
+                }
+                AudioEvent::ProjectFailed(_) => self.recent.refresh(),
                 AudioEvent::PluginLoaded { place, .. }
                     if self.adding_effect == Some(place.strip)
                         && !self.view.loaded_plugins.contains_key(place) =>
@@ -533,6 +545,17 @@ impl RustyStudioApp {
                 let step = self.leave_project(Next::Choose, commands);
                 self.steps.extend(step);
             }
+            Action::OpenRecent(path) if self.recent.is_missing(&path) => {
+                // Without asking about unsaved changes, because this project stays.
+                self.view.error = Some(format!(
+                    "{} is missing, there is no file {}. Bring it back, or remove it from the list \
+                     of recent projects",
+                    name_of(&path),
+                    path.display()
+                ));
+                self.recent.refresh();
+            }
+            Action::ForgetProject(path) => self.view.settings.forget_project(&path),
             Action::OpenRecent(path) => {
                 let step = self.leave_project(Next::Open(path), commands);
                 self.steps.extend(step);
@@ -606,7 +629,6 @@ impl RustyStudioApp {
             Action::ImportWav => return Some(Dialog::ImportWav),
             Action::LoadSample(track_id) => return Some(Dialog::LoadSample(track_id)),
             Action::CheckForUpdates => self.updates.check_from_menu(),
-            Action::OpenTab(Tab::Projects) => self.view.settings.prune_recent(),
             // Only change the window.
             Action::ShowAbout | Action::OpenTab(_) | Action::CloseEdit | Action::Toggle(_) => {}
         }
@@ -618,6 +640,9 @@ impl RustyStudioApp {
     fn show(&mut self, ui: &mut Ui) -> Option<Dialog> {
         self.receive();
         self.apply_settings(ui.ctx());
+        let lists_projects = matches!(self.shell.tab, Tab::Welcome | Tab::Projects);
+        let recent = &self.view.settings.recent_projects;
+        self.recent.update(recent, lists_projects);
         let mut commands = Vec::new();
         let mut actions = pressed_keys(ui, &self.shell);
         if ui.input(|input| input.viewport().close_requested()) && !self.projects.quitting {
@@ -640,8 +665,8 @@ impl RustyStudioApp {
             .show_separator_line(false)
             .frame(bar)
             .show(ui, |ui| {
-                let (shell, view) = (&self.shell, &self.view);
-                shell::show_menus(ui, shell, view, has_selection, &mut actions);
+                let (shell, view, recent) = (&self.shell, &self.view, &self.recent);
+                shell::show_menus(ui, shell, view, recent, has_selection, &mut actions);
             });
         Panel::top("tabs")
             .exact_size(shell::TABS_HEIGHT)
@@ -694,13 +719,19 @@ impl RustyStudioApp {
                     &mut commands,
                 );
             }
-            Tab::Welcome | Tab::Projects => {
-                CentralPanel::default().show(ui, |ui| match self.shell.tab {
-                    Tab::Welcome => shell::show_welcome(ui, &mut actions),
-                    _ => {
-                        let recent = &self.view.settings.recent_projects;
-                        projects::show_page(ui, &self.projects.status, recent, &mut actions);
-                    }
+            Tab::Welcome => {
+                let frame = Frame::new().fill(colors().panel);
+                CentralPanel::default().frame(frame).show(ui, |ui| {
+                    let (status, files) = (&self.projects.status, &self.recent);
+                    let view = &mut self.view;
+                    welcome::show(ui, status, files, view, &mut actions, &mut commands);
+                });
+            }
+            Tab::Projects => {
+                CentralPanel::default().show(ui, |ui| {
+                    let (status, files) = (&self.projects.status, &self.recent);
+                    let recent = &self.view.settings.recent_projects;
+                    projects::show_page(ui, status, recent, files, &mut actions);
                 });
             }
         }

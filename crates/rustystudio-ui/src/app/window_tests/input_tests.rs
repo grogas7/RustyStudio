@@ -144,7 +144,7 @@ fn the_input_can_be_chosen_and_is_remembered() {
 }
 
 /// With ASIO, the driver of the output is that of the input as well. `channels` is how many it has for that.
-fn driver(sample_rate: u32, channels: u16) -> AudioEvent {
+pub(super) fn driver(sample_rate: u32, channels: u16) -> AudioEvent {
     AudioEvent::DeviceOpened {
         // Tests are also built without ASIO. What matters is what the device says about itself.
         backend: BackendKind::Wasapi,
@@ -163,7 +163,7 @@ fn driver(sample_rate: u32, channels: u16) -> AudioEvent {
 
 impl Window {
     /// What the audio thread reports about the device.
-    fn runs_at(&mut self, sample_rate: u32, buffer_frames: u32) {
+    pub(super) fn runs_at(&mut self, sample_rate: u32, buffer_frames: u32) {
         self.telemetry.write(Telemetry {
             sample_rate,
             buffer_frames,

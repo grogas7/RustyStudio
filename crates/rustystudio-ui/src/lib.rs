@@ -16,7 +16,8 @@
 //! row there can be a lane for its [`automation`]. The [`editor`] turns what the user does to
 //! clips into commands. Everything else that can be asked for, by menu, panel or key, is an
 //! [`Action`](action::Action), which the [`app`] carries out. What has to be settled before
-//! another project can be opened is up to [`projects`]. New versions of the program are offered by
+//! another project can be opened is up to [`projects`]. The page to begin with is [`welcome`], with the
+//! [`recent`] projects and the settings of the audio device. New versions of the program are offered by
 //! [`updates`].
 
 mod action;
@@ -35,6 +36,7 @@ mod open_plugins;
 mod piano_roll;
 mod plugin_rack;
 mod projects;
+mod recent;
 mod settings;
 mod settings_page;
 mod shell;
@@ -44,6 +46,7 @@ mod toolbar;
 mod track_controls;
 mod transport;
 mod updates;
+mod welcome;
 mod widgets;
 
 pub use app::RustyStudioApp;

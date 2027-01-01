@@ -140,7 +140,7 @@ impl Settings {
         }
         settings.autosave_seconds = settings.autosave_seconds.clamp(10, 3_600);
         settings.input_latency = settings.input_latency.limited();
-        settings.prune_recent();
+        settings.recent_projects.truncate(MAX_RECENT_PROJECTS);
         (settings, problem)
     }
 
@@ -166,10 +166,11 @@ impl Settings {
         recent.truncate(MAX_RECENT_PROJECTS);
     }
 
-    /// Removes the projects from the list whose files are gone.
-    pub(crate) fn prune_recent(&mut self) {
-        self.recent_projects.retain(|path| path.is_file());
-        self.recent_projects.truncate(MAX_RECENT_PROJECTS);
+    /// Removes a project from the list, which only the user does. Those whose files are gone stay, see
+    /// [`recent`](crate::recent).
+    pub(crate) fn forget_project(&mut self, path: &Path) {
+        self.recent_projects
+            .retain(|other| !is_same_path(other, path));
     }
 }
 
@@ -307,8 +308,13 @@ mod tests {
         settings.remember_project(&path(5));
         let expected = [5, 11, 10, 9, 8, 7, 6, 4, 3, 2].map(path);
         assert_eq!(settings.recent_projects, expected);
+
+        // A file that is gone stays on the list until the user removes it.
         fs::remove_file(path(11)).unwrap();
-        settings.prune_recent();
+        settings.save(&file).unwrap();
+        let (mut settings, _) = Settings::load(&file);
+        assert_eq!(settings.recent_projects, expected);
+        settings.forget_project(&path(11));
         assert_eq!(settings.recent_projects.len(), 9);
         assert!(!settings.recent_projects.contains(&path(11)));
         fs::remove_dir_all(file.parent().unwrap()).unwrap();

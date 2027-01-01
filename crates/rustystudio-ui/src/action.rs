@@ -22,6 +22,8 @@ pub(crate) enum Action {
     /// Asks for a project file.
     OpenProject,
     OpenRecent(PathBuf),
+    /// Removes a project from the list of recent ones. Its file stays.
+    ForgetProject(PathBuf),
     SaveProject,
     /// Asks for a new place.
     SaveProjectAs,

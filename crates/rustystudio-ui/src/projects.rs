@@ -19,6 +19,7 @@ use rustystudio_core::project::PROJECT_EXTENSION;
 use rustystudio_core::recovery::Recoverable;
 
 use crate::action::Action;
+use crate::recent::{RecentFiles, show_list};
 use crate::theme::colors;
 
 /// What the user wants to do instead of going on with the current project.
@@ -56,11 +57,17 @@ pub(crate) enum Step {
     Install,
 }
 
+/// The second half of a double-click comes within this time, in seconds. It would close the question that the
+/// first one has led to.
+const DOUBLE_CLICK_TIME: f64 = 0.5;
+
 #[derive(Default)]
 pub(crate) struct Projects {
     pub status: ProjectStatus,
     /// The question what to do with unsaved changes is on the screen.
     question: Option<Next>,
+    /// Since when, in the time of egui.
+    question_since: Option<f64>,
     /// The user wants the changes to be saved first, which has not happened yet.
     after_saving: Option<Next>,
     /// Another project is being opened, which can take a while.
@@ -103,6 +110,7 @@ impl Projects {
         self.after_saving = None;
         if self.status.dirty || recording {
             self.question = Some(next);
+            self.question_since = None;
             return None;
         }
         Some(self.proceed(next))
@@ -199,6 +207,10 @@ impl Projects {
             "{} has changes that have not been saved.",
             self.status.name()
         );
+        let time = ui.input(|input| input.time);
+        let since = *self.question_since.get_or_insert(time);
+        let is_early = time < since + DOUBLE_CLICK_TIME;
+        let clicked_again = is_early && ui.input(|input| input.pointer.any_click());
         let answers = ["Save", "Discard", "Cancel"];
         let answer = ask(ui, "Save changes?", &answers, |ui| {
             ui.label(text);
@@ -212,6 +224,7 @@ impl Projects {
                 let next = self.question.take()?;
                 Some(self.proceed(next))
             }
+            Answer::Closed if clicked_again => None,
             _ => {
                 self.question = None;
                 None
@@ -366,6 +379,7 @@ pub(crate) fn show_page(
     ui: &mut Ui,
     status: &ProjectStatus,
     recent: &[PathBuf],
+    files: &RecentFiles,
     actions: &mut Vec<Action>,
 ) {
     const WIDTH: f32 = 720.0;
@@ -380,12 +394,7 @@ pub(crate) fn show_page(
                 ui.add_space(24.0);
                 ui.label(RichText::new("Recent projects").size(17.0));
                 ui.add_space(6.0);
-                if recent.is_empty() {
-                    ui.weak("Projects appear here once they have been saved or opened.");
-                }
-                for path in recent {
-                    show_recent(ui, path, actions);
-                }
+                show_list(ui, recent, files, actions);
             });
         });
     });
@@ -410,20 +419,6 @@ fn show_current(ui: &mut Ui, status: &ProjectStatus, actions: &mut Vec<Action>) 
             }
         }
     });
-}
-
-fn show_recent(ui: &mut Ui, path: &Path, actions: &mut Vec<Action>) {
-    ui.horizontal(|ui| {
-        if ui.button("Open").clicked() {
-            actions.push(Action::OpenRecent(path.to_owned()));
-        }
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 1.0;
-            ui.label(RichText::new(name_of(path)).size(14.0));
-            ui.weak(RichText::new(path.display().to_string()).size(11.0));
-        });
-    });
-    ui.add_space(6.0);
 }
 
 /// The name of the project in a file, for display.

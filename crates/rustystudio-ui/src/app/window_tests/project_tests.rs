@@ -20,7 +20,7 @@ impl TestFolder {
     }
 
     /// An empty file, which is enough to be on the list of recent projects.
-    fn project(&self, name: &str) -> PathBuf {
+    pub fn project(&self, name: &str) -> PathBuf {
         let path = self.0.join(format!("{name}.rustudio"));
         fs::write(&path, "").unwrap();
         path
@@ -48,7 +48,7 @@ impl Window {
     }
 
     /// Reports like the control thread that a project was opened or saved.
-    fn is_open(&mut self, path: Option<&Path>, dirty: bool) {
+    pub(super) fn is_open(&mut self, path: Option<&Path>, dirty: bool) {
         self.tell(AudioEvent::ProjectChanged(ProjectStatus {
             path: path.map(Path::to_owned),
             dirty,
@@ -62,7 +62,7 @@ impl Window {
     }
 }
 
-fn open(path: &Path) -> AudioCommand {
+pub(super) fn open(path: &Path) -> AudioCommand {
     AudioCommand::OpenProject {
         path: path.to_owned(),
     }
@@ -360,10 +360,12 @@ fn recent_projects_are_on_the_page_and_in_the_menu() {
     // Above each other, the latest first, with their paths.
     assert!(window.find("second").y < window.find("first").y);
     assert!(window.shows(&first.display().to_string()));
-    window.click_at(window.places("Open")[1]);
+    window.click("first");
     assert_eq!(window.sent_commands(), [open(&first)]);
     window.tell(AudioEvent::ProjectOpened { warnings: vec![] });
+    assert_eq!(window.app.shell.tab, Tab::Edit);
 
+    window.click("Projects");
     window.click("New Project");
     assert_eq!(
         window.sent_commands().last(),
@@ -371,6 +373,7 @@ fn recent_projects_are_on_the_page_and_in_the_menu() {
     );
     window.tell(AudioEvent::ProjectOpened { warnings: vec![] });
     window.sent_commands();
+    window.click("Projects");
     window.click("Open Project…");
     assert_eq!(window.dialog.take(), Some(Dialog::OpenProject));
 
@@ -380,14 +383,17 @@ fn recent_projects_are_on_the_page_and_in_the_menu() {
     assert_eq!(window.sent_commands(), [open(&first)]);
     window.tell(AudioEvent::ProjectOpened { warnings: vec![] });
 
-    // One that is gone is not offered again.
+    // One that is gone is marked, but stays until the user removes it.
     fs::remove_file(&first).unwrap();
-    window.click("Edit 1");
     window.click("Projects");
-    assert!(!window.shows("first") && window.shows("second"));
+    window.look_for_files();
+    assert!(window.shows("first") && window.shows("second"));
+    assert_eq!(window.places("Missing").len(), 1);
     fs::remove_file(&second).unwrap();
     window.tell(AudioEvent::ProjectFailed("not found".into()));
-    assert!(!window.shows("second"));
+    window.look_for_files();
+    assert_eq!(window.places("Missing").len(), 2);
+    assert_eq!(window.app.view.settings.recent_projects.len(), 2);
 }
 
 #[test]

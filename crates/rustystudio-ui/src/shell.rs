@@ -10,6 +10,7 @@ use egui::{
 use crate::action::Action;
 use crate::app::ViewState;
 use crate::projects::name_of;
+use crate::recent::RecentFiles;
 use crate::theme::{self, colors};
 use crate::timeline::Zoom;
 use crate::widgets::icon;
@@ -113,6 +114,7 @@ pub(crate) fn show_menus(
     ui: &mut Ui,
     shell: &Shell,
     view: &ViewState,
+    recent: &RecentFiles,
     has_selection: bool,
     actions: &mut Vec<Action>,
 ) {
@@ -128,7 +130,7 @@ pub(crate) fn show_menus(
                     ui.set_min_width(210.0);
                     ui.spacing_mut().button_padding = vec2(6.0, 3.0);
                     for entry in entries {
-                        show_entry(ui, entry, shell, view, has_selection, actions);
+                        show_entry(ui, entry, shell, view, recent, has_selection, actions);
                     }
                 });
             };
@@ -202,6 +204,7 @@ fn show_entry(
     entry: &Entry,
     shell: &Shell,
     view: &ViewState,
+    files: &RecentFiles,
     has_selection: bool,
     actions: &mut Vec<Action>,
 ) {
@@ -218,7 +221,12 @@ fn show_entry(
             ui.add_enabled_ui(!recent.is_empty(), |ui| {
                 ui.menu_button("Recent Projects", |ui| {
                     for path in recent {
-                        let button = ui.button(name_of(path));
+                        let missing = if files.is_missing(path) {
+                            " (missing)"
+                        } else {
+                            ""
+                        };
+                        let button = ui.button(format!("{}{missing}", name_of(path)));
                         let button = button.on_hover_text(path.display().to_string());
                         if button.clicked() {
                             actions.push(Action::OpenRecent(path.clone()));
@@ -327,33 +335,6 @@ fn show_tab(ui: &mut Ui, icon: &str, name: &str, active: bool, extra: f32) -> Re
     let position = pos2(rect.left() + 10.0, rect.center().y - label.size().y / 2.0);
     ui.painter().galley(position, label, color);
     response
-}
-
-pub(crate) fn show_welcome(ui: &mut Ui, actions: &mut Vec<Action>) {
-    page_center(ui, |ui| {
-        ui.label(
-            RichText::new("RustyStudio")
-                .size(42.0)
-                .color(colors().heading),
-        );
-        ui.add_space(6.0);
-        ui.label(RichText::new("A digital audio workstation written in Rust").size(15.0));
-        ui.weak(concat!("Version ", env!("CARGO_PKG_VERSION")));
-        ui.add_space(22.0);
-        let button = Button::new(RichText::new("Open Edit").size(15.0))
-            .fill(colors().highlight)
-            .min_size(vec2(150.0, 34.0));
-        if ui.add(button).clicked() {
-            actions.push(Action::OpenTab(Tab::Edit));
-        }
-    });
-}
-
-fn page_center(ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
-    ui.vertical_centered(|ui| {
-        ui.add_space(ui.available_height() * 0.3);
-        contents(ui);
-    });
 }
 
 /// Shows who made this and under which terms. Returns whether it stays open.

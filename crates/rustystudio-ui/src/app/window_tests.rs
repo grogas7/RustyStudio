@@ -1053,3 +1053,4 @@ mod plugin_tests;
 mod project_tests;
 mod sampler_tests;
 mod update_tests;
+mod welcome_tests;
