@@ -770,3 +770,50 @@ fn nothing_stays_touched() {
     window.carry_out();
     assert_eq!(window.app.view.arrangement.tracks[1].gain, 1.0);
 }
+
+/// The buttons above the timeline and the keys do the same, and only if there is something to do.
+#[test]
+fn undo_and_redo_are_available_when_they_can_do_something() {
+    let mut window = Window::with_mixer();
+    let add_track = window.find("Add Track");
+    let [undo, redo] = [73.0, 109.0].map(|x| add_track + vec2(x, 0.0));
+    let shift = Modifiers {
+        shift: true,
+        ..CTRL
+    };
+    let gain = |window: &Window| window.app.view.arrangement.tracks[1].gain;
+    let available = |window: &Window| (window.app.view.can_undo, window.app.view.can_redo);
+    for button in [undo, redo] {
+        window.click_at(button);
+        assert!(window.carry_out().is_empty());
+    }
+
+    let fader = window.fader("Track 2");
+    window.drag(fader.center_top(), vec2(0.0, 30.0));
+    window.carry_out();
+    window.click_in_strip("Track 2", "M");
+    window.carry_out();
+    let moved = gain(&window);
+    assert!(moved < 1.0);
+    assert_eq!(available(&window), (true, false));
+    window.click_at(redo);
+    assert!(window.carry_out().is_empty());
+
+    window.click_at(undo);
+    assert_eq!(window.carry_out(), [AudioCommand::Undo]);
+    assert_eq!((gain(&window), available(&window)), (moved, (true, true)));
+    assert!(!window.app.view.arrangement.tracks[1].mute);
+    window.key(CTRL, Key::Z);
+    assert_eq!(window.carry_out(), [AudioCommand::Undo]);
+    assert_eq!((gain(&window), available(&window)), (1.0, (false, true)));
+    window.click_at(undo);
+    assert!(window.carry_out().is_empty());
+
+    window.click_at(redo);
+    assert_eq!(window.carry_out(), [AudioCommand::Redo]);
+    assert_eq!((gain(&window), available(&window)), (moved, (true, true)));
+    window.key(shift, Key::Z);
+    assert_eq!(window.carry_out(), [AudioCommand::Redo]);
+    assert!(window.app.view.arrangement.tracks[1].mute);
+    assert_eq!(available(&window), (true, false));
+}
