@@ -22,9 +22,10 @@ synthesizer and a sampler of its own, or with instrument plugins.
 - **Sampler**: plays a WAV file at the pitch of the notes
 - **Low latency**: ASIO and WASAPI, with a choice of outputs
 - **Projects** with all settings, a copy that is saved in the background, and recovery after a crash
+- **Colour schemes**: four to choose from, and an editor for your own
 - **Updates** from within the program
 
-This is version 0.6.1, an early one. Until version 0.5.0 it was called TrackRust, see
+This is version 0.7.0, an early one. Until version 0.5.0 it was called TrackRust, see
 [Coming from TrackRust](#coming-from-trackrust). Please read [what it cannot do yet](#known-limitations).
 
 ## Install
@@ -37,7 +38,7 @@ those cost money every year, so Windows warns you about it once. `SHA256SUMS.txt
 
 Windows 10 or 11, 64 bit.
 
-1. Open `RustyStudio-0.6.1-windows-x64.msi`. If "Windows protected your PC" appears, click **More info**
+1. Open `RustyStudio-0.7.0-windows-x64.msi`. If "Windows protected your PC" appears, click **More info**
    and then **Run anyway**.
 2. Follow the installer. It asks for the permission of an administrator, because RustyStudio is
    installed for all users.
@@ -94,6 +95,20 @@ then, see [Build from source](#macos-future-and-untested).
 
 ### Window
 
+The tab **Welcome** is the place to begin with:
+
+- **New Project** and **Open Project…** do the same as in the File menu, and **Open Edit** goes to the timeline of the
+  project that is open now.
+- **Recent Projects** has the last 10 projects that were opened or saved, and when their files were last changed. Click
+  one to open it. If there are unsaved changes, RustyStudio asks about them first.
+- A project whose file is gone stays on the list, marked as **Missing**, because its drive may only be disconnected. It
+  can be opened again as soon as the file is back. The × at the end of a row, or a right-click, removes a project from
+  the list, but never its file.
+- **Audio Devices** has all settings of the audio device. They are the same as in **Settings**, **Audio Devices**, and as
+  in the window behind the button at the top right.
+
+![The Welcome page with recent projects and the settings of the audio device](docs/images/welcome.png)
+
 The tab **Edit 1** has the timeline in the middle, a panel with common actions on the left, and
 the browser on the right. Both can be hidden in the View menu. Everything else is in the menus
 and in the other tabs. Entries that are greyed out do not exist yet.
@@ -109,12 +124,32 @@ and in the other tabs. Entries that are greyed out do not exist yet.
   output always share one sample rate and one buffer size. RustyStudio remembers the rate that you have chosen for
   the next start. Clips only play at their own sample rate, so it cannot be
   changed while there are any with the old one. With WASAPI, the sample rate is set in the settings of Windows.
-- **Settings** has three colour schemes, options for clips and tracks, and more. They are saved at
+- **Settings** has the [colour scheme](#colour-schemes), options for clips and tracks, and more. They are saved at
   once, for all projects. Playback goes on while another tab is open.
 - The **Master** row above the tracks has the gain, the levels and the limiter of the sum of
   all tracks. The limiter keeps it from clipping, and is on at first. "GR" shows by how many
   decibels it turns the sound down.
 - Drag or click the tempo in the **Tempo** row or in the transport bar to change it.
+
+### Colour schemes
+
+**Settings**, **Appearance** has four schemes: Waveform Dark, Midnight Blue, Light and High Contrast. **Show editor…**
+next to them opens an editor like the one in Waveform, with the same controls. It can stay open while you work, and the
+whole window follows every change at once.
+
+![The editor for the colour scheme in front of the edit](docs/images/colours.png)
+
+- **Hue**, **Saturation**, **Background**, **Highlights** and **Vividness** are sliders with a number that can be typed
+  as well. From a background of 50 on, the scheme is light.
+- **Primary Accent** and **Secondary Accent**: drag to change the hue, or click for all colours.
+- The **16 colours** at the bottom are for tracks and their clips. They follow the sliders. Click one to choose another
+  colour, which then stays as it is. With a right-click, it follows the sliders again.
+- As soon as you change anything, the scheme is called **Custom**. RustyStudio remembers it for the next start, also
+  while you use another one. There is one of these, so a change to another preset replaces it.
+- The disk saves the scheme to a `.rustyscheme` file, and the folder loads one. That way you can keep several schemes, or
+  give them to others.
+
+[Colour schemes](docs/COLOUR_SCHEMES.md) explains how all colours follow from these values.
 
 ### Timeline
 

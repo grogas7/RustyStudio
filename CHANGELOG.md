@@ -2,6 +2,45 @@
 
 What has changed in each version of RustyStudio, for its users. Until version 0.5.0, it was called TrackRust.
 
+## 0.7.0 (2027-01-01)
+
+A Welcome page to begin with, and an editor for the colours of the whole window. There is an installer for Windows, but
+no package for macOS yet.
+
+### New
+
+- **The Welcome page** has the recent projects, buttons for a new project, an existing one and the edit, and all
+  settings of the audio device. The list shows when each project was last changed. Click one to open it.
+- **An editor for the colour scheme**, in **Settings**, **Appearance**, **Show editor…**. It has sliders for hue,
+  saturation, background, highlights and vividness, two accent colours, and 16 colours for tracks. The whole window
+  follows at once, and the scheme is there again after a restart.
+- **Colour schemes can be saved to files and loaded again**, as `.rustyscheme`.
+- **A fourth scheme: High Contrast**, in black with yellow and blue accents.
+
+### Changed
+
+- **Recent projects stay on the list when their files are gone**, and are marked as missing. Until now they disappeared
+  without a word. The × in their row, or a right-click, removes them.
+- After opening a project on the pages Welcome and Projects, RustyStudio shows the edit.
+- There are 16 colours for tracks instead of 8, and they follow the colour scheme. Tracks that are next to each other get
+  colours that are far apart.
+- Waveform Dark and Light look almost as before. In Midnight Blue, faders and ticks are green now, as in the others.
+- Black text is used on bright accents, where white could hardly be read.
+
+### Fixed
+
+- A double-click on a recent project no longer closes the question about unsaved changes again.
+
+### What to know before you start
+
+- There is one scheme of your own. If you change another preset, or load a file, it takes its place. Save it to a file to
+  keep it.
+- **Older versions cannot read the settings if the scheme is High Contrast or Custom.** They would start with the default
+  settings. This only matters if you go back to one of them.
+
+The full list is in
+[Known issues](https://github.com/grogas7/RustyStudio/blob/main/docs/KNOWN_ISSUES.md).
+
 ## 0.6.1 (2027-01-01)
 
 ASIO drivers are used for both directions, and run at the sample rate that you choose. There is an installer for

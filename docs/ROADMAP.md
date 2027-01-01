@@ -558,6 +558,34 @@ Acceptance criteria: everything works as in 0.5; the old name is only left where
 
 Not in scope: migrating anything from TrackRust, see above. An update from TrackRust 0.5.0 by itself, because that looks for an installer with the old name.
 
+0.6.1 followed on 2027-01-01 with the tag v0.6.1 (commit 3cf73f4): with ASIO, the input comes from the driver of the output, and the sample rate can be chosen.
+
+
+
+0.7 — Welcome page and colour schemes (M11)
+
+Status: finished on 2027-01-01, not released yet.
+
+Depends on: 0.6
+
+Goal: Begin with one click, and make the window look as one likes.
+
+Scope:
+
+- The Welcome page has the recent projects, buttons for a new project, an existing one and the edit, and the settings of the audio device. These are the same panel as in the settings.
+
+- The list of recent projects is in the settings as before. Files that are gone are marked and stay, until the user removes them. A thread looks for the files, because that can block for a long time.
+
+- All colours are derived from a few values: hue, saturation, background, highlights, vividness and two accents. 16 colours for tracks follow from them as well, and can be changed one by one.
+
+- An editor with the controls of Waveform, which changes the whole window at once. Four schemes come with the program.
+
+- The scheme is in the settings and is applied before the first frame. It can be saved to a file and loaded again.
+
+Acceptance criteria: nothing in the window has a colour of its own; text can be read with every position of the sliders; the default scheme looks as before; a scheme survives a restart and the way through a file; the settings of the audio device work the same in all places.
+
+Not in scope: several schemes of one's own in the list, colours for single tracks or projects, other fonts, sharing schemes online.
+
 
 
 Also planned next
@@ -841,3 +869,15 @@ As of M9b, in audio recording:
 - If the program crashes while recording, the file can be played up to the last second or so, but nothing refers to it.
 
 - Choosing another output ends the recording. There are no autosaved copies while recording.
+
+As of M11, in colours and on the Welcome page:
+
+- The scheme is for the whole program, and so are the colours for tracks. Projects do not know them.
+
+- There is one scheme of one's own in the settings. More of them have to be kept as files.
+
+- Between 49 and 50, the background jumps from dark to light. With a medium grey, neither white nor black text has enough contrast on all surfaces.
+
+- The title bar, the dialogs of the system and the windows of plugins do not follow the scheme, apart from dark or light in the title bar.
+
+- Settings with one of the new schemes cannot be read by 0.6.1 and older versions.

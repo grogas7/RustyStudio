@@ -102,7 +102,12 @@ commands.
 - **Whatever replaces the project** goes through `Projects::request` (`projects.rs`), which asks
   about unsaved changes first.
 - **Colours** come from `theme::colors()`, never from constants, so that every colour scheme
-  works.
+  works. All of them are derived from the values of a `Scheme` in `theme/derive.rs`. Read its documentation before
+  adding one. Text on a filled area gets its colour from `theme::text_on`.
+- **The settings of the audio device are one panel** (`device_panel.rs`) for the Welcome page, the settings and the
+  window at the top right. It keeps nothing of its own.
+- **Only the user removes recent projects.** Missing files are marked. `recent.rs` looks for them on a thread, because
+  a drive in the network can block for half a minute.
 
 The mixer (`rustystudio-core/src/mixer.rs`) renders all tracks, then all buses, and then the
 master. Sends copy a track's sound to buses after its fader. `mixer/model.rs` has buses, sends,

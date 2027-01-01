@@ -1,4 +1,4 @@
-# Known issues and limitations of 0.6.1
+# Known issues and limitations of 0.7.0
 
 What does not work, or not in the way you may expect. The [roadmap](ROADMAP.md) has what is planned for
 later. Please report anything else as an
@@ -41,6 +41,31 @@ later. Please report anything else as an
 - After a click on Cancel, a download that has stalled can take up to 30 seconds until its file is deleted.
 - Close other copies of RustyStudio before you install an update. Otherwise, Windows may ask to close them, or to
   restart the computer.
+
+## Welcome page and colours
+
+- **A colour scheme changes the whole window.** All of its colours follow from the scheme. These do not, because they are
+  not painted by RustyStudio, or have to stay as they are:
+  - the windows of plugins, and the frames around them
+  - the title bar of the window, which Windows paints. It is only dark or light, like the scheme
+  - the dialogs to open and save files
+  - the icon of the program
+  - the shadows of windows and menus, which are always black, and the rainbow in the picker for colours
+  - the hue of green and red. They have a meaning, so they only become brighter, darker or weaker
+- **The colours for tracks belong to the scheme**, not to the project. With another scheme, the same tracks look
+  different. A track cannot be given a colour of its own: it gets the next one of the 16.
+- **There is one scheme of your own.** Changing another preset or loading a file replaces it without asking. Save it
+  to a file first if you want to keep it.
+- **Scheme files are only on your computer.** RustyStudio does not copy them anywhere or keep a list of them, and the
+  program cannot be started by opening one. Load them in the editor.
+- Changes to the scheme cannot be undone. Choose the preset again to begin anew.
+- An accent can be chosen that can hardly be seen on the background, such as black on black. Everything else can
+  always be read.
+- Versions up to 0.6.1 cannot read the settings if the scheme is High Contrast or Custom, and start with the default
+  settings.
+- RustyStudio looks for the files of recent projects every few seconds while the list is visible. On a drive in the
+  network that is turned off, it can take half a minute until they are marked as missing. The rest goes on meanwhile.
+- The list has no dates, only how long ago a file was changed.
 
 ## Audio devices
 
