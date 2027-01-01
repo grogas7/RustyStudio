@@ -1,6 +1,6 @@
 //! The bar above the timeline: importing files, adding tracks, undo, snapping and zoom.
 
-use egui::{Button, Color32, ComboBox, Painter, Pos2, Role, Sense, Ui};
+use egui::{Button, ComboBox, Role, Sense, Ui};
 use egui::{Stroke, StrokeKind, WidgetInfo, vec2};
 use rustystudio_core::arrangement::SnapGrid;
 use rustystudio_core::edit::EditCommand;
@@ -8,7 +8,7 @@ use rustystudio_core::message::AudioCommand;
 
 use crate::action::Action;
 use crate::app::ViewState;
-use crate::icons;
+use crate::icons::{self, Icon};
 use crate::theme::colors;
 use crate::timeline::Zoom;
 
@@ -97,13 +97,7 @@ fn show_snap(ui: &mut Ui, view: &ViewState, commands: &mut Vec<AudioCommand>) {
     });
 }
 
-fn history_button(
-    ui: &mut Ui,
-    name: &str,
-    keys: &str,
-    icon: fn(&Painter, Pos2, f32, Color32),
-    enabled: bool,
-) -> bool {
+fn history_button(ui: &mut Ui, name: &str, keys: &str, icon: Icon, enabled: bool) -> bool {
     ui.add_enabled_ui(enabled, |ui| {
         let size = vec2(28.0, ui.spacing().interact_size.y);
         let (rect, response) = ui.allocate_exact_size(size, Sense::click());

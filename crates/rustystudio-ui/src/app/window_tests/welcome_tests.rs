@@ -1,4 +1,5 @@
-//! The page to begin with: the recent projects, and the settings of the audio device.
+//! The page to begin with: the recent projects, and the settings of the audio device. The colour scheme is in
+//! [`scheme_tests`](super::scheme_tests).
 
 use std::fs;
 

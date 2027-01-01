@@ -1,6 +1,8 @@
 //! Small widgets that several panels share.
 
-use egui::{Align2, FontId, Rect, Response, Role, Sense, Ui, WidgetInfo, pos2, vec2};
+use egui::{
+    Align2, Button, FontId, Rect, Response, RichText, Role, Sense, Ui, WidgetInfo, pos2, vec2,
+};
 
 use crate::theme::{colors, text_on};
 
@@ -151,6 +153,12 @@ impl<'a> Row<'a> {
             None => response,
         }
     }
+}
+
+/// A button that stands out, for what the user most likely wants.
+pub(crate) fn main_button(text: RichText) -> Button<'static> {
+    let fill = colors().highlight;
+    Button::new(text.color(text_on(fill))).fill(fill)
 }
 
 /// A thin line across the whole width.

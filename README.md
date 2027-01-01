@@ -106,8 +106,11 @@ The tab **Welcome** is the place to begin with:
   the list, but never its file.
 - **Audio Devices** has all settings of the audio device. They are the same as in **Settings**, **Audio Devices**, and as
   in the window behind the button at the top right.
+- **Colour Scheme** has a moon for Waveform Dark, a sun for Light, and a palette. The palette goes back to your own scheme,
+  if you have made one, and opens the [editor](#colour-schemes), which has more schemes to choose from. The outline shows
+  which of the three is in use.
 
-![The Welcome page with recent projects and the settings of the audio device](docs/images/welcome.png)
+![The Welcome page with recent projects, the settings of the audio device and the colour scheme](docs/images/welcome.png)
 
 The tab **Edit 1** has the timeline in the middle, a panel with common actions on the left, and
 the browser on the right. Both can be hidden in the View menu. Everything else is in the menus
@@ -134,8 +137,8 @@ and in the other tabs. Entries that are greyed out do not exist yet.
 ### Colour schemes
 
 **Settings**, **Appearance** has four schemes: Waveform Dark, Midnight Blue, Light and High Contrast. **Show editor…**
-next to them opens an editor like the one in Waveform, with the same controls. It can stay open while you work, and the
-whole window follows every change at once.
+next to them, or the palette on the Welcome page, opens an editor like the one in Waveform, with the same controls. It
+can stay open while you work, and the whole window follows every change at once.
 
 ![The editor for the colour scheme in front of the edit](docs/images/colours.png)
 

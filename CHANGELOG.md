@@ -11,6 +11,8 @@ no package for macOS yet.
 
 - **The Welcome page** has the recent projects, buttons for a new project, an existing one and the edit, and all
   settings of the audio device. The list shows when each project was last changed. Click one to open it.
+- **The colour scheme can be chosen on the Welcome page**: the moon is for a dark window, the sun for a light one, and the
+  palette opens the editor for your own colours.
 - **An editor for the colour scheme**, in **Settings**, **Appearance**, **Show editor…**. It has sliders for hue,
   saturation, background, highlights and vividness, two accent colours, and 16 colours for tracks. The whole window
   follows at once, and the scheme is there again after a restart.

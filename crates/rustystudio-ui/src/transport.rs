@@ -1,8 +1,8 @@
 //! The bar at the bottom: play or pause, record, stop, loop, tempo and position.
 
 use egui::{
-    Align2, Area, Color32, DragValue, FontId, Frame, Id, Label, Margin, Order, Painter, Pos2, Rect,
-    Response, RichText, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, vec2,
+    Align2, Area, Color32, DragValue, FontId, Frame, Id, Label, Margin, Order, Rect, Response,
+    RichText, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, vec2,
 };
 use rustystudio_core::arrangement::{
     Arrangement, MAX_BPM, MIN_BPM, TimeSelection, Track, samples_to_beats,
@@ -12,7 +12,7 @@ use rustystudio_core::message::AudioCommand;
 
 use crate::app::ViewState;
 use crate::editor::set_loop_range;
-use crate::icons;
+use crate::icons::{self, Icon};
 use crate::theme::{colors, text_on};
 
 pub(crate) const HEIGHT: f32 = 44.0;
@@ -35,8 +35,6 @@ const NO_DRIVER_INPUT: &str = "The ASIO driver has no audio input, see Settings 
 
 /// The place for how long the recording is, to the left of the buttons.
 const ELAPSED_WIDTH: f32 = 120.0;
-
-type Icon = fn(&Painter, Pos2, f32, Color32);
 
 /// Tells the user for a while what is missing for recording.
 #[derive(Default)]

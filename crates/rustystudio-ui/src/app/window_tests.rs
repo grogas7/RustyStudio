@@ -38,6 +38,8 @@ struct Window {
     time: f64,
     /// The texts of the last frame, with their places.
     texts: Vec<(String, Rect)>,
+    /// The colours of the same texts.
+    text_colors: Vec<Color32>,
     /// The filled rectangles of the last frame.
     fills: Vec<(Color32, Rect)>,
     /// The same for polygons, as far as they are visible.
@@ -75,6 +77,7 @@ impl Window {
             size: SIZE,
             time: 0.0,
             texts: Vec::new(),
+            text_colors: Vec::new(),
             fills: Vec::new(),
             polygons: Vec::new(),
             strokes: Vec::new(),
@@ -158,6 +161,7 @@ impl Window {
             }
         }
         self.texts.clear();
+        self.text_colors.clear();
         self.fills.clear();
         self.polygons.clear();
         self.strokes.clear();
@@ -168,6 +172,11 @@ impl Window {
                     let rect = text.visual_bounding_rect().intersect(shape.clip_rect);
                     if rect.is_positive() {
                         self.texts.push((text.galley.text().to_owned(), rect));
+                        let sections = &text.galley.job.sections;
+                        let own = sections.first().map(|section| section.format.color);
+                        let own = own.filter(|color| *color != Color32::PLACEHOLDER);
+                        let color = text.override_text_color.or(own);
+                        self.text_colors.push(color.unwrap_or(text.fallback_color));
                     }
                 }
                 Shape::Rect(rect) => {

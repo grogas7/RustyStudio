@@ -574,6 +574,8 @@ Scope:
 
 - The Welcome page has the recent projects, buttons for a new project, an existing one and the edit, and the settings of the audio device. These are the same panel as in the settings.
 
+- It also has a choice between a dark window, a light one and the editor for the colours.
+
 - The list of recent projects is in the settings as before. Files that are gone are marked and stay, until the user removes them. A thread looks for the files, because that can block for a long time.
 
 - All colours are derived from a few values: hue, saturation, background, highlights, vividness and two accents. 16 colours for tracks follow from them as well, and can be changed one by one.

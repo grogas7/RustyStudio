@@ -2,7 +2,8 @@
 
 use super::project_tests::TestFolder;
 use super::*;
-use crate::theme::{SWATCHES, Scheme, readable};
+use crate::scheme_editor::TILE_HEIGHT;
+use crate::theme::{SWATCHES, Scheme, readable, text_on};
 
 /// Where the sliders of the editor are, counted from the left end of their labels, and how long they are.
 const SLIDER: [f32; 2] = [210.0, 370.0];
@@ -48,6 +49,30 @@ impl Window {
     fn swatch(&self, index: usize) -> Pos2 {
         let width = ACCENT[1] / SWATCHES as f32;
         self.editor_row("Tracks") + vec2(ACCENT[0] + (index as f32 + 0.5) * width, 0.0)
+    }
+
+    /// Where the moon, the sun and the palette are on the Welcome page.
+    #[track_caller]
+    fn tiles(&self) -> [Pos2; 3] {
+        let strip = self.fills.iter().find(|(color, rect)| {
+            *color == colors().shell && (rect.height() - TILE_HEIGHT).abs() < 0.1
+        });
+        let strip = strip.expect("the page has it").1;
+        [1.0, 3.0, 5.0].map(|sixth| strip.lerp_inside(vec2(sixth / 6.0, 0.5)))
+    }
+
+    /// Which of them has an outline.
+    #[track_caller]
+    fn active_tile(&self) -> usize {
+        let outlines = self.strokes.iter().filter(|(color, rect)| {
+            *color == colors().accent && (rect.height() - TILE_HEIGHT).abs() < 0.1
+        });
+        let outlines: Vec<&Rect> = outlines.map(|(_, rect)| rect).collect();
+        let [outline] = outlines[..] else {
+            panic!("{outlines:?}");
+        };
+        let mut tiles = self.tiles().into_iter();
+        tiles.position(|tile| outline.contains(tile)).unwrap()
     }
 
     /// The colour of the largest area at a place.
@@ -246,6 +271,89 @@ fn presets_replace_everything_but_keep_the_own_scheme() {
     window.click("Show editor…");
     window.click("Show editor…");
     assert!(window.shows("Colour Scheme"));
+}
+
+#[test]
+fn the_welcome_page_has_the_moon_the_sun_and_the_palette() {
+    let mut window = Window::new();
+    window.click("Welcome");
+    let is_dark = |window: &Window| window.ctx.global_style().visuals.dark_mode;
+    let chosen = |window: &Window| window.app.view.settings.color_scheme;
+    let [moon, sun, palette] = window.tiles();
+    assert_eq!((window.active_tile(), is_dark(&window)), (0, true));
+    window.click_at(sun);
+    assert_eq!(chosen(&window), ColorScheme::Light);
+    assert_eq!((window.active_tile(), is_dark(&window)), (1, false));
+    // All of the page follows.
+    assert_eq!(window.fill_at(Pos2::new(4.0, 790.0)), colors().panel);
+    window.click_at(moon);
+    assert_eq!(chosen(&window), ColorScheme::WaveformDark);
+    assert_eq!((window.active_tile(), is_dark(&window)), (0, true));
+
+    // There is no own scheme yet. The editor begins with the one that is chosen.
+    window.click_at(palette);
+    assert!(window.app.shell.scheme_editor && window.shows("Colour Scheme"));
+    assert_eq!(
+        (window.active_tile(), window.scheme()),
+        (0, Scheme::default())
+    );
+    window.frame(Vec::new());
+    window.click_at(window.knob("Hue", SLIDER, 0.5));
+    let own = window.scheme();
+    assert!(own.hue.abs_diff(180) <= 1, "{}", own.hue);
+    assert_eq!(window.active_tile(), 2);
+    window.app.shell.scheme_editor = false;
+    window.frame(Vec::new());
+
+    // It is there again with another click.
+    window.click_at(sun);
+    assert_eq!(window.active_tile(), 1);
+    window.click_at(palette);
+    assert_eq!((window.active_tile(), window.scheme()), (2, own));
+    assert!(window.app.shell.scheme_editor);
+    window.app.shell.scheme_editor = false;
+
+    // The other presets are in the editor as well, so the palette does not replace them.
+    for preset in [ColorScheme::MidnightBlue, ColorScheme::HighContrast] {
+        window.app.view.settings.color_scheme = preset;
+        window.frame(Vec::new());
+        window.frame(Vec::new());
+        assert_eq!(window.active_tile(), 2);
+        window.click_at(palette);
+        assert_eq!(chosen(&window), preset);
+        window.app.shell.scheme_editor = false;
+        window.frame(Vec::new());
+    }
+    assert_eq!(window.app.view.settings.custom_scheme, Some(own));
+    assert!(window.commands.try_iter().next().is_none());
+}
+
+/// They have a fill of their own, which is dark in a light window as well.
+#[test]
+fn buttons_that_stand_out_can_be_read_in_every_scheme() {
+    let folder = TestFolder::new("scheme-buttons");
+    let mut window = Window::new();
+    window.is_open(Some(&folder.project("song")), true);
+    window.click("Welcome");
+    let color = |window: &Window, text: &str| {
+        let shown = window.texts.iter().zip(&window.text_colors);
+        let mut shown = shown.filter(|((shown, _), _)| shown == text);
+        *shown.next().unwrap_or_else(|| panic!("{text}")).1
+    };
+    for preset in ColorScheme::PRESETS {
+        window.app.view.settings.color_scheme = preset;
+        window.frame(Vec::new());
+        window.frame(Vec::new());
+        let expected = text_on(colors().highlight);
+        assert_eq!(color(&window, "Open Edit"), expected, "{preset:?}");
+        window.click("New Project");
+        // It has faded in by then.
+        for _ in 0..20 {
+            window.frame(Vec::new());
+        }
+        assert_eq!(color(&window, "Save"), expected, "{preset:?}");
+        window.click("Cancel");
+    }
 }
 
 #[test]

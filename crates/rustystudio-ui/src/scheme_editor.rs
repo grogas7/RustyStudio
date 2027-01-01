@@ -4,6 +4,8 @@
 //! The editor keeps nothing of its own. It changes the scheme in the [`Settings`], and the
 //! [`app`](crate::app) applies that before the next frame. As soon as anything of a preset is changed, the
 //! result is the user's own scheme.
+//!
+//! For the Welcome page, there is a [small panel](show_on_page) with the choice between dark, light and the editor.
 
 use egui::color_picker::{Alpha, color_picker_color32};
 use egui::{
@@ -13,10 +15,11 @@ use egui::{
 };
 
 use crate::action::Action;
+use crate::icons::{self, Icon};
 use crate::settings::Settings;
 use crate::theme::scheme::{MAX_HUE, MAX_PERCENT};
 use crate::theme::{self, ColorScheme, Hsv, SWATCHES, Scheme, colors, text_on};
-use crate::widgets::icon;
+use crate::widgets::{icon, section};
 
 const WIDTH: f32 = 580.0;
 const ROW_HEIGHT: f32 = 29.0;
@@ -26,6 +29,9 @@ const NUMBER_WIDTH: f32 = 80.0;
 const SLIDER_LEFT: f32 = FIELD_LEFT + NUMBER_WIDTH + 14.0;
 const KNOB_RADIUS: f32 = 6.0;
 const RAIL_HEIGHT: f32 = 5.0;
+/// The tiles on the Welcome page.
+pub(crate) const TILE_HEIGHT: f32 = 72.0;
+const TILE_ICON_RADIUS: f32 = 21.0;
 
 pub(crate) fn show(ui: &Ui, open: &mut bool, settings: &mut Settings, actions: &mut Vec<Action>) {
     Window::new("Colour Scheme")
@@ -82,6 +88,73 @@ pub(crate) fn show(ui: &Ui, open: &mut bool, settings: &mut Settings, actions: &
                 ui.ctx().request_repaint();
             }
         });
+}
+
+/// The choice between a dark scheme, a light one and the user's own, as a part of a page.
+pub(crate) fn show_on_page(ui: &mut Ui, settings: &mut Settings, actions: &mut Vec<Action>) {
+    section(ui, "Colour Scheme");
+    ui.add_space(8.0);
+    let size = vec2(ui.available_width(), TILE_HEIGHT);
+    let (strip, _) = ui.allocate_exact_size(size, Sense::hover());
+    ui.painter().rect_filled(strip, 6.0, colors().shell);
+    let (dark, light) = (ColorScheme::WaveformDark, ColorScheme::Light);
+    let current = settings.color_scheme;
+    let other = if [dark, light].contains(&current) {
+        "Opens the editor for your own colours. It has more schemes to choose from.".to_owned()
+    } else {
+        format!("{} is chosen. Click to open the editor.", current.label())
+    };
+    let tiles: [(_, _, Icon, _); 3] = [
+        (Some(dark), dark.label(), icons::moon, "A dark window"),
+        (Some(light), light.label(), icons::sun, "A bright window"),
+        (None, "Your Own Colours", icons::palette, &other),
+    ];
+    let width = strip.width() / tiles.len() as f32;
+    for (index, (preset, name, icon, hint)) in tiles.into_iter().enumerate() {
+        let left = strip.left() + index as f32 * width;
+        let tile = Rect::from_x_y_ranges(left..=left + width, strip.y_range());
+        // Everything that is neither of the first two is found in the editor.
+        let active = match preset {
+            Some(preset) => preset == current,
+            None => ![dark, light].contains(&current),
+        };
+        if !show_tile(ui, tile, name, icon, active, hint).clicked() {
+            continue;
+        }
+        if let Some(preset) = preset {
+            settings.color_scheme = preset;
+        } else {
+            if !active && settings.custom_scheme.is_some() {
+                settings.color_scheme = ColorScheme::Custom;
+            }
+            actions.push(Action::ShowSchemeEditor);
+        }
+        ui.ctx().request_repaint();
+    }
+}
+
+/// An icon to click, with an outline if it stands for what is chosen.
+fn show_tile(ui: &Ui, rect: Rect, name: &str, icon: Icon, active: bool, hint: &str) -> Response {
+    let id = ui.scope_id().with(("tile", name));
+    let response = ui.interact(rect, id, Sense::click());
+    response.widget_info(|| WidgetInfo::selected(Role::Button, true, active, name));
+    let colors = colors();
+    let painter = ui.painter();
+    let is_lit = response.hovered() || response.has_focus();
+    if is_lit {
+        painter.rect_filled(rect, 6.0, colors.raised);
+    }
+    if active {
+        let outline = Stroke::new(3.0, colors.accent);
+        painter.rect_stroke(rect, 6.0, outline, StrokeKind::Inside);
+    }
+    let color = if active || is_lit {
+        colors.strong_text
+    } else {
+        colors.weak_text
+    };
+    icon(painter, rect.center(), TILE_ICON_RADIUS, color);
+    response.on_hover_text(format!("{name}\n{hint}"))
 }
 
 /// The schemes to choose from. The user's own one is among them as soon as there is one.

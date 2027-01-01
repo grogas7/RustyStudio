@@ -21,6 +21,7 @@ use rustystudio_core::recovery::Recoverable;
 use crate::action::Action;
 use crate::recent::{RecentFiles, show_list};
 use crate::theme::colors;
+use crate::widgets::main_button;
 
 /// What the user wants to do instead of going on with the current project.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -351,11 +352,12 @@ pub(crate) fn ask(
         ui.horizontal(|ui| {
             let mut answer = None;
             for (index, name) in buttons.iter().enumerate() {
-                let mut button = Button::new(*name).min_size(vec2(90.0, 26.0));
-                if index == 0 {
-                    button = button.fill(colors().highlight);
-                }
-                if ui.add(button).clicked() {
+                let button = if index == 0 {
+                    main_button(RichText::new(*name))
+                } else {
+                    Button::new(*name)
+                };
+                if ui.add(button.min_size(vec2(90.0, 26.0))).clicked() {
                     answer = Some(Answer::Button(index));
                 }
             }

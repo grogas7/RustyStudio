@@ -1,7 +1,8 @@
 # Colour schemes
 
 A scheme is a handful of values. RustyStudio derives every colour of its window from them, so nothing is left
-behind when one of them changes. The editor is in **Settings**, **Appearance**, **Show editor…**.
+behind when one of them changes. The editor is in **Settings**, **Appearance**, **Show editor…**, and behind the
+palette on the Welcome page.
 
 ## What the values do
 

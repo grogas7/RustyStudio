@@ -1,5 +1,5 @@
-//! The page to begin with: a new project or a recent one, and the settings of the audio device, which are the
-//! [same](crate::device_panel) as everywhere else.
+//! The page to begin with: a new project or a recent one, the settings of the audio device, which are the
+//! [same](crate::device_panel) as everywhere else, and the colour scheme.
 
 use egui::{Align, Button, Frame, Layout, Margin, RichText, ScrollArea, Ui, vec2};
 use rustystudio_core::message::{AudioCommand, ProjectStatus};
@@ -8,16 +8,17 @@ use crate::action::Action;
 use crate::app::ViewState;
 use crate::device_panel;
 use crate::recent::{self, RecentFiles};
+use crate::scheme_editor;
 use crate::shell::Tab;
 use crate::theme::colors;
-use crate::widgets::section;
+use crate::widgets::{main_button, section};
 
 /// In wider windows, there is space on both sides.
 const MAX_WIDTH: f32 = 1240.0;
-/// What the settings of the device need.
-const DEVICE_WIDTH: f32 = 592.0;
+/// What the settings of the device need. Those of the colours are as wide.
+const SETTINGS_WIDTH: f32 = 592.0;
 const GAP: f32 = 28.0;
-/// Less than that for the list, and the settings of the device go below it.
+/// Less than that for the list, and the settings go below it.
 const MIN_LIST_WIDTH: f32 = 300.0;
 
 pub(crate) fn show(
@@ -40,7 +41,7 @@ pub(crate) fn show(
                 ui.spacing_mut().item_spacing.x = 8.0;
                 show_header(ui, status, actions);
                 ui.add_space(10.0);
-                let list_width = width - DEVICE_WIDTH - GAP;
+                let list_width = width - SETTINGS_WIDTH - GAP;
                 let is_wide = list_width >= MIN_LIST_WIDTH;
                 let column = |ui: &mut Ui, width: f32, contents: &mut dyn FnMut(&mut Ui)| {
                     ui.vertical(|ui| {
@@ -49,25 +50,26 @@ pub(crate) fn show(
                     });
                 };
                 let paths = view.settings.recent_projects.clone();
-                let mut projects = |ui: &mut Ui| {
+                let projects = |ui: &mut Ui, actions: &mut Vec<Action>| {
                     section(ui, "Recent Projects");
                     ui.add_space(6.0);
                     recent::show_list(ui, &paths, files, actions);
                 };
+                let mut settings = |ui: &mut Ui, actions: &mut Vec<Action>| {
+                    device_panel::show_on_page(ui, view, commands);
+                    ui.add_space(12.0);
+                    scheme_editor::show_on_page(ui, &mut view.settings, actions);
+                };
                 if is_wide {
                     ui.horizontal_top(|ui| {
-                        column(ui, list_width, &mut projects);
+                        column(ui, list_width, &mut |ui| projects(ui, actions));
                         ui.add_space(GAP - 8.0);
-                        column(ui, DEVICE_WIDTH - 8.0, &mut |ui| {
-                            device_panel::show_on_page(ui, view, commands);
-                        });
+                        column(ui, SETTINGS_WIDTH - 8.0, &mut |ui| settings(ui, actions));
                     });
                 } else {
-                    column(ui, width, &mut projects);
+                    column(ui, width, &mut |ui| projects(ui, actions));
                     ui.add_space(12.0);
-                    column(ui, width, &mut |ui| {
-                        device_panel::show_on_page(ui, view, commands);
-                    });
+                    column(ui, width, &mut |ui| settings(ui, actions));
                 }
                 ui.add_space(16.0);
             });
@@ -102,11 +104,12 @@ fn show_header(ui: &mut Ui, status: &ProjectStatus, actions: &mut Vec<Action>) {
                     ("Open Edit", Action::OpenTab(Tab::Edit)),
                 ] {
                     let text = RichText::new(name).size(14.0);
-                    let mut button = Button::new(text).min_size(vec2(128.0, 32.0));
-                    if matches!(action, Action::OpenTab(_)) {
-                        button = button.fill(colors().highlight);
-                    }
-                    if ui.add(button).clicked() {
+                    let button = if matches!(action, Action::OpenTab(_)) {
+                        main_button(text)
+                    } else {
+                        Button::new(text)
+                    };
+                    if ui.add(button.min_size(vec2(128.0, 32.0))).clicked() {
                         actions.push(action);
                     }
                 }
