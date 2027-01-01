@@ -1,8 +1,8 @@
-# TrackRust
+# RustyStudio
 
 [![License: GPL v3 or later](https://img.shields.io/badge/License-GPLv3%2B-blue.svg)](LICENSE)
 
-TrackRust is a free digital audio workstation (DAW) for Windows, written from scratch in Rust. There
+RustyStudio is a free digital audio workstation (DAW) for Windows, written from scratch in Rust. There
 is no package for macOS yet. It arranges audio and MIDI clips on a timeline, mixes them with
 effect plugins, buses and automation, records microphones and keyboards, and plays notes with a
 synthesizer and a sampler of its own, or with instrument plugins.
@@ -18,39 +18,52 @@ synthesizer and a sampler of its own, or with instrument plugins.
   master
 - **Automation** of gain, pan and sends, and of the parameters of plugins and instruments
 - **Effect and instrument plugins** in the CLAP and VST3 formats, with their own windows
-- **TrackRust Synth**: four waveforms, an envelope, and a low-pass filter
+- **RustyStudio Synth**: four waveforms, an envelope, and a low-pass filter
 - **Sampler**: plays a WAV file at the pitch of the notes
 - **Low latency**: ASIO and WASAPI, with a choice of outputs
 - **Projects** with all settings, a copy that is saved in the background, and recovery after a crash
 - **Updates** from within the program
 
-This is version 0.5.0, an early one. Please read [what it cannot do yet](#known-limitations).
+This is version 0.6.0, an early one. Until version 0.5.0 it was called TrackRust, see
+[Coming from TrackRust](#coming-from-trackrust). Please read [what it cannot do yet](#known-limitations).
 
 ## Install
 
 The installer for Windows is available now, from the
-[releases](https://github.com/grogas7/TrackRust/releases). It is not signed with a certificate, because
+[releases](https://github.com/grogas7/RustyStudio/releases). It is not signed with a certificate, because
 those cost money every year, so Windows warns you about it once. `SHA256SUMS.txt` has its checksum.
 
 ### Windows
 
 Windows 10 or 11, 64 bit.
 
-1. Open `TrackRust-0.5.0-windows-x64.msi`. If "Windows protected your PC" appears, click **More info**
+1. Open `RustyStudio-0.6.0-windows-x64.msi`. If "Windows protected your PC" appears, click **More info**
    and then **Run anyway**.
-2. Follow the installer. It asks for the permission of an administrator, because TrackRust is
+2. Follow the installer. It asks for the permission of an administrator, because RustyStudio is
    installed for all users.
-3. Start **TrackRust** from the Start menu.
+3. Start **RustyStudio** from the Start menu.
 
-TrackRust plays through ASIO if your computer has an ASIO driver, and through WASAPI otherwise. For
+RustyStudio plays through ASIO if your computer has an ASIO driver, and through WASAPI otherwise. For
 low latency, install the driver of your audio interface, or a general one such as ASIO4ALL. The button
 at the top right of the window switches between them, chooses the output, and changes the size of the
 buffer.
 
-Later versions can be installed [from within TrackRust](#updates).
+Later versions can be installed [from within RustyStudio](#updates).
 
-To remove TrackRust, use **Settings**, **Apps** in Windows. Your settings stay in
-`%APPDATA%\TrackRust`.
+To remove RustyStudio, use **Settings**, **Apps** in Windows. Your settings stay in
+`%APPDATA%\RustyStudio`.
+
+### Coming from TrackRust
+
+RustyStudio is the new name of TrackRust. It starts afresh, and takes nothing over:
+
+- **Install it by hand.** TrackRust 0.5.0 cannot update itself to RustyStudio, because it looks for an installer with
+  the old name. The installer of RustyStudio removes TrackRust.
+- **Projects of TrackRust are not supported.** They end in `.trackrust`, and RustyStudio only opens `.rustudio`.
+- **Settings are not taken over.** Choose your audio device and the rest again. RustyStudio also looks for your plugins
+  once more.
+- **Nothing of yours is deleted.** The old folder `%APPDATA%\TrackRust` stays. It also has the recordings of projects
+  that were never saved, so have a look before you delete it.
 
 ### macOS
 
@@ -64,17 +77,17 @@ then, see [Build from source](#macos-future-and-untested).
    shown in the settings of the device, at the top right.
 2. **Play.** Press Space, or the button with the triangle at the bottom. Drag clips to move them, and their edges to trim them. S splits the clip
    under the pointer, and Ctrl+Z takes everything back.
-3. **Add some notes.** Select another track and press G. This adds a MIDI clip with the TrackRust
+3. **Add some notes.** Select another track and press G. This adds a MIDI clip with the RustyStudio
    Synth, and opens the piano roll. Double-click in the grid to add notes. The field with the ♪ in
    the row of the track opens the synthesizer. There you can also choose the **Sampler** and load a
    WAV file, such as a drum or a voice, or one of your instrument plugins.
 4. **Load a plugin.** Select a track and double-click a plugin in the browser on the right. Effects and
-   instruments go to their own places on the track. At the first start, TrackRust looks for your plugins,
+   instruments go to their own places on the track. At the first start, RustyStudio looks for your plugins,
    which can take a minute. Click the name of the effect in the row of the track to open its window, and
    press V for its parameters.
 5. **Mix.** Press M for the mixer. **+ Bus** adds a bus, for example for a reverb, and **+ Send** in
    the strip of a track sends its sound there.
-6. **Save the project** with Ctrl+S, as a `.trackrust` file. Keep the WAV files in the same folder, and
+6. **Save the project** with Ctrl+S, as a `.rustudio` file. Keep the WAV files in the same folder, and
    you can move all of it together.
 
 ## Guide
@@ -91,7 +104,7 @@ and in the other tabs. Entries that are greyed out do not exist yet.
   plugins takes its place.
 - The button at the top right opens the settings of the audio device. The **output device** can be
   changed while playing. It needs the same sample rate as the clips. If it is missing at the next
-  start, TrackRust says so and plays through the default one.
+  start, RustyStudio says so and plays through the default one.
 - **Settings** has three colour schemes, options for clips and tracks, and more. They are saved at
   once, for all projects. Playback goes on while another tab is open.
 - The **Master** row above the tracks has the gain, the levels and the limiter of the sum of
@@ -198,7 +211,7 @@ mixer. Their lanes are below all tracks.
 - **Insert new MIDI clip** in the panel on the left, or G, adds a clip of four bars to the
   selected track, at the playhead, and opens its notes in the MIDI editor below the timeline. A
   double click on a MIDI clip opens them again.
-- The track needs an instrument to be heard, which a new clip brings along: the **TrackRust Synth**.
+- The track needs an instrument to be heard, which a new clip brings along: the **RustyStudio Synth**.
   Its sound goes through the track's effects, fader and sends, like that of a WAV file.
 - The field with the ♪ in the row of the track and in the mixer opens the window of the instrument,
   or offers a choice if there is none. Every track has its own window. Another choice of the instrument
@@ -222,7 +235,7 @@ mixer. Their lanes are below all tracks.
 stays stereo. Keep the file in the folder of the project, and it moves along with it. If it is missing, the
 track is silent and the window says so.
 
-**Instrument plugins** are in the same list, below the instruments of TrackRust, and in the browser in the
+**Instrument plugins** are in the same list, below the instruments of RustyStudio, and in the browser in the
 group **Instruments**. The window of the instrument has all parameters with a slider and an **A** for
 automation, and **Editor** opens the plugin's own window, for example to choose a preset. Everything about
 the plugin is saved with the project. **Remove instrument** unloads it.
@@ -251,11 +264,11 @@ changing the tempo ends it.
 
 The recording becomes a clip on every track that was armed for audio when it began, together with one for
 every track that has recorded notes. Ctrl+Z removes all of them at once. The WAV file stays: in the folder
-`Recordings` next to the project, or in `%APPDATA%\TrackRust\recordings` if the project has never been
+`Recordings` next to the project, or in `%APPDATA%\RustyStudio\recordings` if the project has never been
 saved. So save it first to have everything in one place: recordings are not copied when the project is saved
 later, or somewhere else.
 
-**If recordings are late.** What you play arrives later than it was meant to. TrackRust leaves out as much at
+**If recordings are late.** What you play arrives later than it was meant to. RustyStudio leaves out as much at
 the beginning of a recording as **Input latency compensation** says in **Settings**, **Audio Devices**. *Auto*
 only estimates the latency of the buffers, one of the input and one of the output, which is about 20 ms on our
 computer. USB headsets and the shared mode of WASAPI can add about 70 to 80 ms more, which they do not report.
@@ -268,13 +281,13 @@ reserve, because there would be gaps in the sound without it. It adds about 10 m
 
 ### Plugins
 
-TrackRust looks for CLAP and VST3 plugins in the usual folders of the system, and also in the folders of
+RustyStudio looks for CLAP and VST3 plugins in the usual folders of the system, and also in the folders of
 the environment variables `CLAP_PATH` and `VST3_PATH`. It can use effects with one mono or stereo input
 and output, and instruments with one such output. What this section says is about effects. See
 [above](#midi-and-instruments) for instruments.
 
 It does so when it starts for the first time, and remembers the result in
-`%APPDATA%\TrackRust\plugins.ron`. After installing or updating plugins, press **Rescan** in the browser.
+`%APPDATA%\RustyStudio\plugins.ron`. After installing or updating plugins, press **Rescan** in the browser.
 Plugins that have been removed from the computer disappear from the list by themselves.
 
 - Double-click a plugin in the browser to add it to the selected track or bus, or click the empty field of
@@ -288,20 +301,20 @@ Plugins that have been removed from the computer disappear from the list by them
   of this can be undone.
 - V shows the panel **Plugins** with a card for every plugin in use. Click a card to select its track
   or bus and see its parameters, with a slider and an **A** for automation each.
-- The windows of several plugins can be open at once, and stay in front of TrackRust. The bar **Open
+- The windows of several plugins can be open at once, and stay in front of RustyStudio. The bar **Open
   plugins** above the transport has an entry for each of them: click it to bring the window to the front, or
   its **X** to close the window. The plugin stays loaded.
-- Each card has the delay of the plugin, and the total together with the audio device. TrackRust shows
+- Each card has the delay of the plugin, and the total together with the audio device. RustyStudio shows
   this delay, but does not make up for it: a track with such a plugin is heard later than others.
 
 Each file is scanned in a process of its own, so a plugin that crashes or hangs only ends up in
 the list of skipped plugins, in **Settings**, **Plugins**. That protects the scan only: a plugin that
-is loaded runs inside TrackRust, and takes it down if it crashes.
+is loaded runs inside RustyStudio, and takes it down if it crashes.
 
 ### Projects
 
 The **File** menu and the tab **Projects** open, save and create projects. A project file ends in
-`.trackrust`. It is a text file that contains everything but the audio, to which it only refers.
+`.rustudio`. It is a text file that contains everything but the audio, to which it only refers.
 
 - A star in the title of the window means that there are changes that have not been saved. Quitting,
   or opening something else, asks what to do with them.
@@ -313,33 +326,33 @@ The **File** menu and the tab **Projects** open, save and create projects. A pro
 - Plugins stop for a moment while their settings are saved. That can be heard during playback, also
   when a copy is made in the background.
 
-Two minutes after a change, TrackRust saves a copy in a folder of its own, and never touches the
+Two minutes after a change, RustyStudio saves a copy in a folder of its own, and never touches the
 project itself. After a crash, it offers this copy when it starts. The time can be changed in
 **Settings**, **General**, and **File Locations** shows the folders.
 
 ### Updates
 
-When TrackRust starts, it asks GitHub for the latest [release](https://github.com/grogas7/TrackRust/releases), at
+When RustyStudio starts, it asks GitHub for the latest [release](https://github.com/grogas7/RustyStudio/releases), at
 most once a day. This happens in the background. Without an internet connection, nothing happens at all. If there
-is a newer version, TrackRust tells you what is new:
+is a newer version, RustyStudio tells you what is new:
 
 - **Update now** downloads the installer for Windows. You can cancel that at any time.
 - **Skip this version** never mentions this version again.
 - **Remind me later** asks again the next day.
 
-After the download, TrackRust compares the checksum of the installer with the one in `SHA256SUMS.txt` of the
-release. If it is not the same, the installer is deleted. If a release has no such file, TrackRust says that the
+After the download, RustyStudio compares the checksum of the installer with the one in `SHA256SUMS.txt` of the
+release. If it is not the same, the installer is deleted. If a release has no such file, RustyStudio says that the
 installer could not be verified, and leaves the decision to you.
 
 Then it asks whether to continue. If the project has unsaved changes, you can save it first. **Installing needs the
-rights of an administrator**, so Windows asks for the permission. It names an unknown publisher, because TrackRust
-is not signed. If you say no, nothing changes. Otherwise TrackRust closes, the new version is installed, and it
+rights of an administrator**, so Windows asks for the permission. It names an unknown publisher, because RustyStudio
+is not signed. If you say no, nothing changes. Otherwise RustyStudio closes, the new version is installed, and it
 starts by itself. If something goes wrong, the old version starts again and says what has happened.
 
 You can also use **Check for Updates…** in the Help menu, or **Check now** in **Settings**, **General**. The check at
-the start can be turned off there. Installers are kept in `%APPDATA%\TrackRust\updates`, but only the latest one.
+the start can be turned off there. Installers are kept in `%APPDATA%\RustyStudio\updates`, but only the latest one.
 
-A copy of TrackRust that was never installed, such as one that you have built yourself, can do this too. The update
+A copy of RustyStudio that was never installed, such as one that you have built yourself, can do this too. The update
 is installed like any other, and the copy stays as it is.
 
 ## Known limitations
@@ -356,12 +369,12 @@ The most important ones:
 - Instruments only get notes with their velocity: no pitch bend, no sustain pedal and no other controllers.
 - The Sampler has a single sample for all notes, without a loop.
 - A track or bus can have at most 8 effect plugins.
-- A plugin that crashes takes TrackRust down with it.
+- A plugin that crashes takes RustyStudio down with it.
 - The delay of plugins is shown, but not compensated.
 - VST3 plugins and the windows of plugins need Windows.
 - Changes in the mixer cannot be undone.
 - Automation is drawn by hand. The movements of faders are not recorded.
-- Updates can only be installed on Windows, and there is no way back to the old version from within TrackRust.
+- Updates can only be installed on Windows, and there is no way back to the old version from within RustyStudio.
 
 [Known issues](docs/KNOWN_ISSUES.md) has all of them, the [roadmap](docs/ROADMAP.md) what is planned,
 and the [changelog](CHANGELOG.md) what has changed.
@@ -374,11 +387,11 @@ Requires [Rust](https://rustup.rs) 1.95 or newer, and Visual Studio's C++ tools.
 cargo build --workspace
 cargo test --workspace
 cargo run --release                   # opens the window with a new project
-cargo run --release -- song.trackrust # opens a project
+cargo run --release -- song.rustudio # opens a project
 cargo run --release -- file.wav       # puts a WAV file on the first track
 ```
 
-Started with `cargo run`, TrackRust also looks for plugins in the folders `third_party/clap` and
+Started with `cargo run`, RustyStudio also looks for plugins in the folders `third_party/clap` and
 `third_party/vst3`, see `.cargo/config.toml`. Git ignores them. They are for trying out plugins without
 installing them. The hosting of instruments was tested with [Dexed](https://github.com/asb2m10/dexed) 1.1.1,
 a free synthesizer in both formats, whose files `Dexed.clap` and `Dexed.vst3` can simply be put there.
@@ -407,9 +420,9 @@ plugins do not work there, and shortcuts use Cmd in place of Ctrl.
 `scripts/package-macos.sh` is meant to build the future package, and has never run. That package will not
 be signed either, so macOS will refuse to open it at first:
 
-- **Up to macOS 14**: right-click TrackRust in Applications, choose **Open**, and then **Open** again.
+- **Up to macOS 14**: right-click RustyStudio in Applications, choose **Open**, and then **Open** again.
 - **macOS 15 and newer**: try to open it once. Then go to **System Settings**, **Privacy & Security**,
-  scroll down to the message about TrackRust, and click **Open Anyway**.
+  scroll down to the message about RustyStudio, and click **Open Anyway**.
 
 ### For developers
 
@@ -419,14 +432,14 @@ be signed either, so macOS will refuse to open it at first:
 
 ## License
 
-TrackRust is free software: you can redistribute it and modify it under the terms of the
+RustyStudio is free software: you can redistribute it and modify it under the terms of the
 [GNU General Public License](LICENSE), version 3 or any later version.
 
 The packages for Windows contain code of the **ASIO SDK** by Steinberg, which is used under its GPLv3
 option. As a whole, they are therefore distributed under version 3 of the license. The SDK itself is
 not part of this repository. ASIO and VST are trademarks of Steinberg Media Technologies GmbH.
 
-TrackRust would not exist without [egui](https://github.com/emilk/egui),
+RustyStudio would not exist without [egui](https://github.com/emilk/egui),
 [cpal](https://github.com/RustAudio/cpal), [clack](https://github.com/prokopyl/clack),
 [vst3](https://github.com/coupler-rs/vst3-rs), and many others. The packages contain a list of all of
 them with their licenses.

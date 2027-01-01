@@ -1,6 +1,32 @@
 # Changelog
 
-What has changed in each version of TrackRust, for its users.
+What has changed in each version of RustyStudio, for its users. Until version 0.5.0, it was called TrackRust.
+
+## 0.6.0 (2027-01-01)
+
+TrackRust is now called RustyStudio. It works as before, but starts afresh: it does not take over anything from
+TrackRust. There is an installer for Windows, but no package for macOS yet.
+
+### Changed
+
+- **New name.** The program, its windows, the Start menu and the installer are called RustyStudio. The TrackRust Synth
+  is the RustyStudio Synth.
+- **Project files end with `.rustudio`.** Projects of TrackRust (`.trackrust`) are not supported.
+- **New folder for settings**, autosaved copies, recordings and the list of plugins: `%APPDATA%\RustyStudio`. Settings
+  of TrackRust are not taken over, and plugins are looked for once more.
+- The program is installed to `C:\Program Files\RustyStudio`.
+
+### What to know before you start
+
+- **Install this version by hand.** TrackRust 0.5.0 finds no installer for it, because that has a new name. From this
+  version on, updates from within the program work again.
+- **The installer removes TrackRust**, but none of your files. Projects and recordings stay where they are, and so does
+  the old folder `%APPDATA%\TrackRust`. Have a look before you delete it: it has the recordings of projects that were
+  never saved.
+- To finish a song in TrackRust, do that before you install RustyStudio.
+
+The full list is in
+[Known issues](https://github.com/grogas7/RustyStudio/blob/main/docs/KNOWN_ISSUES.md).
 
 ## 0.5.0 (2026-12-31)
 
@@ -28,7 +54,7 @@ package for macOS yet.
 - Updates always go to the usual folder, `C:\Program Files\TrackRust`, also if you chose another one before.
 
 The full list is in
-[Known issues](https://github.com/grogas7/TrackRust/blob/main/docs/KNOWN_ISSUES.md).
+[Known issues](https://github.com/grogas7/RustyStudio/blob/main/docs/KNOWN_ISSUES.md).
 
 ## 0.4.0 (2026-12-31)
 
@@ -83,7 +109,7 @@ an installer for Windows, but no package for macOS yet.
 - "Arm or disarm all inputs" (Alt+R) arms all tracks with audio as well, and all of them play the input then.
 
 The full list is in
-[Known issues](https://github.com/grogas7/TrackRust/blob/main/docs/KNOWN_ISSUES.md).
+[Known issues](https://github.com/grogas7/RustyStudio/blob/main/docs/KNOWN_ISSUES.md).
 
 ## 0.3.0 (2026-12-31)
 
@@ -125,7 +151,7 @@ but no package for macOS yet.
 - TrackRust 0.2.0 and older cannot open projects with a Sampler or an instrument plugin.
 
 The full list is in
-[Known issues](https://github.com/grogas7/TrackRust/blob/main/docs/KNOWN_ISSUES.md).
+[Known issues](https://github.com/grogas7/RustyStudio/blob/main/docs/KNOWN_ISSUES.md).
 
 ## 0.2.0 (2026-12-30)
 
@@ -176,7 +202,7 @@ installer for Windows, but no package for macOS yet.
   not copied when the project is saved somewhere else.
 
 The full list is in
-[Known issues](https://github.com/grogas7/TrackRust/blob/main/docs/KNOWN_ISSUES.md).
+[Known issues](https://github.com/grogas7/RustyStudio/blob/main/docs/KNOWN_ISSUES.md).
 
 ## 0.1.1 (2026-12-30)
 
@@ -236,7 +262,7 @@ This version covers the milestones M0 to M8 of the roadmap.
   sample rate of your audio device.
 - A plugin that crashes takes TrackRust down with it.
 - The installer is not signed, so Windows warns about it. The
-  [README](https://github.com/grogas7/TrackRust#install) tells how to go on.
+  [README](https://github.com/grogas7/RustyStudio#install) tells how to go on.
 
 The full list is in
-[Known issues](https://github.com/grogas7/TrackRust/blob/main/docs/KNOWN_ISSUES.md).
+[Known issues](https://github.com/grogas7/RustyStudio/blob/main/docs/KNOWN_ISSUES.md).

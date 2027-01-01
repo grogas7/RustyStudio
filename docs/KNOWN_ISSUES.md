@@ -1,8 +1,8 @@
-# Known issues and limitations of 0.5.0
+# Known issues and limitations of 0.6.0
 
 What does not work, or not in the way you may expect. The [roadmap](ROADMAP.md) has what is planned for
 later. Please report anything else as an
-[issue](https://github.com/grogas7/TrackRust/issues).
+[issue](https://github.com/grogas7/RustyStudio/issues).
 
 ## Installation
 
@@ -12,29 +12,34 @@ later. Please report anything else as an
   machines with macOS for it. The program compiles there and its automatic tests have passed, but nobody
   has used it on a real Mac.
 - There are no packages for Linux.
+- **Nothing is taken over from TrackRust**, as the program was called until 0.5.0: no settings, no projects
+  (`.trackrust`) and no autosaved copies. Its folder `%APPDATA%\TrackRust` stays on the disk, and the installer only
+  removes the old program.
 
 ## Updates
 
-- **Updates can only be installed on Windows.** Elsewhere, TrackRust says that there is a newer version, but has
+- **TrackRust 0.5.0 cannot update itself to RustyStudio.** It looks for an installer with the old name, and says that
+  there is none for this system. Install RustyStudio by hand, which removes TrackRust.
+- **Updates can only be installed on Windows.** Elsewhere, RustyStudio says that there is a newer version, but has
   no installer for it: macOS packaging still pending.
-- **Installing needs the rights of an administrator**, because TrackRust is installed for all users. Windows names
-  an unknown publisher, because TrackRust is not signed.
-- **An update needs a restart of TrackRust**, because Windows cannot replace a program that is running. TrackRust
+- **Installing needs the rights of an administrator**, because RustyStudio is installed for all users. Windows names
+  an unknown publisher, because RustyStudio is not signed.
+- **An update needs a restart of RustyStudio**, because Windows cannot replace a program that is running. RustyStudio
   closes, and starts again after the installation.
-- **There is no way back to the old version from within TrackRust.** Remove the new one in the settings of Windows and
+- **There is no way back to the old version from within RustyStudio.** Remove the new one in the settings of Windows and
   install the old one by hand. Projects that were saved with the new version may not open in the old one.
-- **The checksum can only be verified if the release has `SHA256SUMS.txt`.** Without it, TrackRust says so and lets
+- **The checksum can only be verified if the release has `SHA256SUMS.txt`.** Without it, RustyStudio says so and lets
   you decide. The checksum comes from the same place as the installer, so it finds damaged downloads, but would
   not help if somebody took over the releases themselves.
-- **GitHub answers 60 requests per hour for each network.** So TrackRust only asks by itself if the last answer is
+- **GitHub answers 60 requests per hour for each network.** So RustyStudio only asks by itself if the last answer is
   older than 24 hours. "Check now" always asks, and says so if there were too many requests. This also means that
   a new version, or a reminder, can take a day to appear.
 - **Pre-releases are ignored**, such as 1.0.0-beta.1.
-- **Updates go to the usual folder** (`C:\Program Files\TrackRust`), even if TrackRust was installed in another one.
+- **Updates go to the usual folder** (`C:\Program Files\RustyStudio`), even if RustyStudio was installed in another one.
   That one is removed then. Shortcuts that you have made yourself may not work any more.
-- If a plugin keeps TrackRust from closing for more than two minutes, the update is not installed.
+- If a plugin keeps RustyStudio from closing for more than two minutes, the update is not installed.
 - After a click on Cancel, a download that has stalled can take up to 30 seconds until its file is deleted.
-- Close other copies of TrackRust before you install an update. Otherwise, Windows may ask to close them, or to
+- Close other copies of RustyStudio before you install an update. Otherwise, Windows may ask to close them, or to
   restart the computer.
 
 ## Audio devices
@@ -42,12 +47,12 @@ later. Please report anything else as an
 - Another output can only be chosen if it has the sample rate of the clips.
 - If the output is unplugged while playing, choose another one, or the same one again when it is back
   (only tested with a simulated device).
-- ASIO drivers can be changed while TrackRust runs, but this was only tested with one driver, because there
-  was no second one. If a driver refuses, TrackRust keeps the old one and says so. Which device a general
+- ASIO drivers can be changed while RustyStudio runs, but this was only tested with one driver, because there
+  was no second one. If a driver refuses, RustyStudio keeps the old one and says so. Which device a general
   driver such as ASIO4ALL uses is set in its own control panel.
 - **ASIO** needs the driver of your audio interface, or a general one such as ASIO4ALL. Without one,
-  TrackRust uses WASAPI, where Windows fixes the buffer at about 10 ms.
-- Changes in the control panel of an ASIO driver may need a restart of TrackRust. Requests of the
+  RustyStudio uses WASAPI, where Windows fixes the buffer at about 10 ms.
+- Changes in the control panel of an ASIO driver may need a restart of RustyStudio. Requests of the
   driver to be reset are ignored.
 - **There is no resampling.** Files must have the sample rate of the device to be imported. The rate
   cannot be changed while there are clips, and a project does not change it either. If a project is
@@ -55,12 +60,12 @@ later. Please report anything else as an
 - The latency at the top right does not include the latency of plugins. The panel with the plugins shows
   both.
 - The libraries for ASIO and for audio devices take two brief locks of their own around every audio
-  callback. TrackRust itself takes none.
+  callback. RustyStudio itself takes none.
 
 ## Audio input
 
 - **The input must have the sample rate of the output.** On Windows, both are set in the settings for sound.
-  There is no resampling, so TrackRust refuses other inputs and says why.
+  There is no resampling, so RustyStudio refuses other inputs and says why.
 - **Use the same device for input and output if you can.** Different devices have different clocks. As
   nothing makes up for that, there may be a click every now and then, also in recordings. The meter in the
   settings tells how many samples were missing or dropped.
@@ -95,21 +100,21 @@ later. Please report anything else as an
   armed and disarmed at any time.
 - **Undo leaves the WAV file on the disk**, and so does deleting the clip. Nothing ever cleans up the folders
   with recordings.
-- **Recordings of a project that was never saved stay in a folder of TrackRust**
-  (`%APPDATA%\TrackRust\recordings`), also when the project is saved later. They are not copied, and neither are
+- **Recordings of a project that was never saved stay in a folder of RustyStudio**
+  (`%APPDATA%\RustyStudio\recordings`), also when the project is saved later. They are not copied, and neither are
   others when a project is saved somewhere else.
-- Files have the sample rate at which TrackRust runs, which is that of the output. With an output that has
+- Files have the sample rate at which RustyStudio runs, which is that of the output. With an output that has
   another one, their clips are silent, like all others.
 - A recording is kept in memory as well, which takes about 11 MB per minute at 48 kHz. A single file can be up to
   4 GB, which is six hours.
-- If TrackRust crashes while recording, the file is there up to the last second or so, but no clip refers to it.
+- If RustyStudio crashes while recording, the file is there up to the last second or so, but no clip refers to it.
 - Choosing another output ends the recording.
 - Recording audio and MIDI at the same time, and unplugging a microphone while recording, were only tested
   with simulated devices.
 
 ## Plugins
 
-- **A plugin that crashes takes TrackRust down with it.** Only the scan runs in processes of its own.
+- **A plugin that crashes takes RustyStudio down with it.** Only the scan runs in processes of its own.
 - **VST3 plugins and the windows of plugins need Windows.** Elsewhere there are CLAP plugins, with
   sliders for their parameters.
 - Only effects with one mono or stereo input and output, and instruments with one such output. All others
@@ -122,14 +127,14 @@ later. Please report anything else as an
 - An effect cannot be moved to another track or bus.
 - **The latency of plugins is shown, but not compensated.** A track or bus with a plugin that delays the
   sound is heard later than others. What is shown is what the plugin says. Some do not say anything, and
-  some only change it after a restart, which TrackRust does not do.
+  some only change it after a restart, which RustyStudio does not do.
 - Loading some plugins blocks the window for a few seconds, such as AmpliTube 5. The first block of
   audio of AmpliTube 5 takes about 3 ms, so loading it during playback can be heard as a click with
   small buffers.
 - AmpliTube 5 needs several hundred MB for each track, and gives them back late. See
   [PERFORMANCE.md](PERFORMANCE.md).
-- Dragging the window of a plugin may block TrackRust until it is let go (not tested).
-- The windows of plugins stay in front of TrackRust, so they can cover parts of it. Move, minimize or close
+- Dragging the window of a plugin may block RustyStudio until it is let go (not tested).
+- The windows of plugins stay in front of RustyStudio, so they can cover parts of it. Move, minimize or close
   them. They only make way for a question, such as whether to save.
 - New plugins only appear after **Rescan**. So do plugins that were updated, if they contain others now.
 - Whether a VST3 plugin has a window of its own only turns out when it is to be opened. Without one, its
@@ -155,14 +160,12 @@ later. Please report anything else as an
   tempo, uses its own.
 - Automation changes the parameters once per block of audio, like those of effects.
 - Choosing, loading and removing an instrument cannot be undone, and neither can its parameters.
-- **A plugin that crashes takes TrackRust down with it**, like effects.
+- **A plugin that crashes takes RustyStudio down with it**, like effects.
 - If a plugin is missing when a project is opened, its track is silent and has no instrument any more.
   Saving the project like that loses the settings and the automation of the instrument.
-- If another version of a plugin has other parameters, TrackRust finds them by their IDs. If an ID is gone,
+- If another version of a plugin has other parameters, RustyStudio finds them by their IDs. If an ID is gone,
   the parameter in the same place takes over the automation, with a warning.
 - Only tested with Dexed 1.1.1, as CLAP and VST3, and not with a real keyboard.
-- TrackRust 0.2.0 and older cannot open projects with a Sampler or an instrument plugin. They say that the
-  project is damaged.
 
 ## Editing and undo
 
@@ -208,7 +211,7 @@ later. Please report anything else as an
   so on all tracks.
 - A note that begins before the playhead is not heard when playback starts in the middle of it.
 - Only one of the MIDI editor and the mixer is visible at a time.
-- The TrackRust Synth has 16 voices with one oscillator each, a filter without an envelope of its own, and
+- The RustyStudio Synth has 16 voices with one oscillator each, a filter without an envelope of its own, and
   no presets.
 - **The Sampler has one sample for all notes, and no loop.** A note that is longer than the sample is silent
   in the end. It has 16 voices as well.
@@ -220,8 +223,7 @@ later. Please report anything else as an
 
 ## Projects
 
-- **TrackRust 0.3.0 and older cannot open projects that were saved with 0.4.0 or newer**, and say so. The other way round
-  works.
+- **Projects of TrackRust (`.trackrust`) are not supported**, and the dialogs do not show them.
 - Audio files are not copied into the project, which only refers to them. A missing file cannot be
   replaced: its clips stay, silent and with a red outline, until the file is back and the project is
   opened again.

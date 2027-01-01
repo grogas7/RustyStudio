@@ -22,7 +22,7 @@ cargo run --release --features asio -- --bench-callback 30
 The scene, which `src/measure.rs` builds with the same commands as the window:
 
 - 8 tracks: two with audio clips, two with MIDI clips (a chord of four notes on every beat) through the
-  TrackRust Synth, two with a plugin, and two that are empty. The tracks with plugins have audio clips
+  RustyStudio Synth, two with a plugin, and two that are empty. The tracks with plugins have audio clips
   as well, or the plugins would have nothing to do.
 - 2 buses, with sends from each of the six tracks to both.
 - Automation of the cutoff of both synthesizers and of the gain of a track, and the limiter on the
@@ -34,26 +34,26 @@ What the numbers mean:
   the system interrupts the thread, that is included.
 - The device makes no sound. It asks for buffers in the rhythm of a real one, from a thread with the
   priority that cpal asks for on Windows. The time that a driver needs is not included.
-- The plugins do most of the work. TrackRust itself never needs more than 3 % of the budget in this
+- The plugins do most of the work. RustyStudio itself never needs more than 3 % of the budget in this
   scene.
 
 ## No memory on the audio thread
 
-`crates/trackrust-io/tests/rt_safety.rs` runs the callback with an allocator that ends the process if
+`crates/rustystudio-io/tests/rt_safety.rs` runs the callback with an allocator that ends the process if
 the audio thread allocates or frees memory (`assert_no_alloc`). It covers the mixer, automation, notes
 and the synthesizer, CLAP and VST3 plugins, new snapshots, edits during playback, saving the states of
 plugins, and the conversion of samples.
 
 | Build | Result |
 |---|---|
-| Debug, `cargo test -p trackrust-io` | passed, no allocation |
-| Release, `cargo test --release -p trackrust-io` | passed, no allocation |
+| Debug, `cargo test -p rustystudio-io` | passed, no allocation |
+| Release, `cargo test --release -p rustystudio-io` | passed, no allocation |
 
-By default, that allocator does nothing in release builds. TrackRust switches this off, and one of the
+By default, that allocator does nothing in release builds. RustyStudio switches this off, and one of the
 tests, `a_violation_is_noticed`, allocates and frees memory on purpose in another process to make sure
 that the check works in both builds.
 
-`crates/trackrust-io/tests/audio_path_audit.rs` looks for code on the audio thread that could panic, and
+`crates/rustystudio-io/tests/audio_path_audit.rs` looks for code on the audio thread that could panic, and
 lists what is left.
 
 ## Running for long
@@ -82,7 +82,7 @@ cargo run --release -- --soak 30 Airwindows
 
 - "After the warm-up" is the average of the second tenth of the time, and "at the end" that of the last
   tenth.
-- **TrackRust does not leak.** The growth is smaller than the ups and downs within a few minutes, which
+- **RustyStudio does not leak.** The growth is smaller than the ups and downs within a few minutes, which
   come from the history of edits that fills up and is emptied when a project is opened.
 - **AmpliTube 5** goes up and down by hundreds of MiB. It needs several hundred for each instance and
   gives them back late. A steady growth cannot be seen, but a small one cannot be ruled out either.
@@ -93,4 +93,4 @@ cargo run --release -- --soak 30 Airwindows
   benchmark.
 - The window is not a part of this. It keeps a copy of the arrangement, but no history of its own.
 
-No allocation, lock or leak of TrackRust was found, so nothing had to be changed.
+No allocation, lock or leak of RustyStudio was found, so nothing had to be changed.

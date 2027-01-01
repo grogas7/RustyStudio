@@ -1,40 +1,44 @@
-# TrackRust
+# RustyStudio
 
-TrackRust is a GPLv3 digital audio workstation written from scratch in Rust,
-independent of JUCE and Tracktion. It is a Cargo workspace: `trackrust-core`
-(audio graph, DSP, plugin hosting, session model, updates), `trackrust-io` (cpal audio,
-midir/wmidi MIDI, file read/write), `trackrust-ui` (egui/eframe shell, timeline,
+RustyStudio is a GPLv3 digital audio workstation written from scratch in Rust,
+independent of JUCE and Tracktion. It is a Cargo workspace: `rustystudio-core`
+(audio graph, DSP, plugin hosting, session model, updates), `rustystudio-io` (cpal audio,
+midir/wmidi MIDI, file read/write), `rustystudio-ui` (egui/eframe shell, timeline,
 mixer), and the root binary `src/main.rs`, which wires the layers together.
+
+Until version 0.5.0, the program was called TrackRust. Nothing of that is taken over: neither projects
+(`.trackrust`) nor the folder with the settings. Only the `UpgradeCode` of the installer is the same, and has to stay
+so, because it removes the old program.
 
 ## Threads and messages
 
 The UI and the engine are strictly separated. All messages and channels are defined
-in `trackrust-core/src/message.rs`:
+in `rustystudio-core/src/message.rs`:
 
 - The **UI** sends `AudioCommand`s to the control thread (crossbeam) and displays
-  `Telemetry` and `AudioEvent`s. `trackrust-ui` must never depend on `trackrust-io`.
-- The **control thread** (`trackrust-io/src/audio/control.rs`) owns the
+  `Telemetry` and `AudioEvent`s. `rustystudio-ui` must never depend on `rustystudio-io`.
+- The **control thread** (`rustystudio-io/src/audio/control.rs`) owns the
   `PlaybackEngine`. It loads files and rebuilds streams itself, and forwards the rest
   to the audio callback as `RtCommand`s (`rtrb`).
 - The **audio callback** drains its commands first, renders, then writes `Telemetry`
   (`triple_buffer`).
 
 The audio input has a queue as well (`rtrb`), from the callback of the input device to that of the output,
-see `trackrust-io/src/audio/input.rs`. MIDI has two queues of its own (`rtrb`): from the device's thread to the callback, and, while
+see `rustystudio-io/src/audio/input.rs`. MIDI has two queues of its own (`rtrb`): from the device's thread to the callback, and, while
 recording, from the callback to the control thread. If one is full, events are dropped and counted.
 
-The control thread owns the `Arrangement` (`trackrust-core/src/arrangement.rs`) through
+The control thread owns the `Arrangement` (`rustystudio-core/src/arrangement.rs`) through
 `Player`. After every change it builds a complete `ArrangementSnapshot`
-(`trackrust-core/src/mixer.rs`) and sends it as an `Arc` over `rtrb`. The callback swaps it
+(`rustystudio-core/src/mixer.rs`) and sends it as an `Arc` over `rtrb`. The callback swaps it
 in, takes the plugins over from the old snapshot, and sends that back through a second
 queue. **The audio thread never drops a snapshot**, and nobody keeps a second reference to
 one that was sent. Read the documentation of the `mixer` module before changing this. The UI
 has a copy of the arrangement: it shows changes at once, but the control thread's
 `ArrangementChanged` event has the last word.
 
-Everything that edits the arrangement is an `EditCommand` (`trackrust-core/src/edit.rs`):
+Everything that edits the arrangement is an `EditCommand` (`rustystudio-core/src/edit.rs`):
 serializable, and with an exact inverse. `Player` carries it out through its `UndoStack`
-(`trackrust-core/src/undo.rs`), which stores inverses rather than copies, and then sends a
+(`rustystudio-core/src/undo.rs`), which stores inverses rather than copies, and then sends a
 snapshot as after any other change. The audio thread knows nothing of edits or undo.
 
 - **Do not change clips or remove tracks past the history**, or its inverses no longer fit.
@@ -47,7 +51,7 @@ snapshot as after any other change. The audio thread knows nothing of edits or u
 - **The plugin of a removed track stays loaded** while undoing can restore the track. Imported
   audio stays as long as any clip refers to it, including those in the history and the clipboard.
 
-Outputs are found and opened by `Backends` (`trackrust-io/src/audio/backend.rs`), by their names.
+Outputs are found and opened by `Backends` (`rustystudio-io/src/audio/backend.rs`), by their names.
 `Player::switch` changes the backend or the output: it closes the old stream first, because only one ASIO
 driver can be loaded, and restores it if the new one does not work.
 
@@ -56,7 +60,7 @@ only if the output has another sample rate or buffer size.
 
 - **The audio thread gets another input through a queue and gives the old one back**, like a snapshot.
 - **There is no resampling and nothing against drift**, so an input with another sample rate is an error.
-- **What arming means is decided by the source of a track** (`trackrust-core/src/input.rs`). Ask
+- **What arming means is decided by the source of a track** (`rustystudio-core/src/input.rs`). Ask
   `Track::takes_midi` and the like, never `armed` alone. Source, arming and monitoring are plain values in the
   snapshot: they must not interrupt the notes of clips. Only the keys that are down are let go of.
 - **Arming decides about monitoring**: change these with `Track::set_armed` and `Track::set_input_source`, never
@@ -64,7 +68,7 @@ only if the output has another sample rate or buffer size.
 - **One buffer always waits in the queue** as a reserve (`InputReceiver::keep`). Without it, recordings have gaps.
 
 While audio is recorded, the callback puts what it takes from the input into another queue, for a writer thread
-(`trackrust-io/src/audio/recorder.rs`). That thread owns the WAV file, leaves out the latency at its beginning, and
+(`rustystudio-io/src/audio/recorder.rs`). That thread owns the WAV file, leaves out the latency at its beginning, and
 keeps the samples. `player/capture.rs` makes clips of them.
 
 - **The samples of a recording are exactly the blocks that the playhead moved on by.** Whatever is missing is
@@ -84,8 +88,8 @@ else that the user can ask for, by menu, panel or key, is an `Action` (`action.r
 strips in `mixer.rs` and the rows of the timeline use the same widgets (`track_controls.rs`) and
 commands.
 
-- **The selection** is a track, and for plugins possibly a bus instead (`TrackRustApp::selected_strip`).
-  The audio thread reports the parameters of one effect only (`TrackRustApp::selected_place`), so `plugin_rack.rs` opens only its card.
+- **The selection** is a track, and for plugins possibly a bus instead (`RustyStudioApp::selected_strip`).
+  The audio thread reports the parameters of one effect only (`RustyStudioApp::selected_place`), so `plugin_rack.rs` opens only its card.
 - **Settings** (`settings.rs`) are for all projects, and are saved by the UI as soon as they change.
   The control thread gets what it needs of them from `main.rs` when it starts, and later as
   `Preferences`. New fields need a default value, because older files do not have them.
@@ -94,7 +98,7 @@ commands.
 - **Colours** come from `theme::colors()`, never from constants, so that every colour scheme
   works.
 
-The mixer (`trackrust-core/src/mixer.rs`) renders all tracks, then all buses, and then the
+The mixer (`rustystudio-core/src/mixer.rs`) renders all tracks, then all buses, and then the
 master. Sends copy a track's sound to buses after its fader. `mixer/model.rs` has buses, sends,
 the rules for mute and solo, and the limits (`MAX_TRACKS` and so on). `StripId` is a track or a
 bus: both have their own IDs, plugin and strip.
@@ -108,7 +112,7 @@ bus: both have their own IDs, plugin and strip.
 - **Changing the mixer never creates a plugin again.** `ArrangementSnapshot::take_over` moves
   the processors from one snapshot to the next.
 
-Automation (`trackrust-core/src/automation.rs`) is only read, never recorded. A lane belongs to
+Automation (`rustystudio-core/src/automation.rs`) is only read, never recorded. A lane belongs to
 an `AutomationTarget`, and its values are in the unit of the target, such as decibels. Snapshots
 contain the active lanes, and `mixer.rs` explains how each block follows them.
 
@@ -118,7 +122,7 @@ contain the active lanes, and `mixer.rs` explains how each block follows them.
 - **Lanes go with their track, bus, send or plugin.** `Player::forget_automation` also removes
   them from the history, because only tracks can be restored.
 
-An instrument (`trackrust-core/src/instrument.rs`) turns the notes of a track into sound, before
+An instrument (`rustystudio-core/src/instrument.rs`) turns the notes of a track into sound, before
 the track's effects. `InstrumentProcessor` moves from snapshot to snapshot like a plugin's
 processor. All that the control thread has of it is the queue for its parameters
 (`InstrumentControl`). `mixer/notes.rs` plays the notes, exact to the sample. The synthesizer itself
@@ -148,12 +152,12 @@ instrument as well, see below.
   `player/recording.rs` makes clips of it, which are an edit like any other.
 - **Whatever moves the playhead ends a recording**, and the loop is ignored in the meantime.
 
-The sum goes through the `MasterChain` (`trackrust-core/src/master.rs`): gain, safety limiter and
+The sum goes through the `MasterChain` (`rustystudio-core/src/master.rs`): gain, safety limiter and
 levels. It is a plain value inside the snapshot, whose state is carried over like the gains of
 tracks.
 
-A project file (`trackrust-core/src/project.rs`) is a `Project` in RON: the `Arrangement`, and the
-states of the plugins. `trackrust-io/src/audio/player/project.rs` saves and opens it on the control
+A project file (`rustystudio-core/src/project.rs`) is a `Project` in RON: the `Arrangement`, and the
+states of the plugins. `rustystudio-io/src/audio/player/project.rs` saves and opens it on the control
 thread. `recovery.rs` keeps autosaved copies in a folder of the program.
 
 - **The format has a version.** A change that older versions could misunderstand needs a new
@@ -165,7 +169,7 @@ thread. `recovery.rs` keeps autosaved copies in a folder of the program.
   `AudioCommand::changes_project`.
 - **Files are only written with `files::write_atomically`.**
 
-A plugin (`trackrust-core/src/plugin`) is split between threads as well. Every track and
+A plugin (`rustystudio-core/src/plugin`) is split between threads as well. Every track and
 every bus has a chain of them, its `effects` (`mixer/model.rs`). `PluginSlot` stays on the control thread, which is CLAP's "main thread" and VST3's
 "UI thread": it creates, restarts and destroys the plugin and owns its editor window.
 `PluginProcessor` is lent to the audio callback as part of a snapshot and always comes back
@@ -206,7 +210,7 @@ and `plugin_folders`.
 **Read `docs/ROADMAP.md` before starting each milestone.** It defines the scope
 and acceptance criteria.
 
-Updates (`trackrust-core/src/updater.rs`) come from the releases on GitHub. The UI (`updates.rs`) runs each step
+Updates (`rustystudio-core/src/updater.rs`) come from the releases on GitHub. The UI (`updates.rs`) runs each step
 on a thread of its own through the trait `UpdateService`, which the tests replace. Read `updater/install.rs`
 before changing how an update is installed.
 
@@ -214,10 +218,12 @@ before changing how an update is installed.
 - **Nothing is installed while the program runs.** A copy of it waits for its end. So `main.rs` has to keep the
   options `--install-update`, `--restart-after-update` and `--update-failed`.
 - **The names of the installer and of `SHA256SUMS.txt` are how older versions find them.** Never change them in
-  `build-msi.ps1` or `release.yml`.
+  `build-msi.ps1` or `release.yml`. That happened once, with the new name of the program, and TrackRust 0.5.0 cannot
+  update itself since then.
+- **The repository is in `Cargo.toml` and in `LATEST_RELEASE`.** A test fails if they differ.
 - **Tests use neither the network nor the installer.**
 
-Errors (`trackrust-core/src/error.rs`): every module has its own type, and `TrackRustError` wraps them
+Errors (`rustystudio-core/src/error.rs`): every module has its own type, and `RustyStudioError` wraps them
 where they leave the program's modules, in `main` and in what the control thread reports. A failed
 command becomes a message in the window. Nothing panics because of a file, a device or a command.
 
@@ -240,7 +246,7 @@ code and plugin `process()` calls:
 - **No panics.** No `unwrap`, `expect`, `panic!`, or indexing that can go out of
   bounds. Handle every failure, falling back to silence.
 
-`trackrust-io/tests/audio_path_audit.rs` reads the source of these files and fails if there is anything
+`rustystudio-io/tests/audio_path_audit.rs` reads the source of these files and fails if there is anything
 that can panic. Add new files of the audio path to it, and exceptions only with a reason.
 `rt_safety.rs` aborts if the callback allocates or frees memory, in debug and release builds.
 
@@ -262,9 +268,9 @@ takes none.
 ```sh
 cargo build --workspace
 cargo test --workspace                    # includes the real-time safety test
-cargo test --release -p trackrust-io      # the same with optimizations
-cargo test -p trackrust-io -- --ignored   # needs an audio output device
-cargo test -p trackrust-core -- --ignored # runs every installed CLAP and VST3 plugin
+cargo test --release -p rustystudio-io      # the same with optimizations
+cargo test -p rustystudio-io -- --ignored   # needs an audio output device
+cargo test -p rustystudio-core -- --ignored # runs every installed CLAP and VST3 plugin
 cargo run                                 # WASAPI on Windows
 cargo run -- --headless                   # latency measurement without a window
 cargo run --features asio                 # ASIO, after scripts/setup-asio.ps1

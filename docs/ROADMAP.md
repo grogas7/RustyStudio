@@ -1,4 +1,4 @@
-TrackRust — Roadmap
+RustyStudio — Roadmap
 
 Target version: 0.1
 
@@ -30,11 +30,11 @@ Architectural Layers
 
 Layer	Crate	Responsibility
 
-Core	trackrust-core	Audio graph, DSP, plugin hosting, session model
+Core	rustystudio-core	Audio graph, DSP, plugin hosting, session model
 
-I/O	trackrust-io	cpal (audio), midir/wmidi (MIDI), file read/write
+I/O	rustystudio-io	cpal (audio), midir/wmidi (MIDI), file read/write
 
-UI	trackrust-ui	egui/eframe-based shell, timeline, mixer
+UI	rustystudio-ui	egui/eframe-based shell, timeline, mixer
 
 Binary	src/main.rs	Application entry point, wires the layers together
 
@@ -148,7 +148,7 @@ VST3 host built directly on the vst3 crate (bindings only)
 
 
 
-Plugin scanning in a separate process (out-of-process) — this protects the scan step only; a loaded plugin still runs in-process, so a crash during playback still takes TrackRust down
+Plugin scanning in a separate process (out-of-process) — this protects the scan step only; a loaded plugin still runs in-process, so a crash during playback still takes RustyStudio down
 
 
 
@@ -250,7 +250,7 @@ Scope:
 
 
 
-Project model (serde), .trackrust extension, ron format, version field
+Project model (serde), .rustudio extension, ron format, version field
 
 
 
@@ -278,7 +278,7 @@ Status: complete. M7a: subtractive synth with parameters, instrument window, aut
 
 Depends on: M5
 
-Goal: Turn TrackRust into a full production tool.
+Goal: Turn RustyStudio into a full production tool.
 
 Scope:
 
@@ -318,7 +318,7 @@ Scope:
 
 
 
-TrackRustError (Result-based; no panics in the audio thread)
+RustyStudioError (Result-based; no panics in the audio thread)
 
 
 
@@ -340,7 +340,7 @@ Note: 0.1.0 was released with the Windows installer only. macOS packaging pendin
 
 0.1.1 — Plugin Workflow and Output Devices
 
-Status: released on 2026-12-30 with the tag v0.1.1, see https://github.com/grogas7/TrackRust/releases/tag/v0.1.1. Windows installer only; macOS packaging still pending runner availability.
+Status: released on 2026-12-30 with the tag v0.1.1, see https://github.com/grogas7/RustyStudio/releases/tag/v0.1.1. Windows installer only; macOS packaging still pending runner availability.
 
 Depends on: M8
 
@@ -366,7 +366,7 @@ This settles some of the limitations below: the empty plugin tree and the disabl
 
 0.2 — Audio Input and Recording
 
-Status: released on 2026-12-30 with the tag v0.2.0, with M9a and M9b, see https://github.com/grogas7/TrackRust/releases/tag/v0.2.0. Windows installer only; macOS packaging still pending runner availability.
+Status: released on 2026-12-30 with the tag v0.2.0, with M9a and M9b, see https://github.com/grogas7/RustyStudio/releases/tag/v0.2.0. Windows installer only; macOS packaging still pending runner availability.
 
 M9a — Audio Input and Monitoring
 
@@ -426,7 +426,7 @@ Not in scope: punch-in, overdubbing, several takes, the inputs of ASIO drivers, 
 
 0.3 — Instruments (M7b)
 
-Status: released on 2026-12-31 with the tag v0.3.0, with M7b1 and M7b2, see https://github.com/grogas7/TrackRust/releases/tag/v0.3.0. Windows installer only; macOS packaging still pending runner availability.
+Status: released on 2026-12-31 with the tag v0.3.0, with M7b1 and M7b2, see https://github.com/grogas7/RustyStudio/releases/tag/v0.3.0. Windows installer only; macOS packaging still pending runner availability.
 
 Depends on: M7a
 
@@ -476,7 +476,7 @@ Not in scope: controllers and pitch bend, plugins with several outputs or channe
 
 0.4 — Timeline and Recording Workflow
 
-Status: released on 2026-12-31 with the tag v0.4.0, see https://github.com/grogas7/TrackRust/releases/tag/v0.4.0. Windows installer only; macOS packaging still pending runner availability.
+Status: released on 2026-12-31 with the tag v0.4.0, see https://github.com/grogas7/RustyStudio/releases/tag/v0.4.0. Windows installer only; macOS packaging still pending runner availability.
 
 Depends on: 0.3
 
@@ -506,7 +506,7 @@ Not in scope: other modes of monitoring, zooming in height, heights for buses an
 
 0.5 — Updates (M10)
 
-Status: released on 2026-12-31 with the tag v0.5.0, see https://github.com/grogas7/TrackRust/releases/tag/v0.5.0. Windows only; macOS packaging still pending runner availability.
+Status: released on 2026-12-31 with the tag v0.5.0, see https://github.com/grogas7/RustyStudio/releases/tag/v0.5.0. Windows only; macOS packaging still pending runner availability.
 
 Depends on: 0.4
 
@@ -534,6 +534,30 @@ Not tested yet: an update from one published version to the next, because 0.5.0 
 
 
 
+0.6 — RustyStudio
+
+Status: complete on 2027-01-01, not released yet. Windows only; macOS packaging still pending runner availability.
+
+Depends on: 0.5
+
+Goal: The program has a new name. Until 0.5.0, it was called TrackRust.
+
+Scope:
+
+- The crates, the program (rustystudio.exe), the repository and everything that the user sees are called RustyStudio.
+
+- Project files end with .rustudio. The format inside is the same.
+
+- Settings, plugins, autosaved copies, recordings and updates are in a folder of the name RustyStudio.
+
+- The installer has a new name and a new folder, but the same UpgradeCode, so it removes an installed TrackRust.
+
+Acceptance criteria: everything works as in 0.5; the old name is only left where it is about the past; the installer replaces TrackRust 0.5.0.
+
+Not in scope: taking over projects, settings or autosaved copies of TrackRust. An update from TrackRust 0.5.0 by itself, because that looks for an installer with the old name.
+
+
+
 Also planned next
 
 - The macOS package (scripts/package-macos.sh) and testing it on real hardware, as soon as GitHub has macOS runners available.
@@ -552,7 +576,7 @@ What else is planned, in no particular order. Each item becomes a milestone of i
 
 - Linux packaging.
 
-- Full plugin isolation (optional): running loaded plugins out-of-process, so that a crash does not take TrackRust down.
+- Full plugin isolation (optional): running loaded plugins out-of-process, so that a crash does not take RustyStudio down.
 
 - The placeholders in the window: step clips, folder tracks, a marker system, macros, and the panel for inputs.
 
@@ -570,7 +594,7 @@ egui timeline performance	Stutter in M4	Consider a wgpu-based custom draw layer 
 
 Platform differences (ASIO, CoreAudio)	M1/M8	Run CI on Windows + macOS from day one
 
-Loaded plugin crashes	TrackRust goes down with the plugin	Accepted for 0.1: full plugin isolation (running loaded plugins out-of-process) is not planned and would be a separate milestone if ever pursued
+Loaded plugin crashes	RustyStudio goes down with the plugin	Accepted for 0.1: full plugin isolation (running loaded plugins out-of-process) is not planned and would be a separate milestone if ever pursued
 
 Architectural baggage from TrackNest	Misguided porting	Carry over DSP algorithms and test scenarios, not code
 
@@ -580,7 +604,7 @@ Recorded milestone by milestone. docs/KNOWN\_ISSUES.md has the same for users, b
 
 As of M1, all in the opt-in ASIO backend:
 
-- Locks in cpal: cpal's ASIO path takes two brief locks per audio callback. TrackRust's own callback code takes none.
+- Locks in cpal: cpal's ASIO path takes two brief locks per audio callback. RustyStudio's own callback code takes none.
 
 - Driver reset requests: ASIO4ALL's reset requests are ignored. Changes made in the driver's control panel during playback may need a restart to take effect.
 
@@ -590,7 +614,7 @@ As of M3a, in plugin hosting:
 
 - Plugin-added latency is not included in the displayed latency figure.
 
-- Plugin crashes take TrackRust down. Since M3b, out-of-process scanning prevents this during scans, but not for a loaded plugin.
+- Plugin crashes take RustyStudio down. Since M3b, out-of-process scanning prevents this during scans, but not for a loaded plugin.
 
 As of M3b, in VST3 hosting and editor windows:
 
@@ -758,7 +782,7 @@ As of M7b2, in instrument plugins:
 
 - Without its plugin, a track has no instrument after the project is opened, as with effects. Saving it like that loses the state.
 
-- Loaded plugins run in the process of TrackRust. A crash takes it down.
+- Loaded plugins run in the process of RustyStudio. A crash takes it down.
 
 As of M9a, in audio input:
 
