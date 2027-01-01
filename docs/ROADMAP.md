@@ -588,6 +588,8 @@ Acceptance criteria: nothing in the window has a colour of its own; text can be 
 
 Not in scope: several schemes of one's own in the list, colours for single tracks or projects, other fonts, sharing schemes online.
 
+0.7.1 followed on 2027-01-01 with the tag v0.7.1 (commit e18e165), see https://github.com/grogas7/RustyStudio/releases/tag/v0.7.1. It changes how the program looks for updates: it reads the version from the redirect of the page releases/latest, which has no limit for requests like the API of GitHub. The API is the fallback, and is asked for what is new in a newer version. The message about that limit is clearer.
+
 
 
 Also planned next
