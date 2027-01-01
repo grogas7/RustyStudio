@@ -15,10 +15,10 @@ use crate::widgets::section;
 /// In wider windows, there is space on both sides.
 const MAX_WIDTH: f32 = 1240.0;
 /// What the settings of the device need.
-const DEVICE_WIDTH: f32 = 560.0;
+const DEVICE_WIDTH: f32 = 592.0;
 const GAP: f32 = 28.0;
 /// Less than that for the list, and the settings of the device go below it.
-const MIN_LIST_WIDTH: f32 = 340.0;
+const MIN_LIST_WIDTH: f32 = 300.0;
 
 pub(crate) fn show(
     ui: &mut Ui,

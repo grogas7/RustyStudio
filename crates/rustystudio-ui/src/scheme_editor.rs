@@ -96,6 +96,8 @@ pub(crate) fn preset_options(ui: &mut Ui, settings: &mut Settings) {
 fn show_presets(ui: &mut Ui, settings: &mut Settings, actions: &mut Vec<Action>) {
     const BUTTON_WIDTH: f32 = 28.0;
     let row = row(ui, "Preset").shrink2(vec2(0.0, 3.0));
+    // The row has its place already. What is put into it does not move the next one.
+    let mut ui = ui.new_child(UiBuilder::new().max_rect(row));
     let mut right = row.right();
     for (icon, name, hint, action) in [
         (
