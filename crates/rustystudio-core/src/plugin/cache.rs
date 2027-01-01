@@ -170,12 +170,9 @@ mod tests {
         let cache = folder.0.join("plugins.ron");
         save_plugin_cache(&cache, &report(&folder)).unwrap();
         let text = fs::read_to_string(&cache).unwrap();
-        for damaged in [
-            "",
-            "(cache_version: 2)",
-            "nonsense",
-            &text[..text.len() / 2],
-        ] {
+        // The middle depends on the path of the folder, and could be inside of a letter such as ü.
+        let middle = text.floor_char_boundary(text.len() / 2);
+        for damaged in ["", "(cache_version: 2)", "nonsense", &text[..middle]] {
             fs::write(&cache, damaged).unwrap();
             assert!(load_plugin_cache(&cache).is_err(), "{damaged}");
         }
