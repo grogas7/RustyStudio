@@ -19,8 +19,8 @@ use crate::automation::AutomationLanes;
 use crate::effect_chips::{self, LINE};
 use crate::theme::{self, colors};
 use crate::track_controls::{
-    arm_button, gain_fader, gain_field, gain_now, instrument_chip, limiter, mark_automated,
-    paint_levels, pan_now, pan_slider, send_slider, speaker, toggle,
+    arm_button, gain_fader, gain_field, gain_now, instrument_chip, limiter, mark, paint_levels,
+    pan_now, pan_slider, send_slider, speaker, toggle,
 };
 use crate::widgets::icon;
 
@@ -471,9 +471,7 @@ fn show_strip(
         (AutomationTarget::pan(strip.id), rows.pan),
         (AutomationTarget::gain(strip.id), rows.fader),
     ] {
-        if view.is_automated(target) {
-            mark_automated(ui, control);
-        }
+        mark(ui, view, target, control);
     }
     paint_levels(ui, rows.levels, strip.levels);
 
@@ -642,9 +640,7 @@ fn show_send(
         send.enabled,
     );
     new.send(target, |gain| set(gain_to_db(gain), send.enabled), commands);
-    if view.is_automated(target) {
-        mark_automated(ui, slider);
-    }
+    mark(ui, view, target, slider);
 
     let remove = ui.interact(cross, id.with("remove"), Sense::click());
     remove.widget_info(|| {
@@ -760,9 +756,7 @@ fn show_master(
     let now = gain_now(view, target, master.gain);
     let gain = gain_fader(ui, rows.fader, id.with("gain"), name, now);
     let typed = gain_field(ui, rows.field, name, now);
-    if view.is_automated(target) {
-        mark_automated(ui, rows.fader);
-    }
+    mark(ui, view, target, rows.fader);
     gain.or(typed)
         .send(target, AudioCommand::SetMasterGain, commands);
     paint_levels(ui, rows.levels, telemetry.master_levels);

@@ -2,13 +2,16 @@
 
 use egui::pos2;
 use rustystudio_core::arrangement::beats_to_samples;
-use rustystudio_core::automation::AutomationMode;
+use rustystudio_core::automation::AutomationMode::{self, Latch, Off, Read, Touch, Write};
 use rustystudio_core::automation::AutomationTarget::{self, MasterGain, TrackGain, TrackPan};
+use rustystudio_core::automation::{AutomationLane, AutomationPoint};
 
 use super::*;
 use crate::automation::LANE_HEIGHT;
 
 const HINT: &str = "Double-click to add a point";
+/// The same for a lane that can be written.
+const RECORD_HINT: &str = "Play and move the control to record it";
 
 impl Window {
     /// Opens the lane of the master (0) or of a track, counted from 1, with its button in the
@@ -61,6 +64,33 @@ impl Window {
         let lane = self.app.view.arrangement.lane(target);
         let points = lane.map_or(&[][..], |lane| &lane.points).iter();
         points.map(|point| (point.beat, point.value)).collect()
+    }
+
+    /// Chooses another mode with the button in front of the only lane that is open.
+    #[track_caller]
+    fn choose_mode(&mut self, current: AutomationMode, next: AutomationMode) {
+        let button = format!("{} {}", current.label(), crate::widgets::icon::OPEN);
+        self.click(&button);
+        // The one in the menu is below the button.
+        let top = self.find(&button).y;
+        let mut entries = self.places(next.label()).into_iter();
+        let entry = entries.find(|pos| pos.y > top).expect("a menu");
+        self.click_at(entry);
+    }
+
+    /// What is red: outlines of controls, and dots on them. The button for recording always has one.
+    fn red(&self) -> (usize, usize) {
+        let red = colors().red;
+        let strokes = self.strokes.iter().filter(|(color, _)| *color == red);
+        let circles = self.circles.iter().filter(|(color, _)| *color == red);
+        (strokes.count(), circles.count() - 1)
+    }
+
+    /// Tells the window what is being written.
+    fn written(&mut self, lanes: Vec<AutomationLane>) {
+        let written = AudioEvent::AutomationWritten(lanes);
+        self.events.send(written).unwrap();
+        self.frame(Vec::new());
     }
 
     /// Plays at a beat.
@@ -281,15 +311,16 @@ fn lanes_can_be_turned_off_and_cleared() {
     // Away from the point, which is lit otherwise.
     window.frame(vec![Event::PointerMoved(Pos2::ZERO)]);
     assert!(accent(&window) && !window.marks(0.0).is_empty());
-    window.click("On");
+    window.choose_mode(Read, Off);
     let expected = EditCommand::SetAutomationMode {
         target: TrackGain(1),
-        mode: AutomationMode::Off,
+        mode: Off,
     };
     assert_eq!(edit(window.carry_out()), expected);
     assert!(!accent(&window) && window.marks(0.0).is_empty());
-    window.click("Off");
+    window.choose_mode(Off, Read);
     window.carry_out();
+    window.frame(vec![Event::PointerMoved(Pos2::ZERO)]);
     assert!(accent(&window));
     window.click("Clear");
     let expected = EditCommand::ClearAutomationLane {
@@ -477,4 +508,194 @@ fn the_master_and_buses_have_lanes_too() {
         matches!(command, EditCommand::AddAutomationPoint { target, .. } if target == bus),
         "{command:?}"
     );
+}
+
+fn lane_with(
+    target: AutomationTarget,
+    mode: AutomationMode,
+    points: &[(f64, f64)],
+) -> AutomationLane {
+    let points = points.iter();
+    AutomationLane {
+        points: points
+            .map(|(beat, value)| AutomationPoint {
+                beat: *beat,
+                value: *value,
+            })
+            .collect(),
+        mode,
+        ..AutomationLane::new(target)
+    }
+}
+
+/// Every lane has its own mode, also before there is anything in it.
+#[test]
+fn the_mode_of_a_lane_can_be_chosen() {
+    let mut window = Window::new();
+    window.press_a(1);
+    let target = TrackGain(1);
+    let mut current = Read;
+    for mode in [Touch, Latch, Write, Off, Read, Touch] {
+        window.choose_mode(current, mode);
+        let expected = EditCommand::SetAutomationMode { target, mode };
+        assert_eq!(edit(window.carry_out()), expected);
+        assert_eq!(window.app.view.mode_of(target), mode);
+        current = mode;
+    }
+    // It is still empty, and points do not change the mode.
+    let middle = window.find(RECORD_HINT);
+    window.double_click_at(middle);
+    let command = edit(window.carry_out());
+    assert!(matches!(command, EditCommand::AddAutomationPoint { .. }));
+    assert_eq!(window.arrangement.lane(target).unwrap().mode, Touch);
+    // Clearing it leaves it ready to be written again, and a second time it is gone.
+    window.click("Clear");
+    let command = edit(window.carry_out());
+    assert_eq!(
+        command,
+        EditCommand::PutAutomationLane {
+            lane: lane_with(target, Touch, &[])
+        }
+    );
+    window.click("Clear");
+    window.carry_out();
+    assert!(window.arrangement.automation.is_empty() && !window.shows("Clear"));
+    // All of it can be undone.
+    for _ in 0..3 {
+        window.key(CTRL, Key::Z);
+        window.carry_out();
+    }
+    let lane = window.arrangement.lane(target).unwrap();
+    assert_eq!((lane.mode, lane.points.len()), (Touch, 0));
+}
+
+/// The one next to the position is for everything that has no lane yet.
+#[test]
+fn new_lanes_get_the_mode_that_was_chosen_for_all() {
+    let mut window = Window::new();
+    assert!(window.shows("Automation"));
+    window.press_a(1);
+    let combo = window.find("Automation") + vec2(70.0, 0.0);
+    window.click_at(combo);
+    // Every one of them is explained.
+    let entries: Vec<&str> = ["Off", "Read", "Touch", "Latch", "Write"]
+        .into_iter()
+        .filter(|name| window.shows(name))
+        .collect();
+    assert_eq!(entries.len(), 5);
+    window.click("Latch");
+    let commands = window.sent_commands();
+    assert!(commands.contains(&AudioCommand::SetAutomationMode(Latch)));
+    assert_eq!(window.app.view.automation_mode, Latch);
+    // It is no part of the project.
+    assert!(!window.title.ends_with('*'));
+    let latch = format!("Latch {}", crate::widgets::icon::OPEN);
+    assert!(window.shows(&latch));
+    let middle = window.find(RECORD_HINT);
+    window.double_click_at(middle);
+    let EditCommand::PutAutomationLane { lane } = edit(window.carry_out()) else {
+        panic!("no lane");
+    };
+    assert_eq!(
+        (lane.target, lane.mode, lane.points.len()),
+        (TrackGain(1), Latch, 1)
+    );
+    // An existing one keeps its own.
+    let button = window.find(&latch);
+    window.choose_mode(Latch, Read);
+    window.carry_out();
+    assert!(!window.places(&latch).contains(&button));
+    assert_eq!(window.app.view.mode_of(TrackGain(1)), Read);
+    assert_eq!(window.app.view.mode_of(TrackGain(2)), Latch);
+}
+
+/// What is being written is red, and comes from the control thread until the arrangement has it.
+#[test]
+fn lanes_that_are_written_are_red() {
+    let mut window = Window::new();
+    let target = TrackGain(1);
+    let old = lane_with(target, Touch, &[(0.0, -30.0), (8.0, -30.0)]);
+    window.arrangement.automation = vec![old.clone()];
+    window.arrangement.tracks[0].set_gain(0.5);
+    window.report();
+    window.key(Modifiers::NONE, Key::M);
+    window.press_a(1);
+    window.play_at(4.0, true);
+    let shown = |window: &Window, text: &str| window.places(text).len();
+    // The curve has the faders.
+    assert!(shown(&window, "-30.0 dB") >= 1 && shown(&window, "-6.0 dB") == 0);
+    assert_eq!(window.red(), (0, 0));
+    assert!(!window.shows("Writing") && window.shows("Clear"));
+    let count = window.points().len();
+    assert_eq!(count, 2);
+
+    let new = lane_with(
+        target,
+        Touch,
+        &[(0.0, -30.0), (2.0, -30.0), (4.0, -6.0), (4.0, -30.0)],
+    );
+    window.written(vec![new.clone()]);
+    // The fader in the row, and the one in the mixer.
+    assert!(shown(&window, "-6.0 dB") >= 1);
+    assert_eq!(window.red(), (2, 3), "two controls, and the lane");
+    assert!(window.shows("Writing") && !window.shows("Clear"));
+    // There are no points to work on.
+    assert!(window.points().is_empty());
+    let pos = pos2(window.x(6.0), window.find("Writing").y);
+    window.double_click_at(pos);
+    window.click_with(PointerButton::Secondary, pos);
+    assert!(window.commands.try_iter().next().is_none());
+
+    window.arrangement.automation = vec![new];
+    window.report();
+    window.written(Vec::new());
+    assert_eq!(window.red(), (0, 0));
+    assert!(window.points().len() == 4 && window.shows("Clear"));
+}
+
+/// The fader is the user's as soon as they touch it, even before the control thread says so.
+#[test]
+fn a_touched_control_does_not_follow_the_curve() {
+    for (mode, writes) in [
+        (Read, false),
+        (Off, false),
+        (Touch, true),
+        (Latch, true),
+        (Write, true),
+    ] {
+        let mut window = Window::new();
+        let target = TrackGain(2);
+        window.arrangement.automation = vec![lane_with(target, mode, &[(0.0, -60.0)])];
+        window.report();
+        window.key(Modifiers::NONE, Key::M);
+        window.play_at(4.0, true);
+        let row = window.find("Track 2").y;
+        let arrows = window.arrows().into_iter();
+        let fader = arrows.min_by(|a, b| {
+            let distance = |rect: &Rect| (rect.center().y - row).abs();
+            distance(a).total_cmp(&distance(b))
+        });
+        // The only one that is at its lowest value has nothing to fill.
+        let from = fader.unwrap().left_center();
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        window.frame(vec![Event::PointerMoved(from)]);
+        window.frame(vec![button(from, true)]);
+        for step in 1..=4 {
+            let pos = from + vec2(10.0 * step as f32, 0.0);
+            window.frame(vec![Event::PointerMoved(pos)]);
+        }
+        window.frame(Vec::new());
+        assert_eq!(window.app.view.touched, Some(target));
+        assert_eq!(window.red().0 > 0, writes, "{mode:?}");
+        let follows = window.app.view.automated_value(target).is_some();
+        assert_eq!(follows, mode == Read);
+        window.frame(vec![button(from, false)]);
+        window.frame(Vec::new());
+        assert_eq!(window.red(), (0, 0));
+    }
 }

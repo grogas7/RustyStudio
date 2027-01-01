@@ -162,8 +162,7 @@ pub enum EditCommand {
         target: AutomationTarget,
         index: usize,
     },
-    /// A parameter that is not automated yet gets a lane without any points, which goes again if that is only
-    /// read.
+    /// A parameter that is not automated yet gets a lane without any points.
     SetAutomationMode {
         target: AutomationTarget,
         mode: AutomationMode,
@@ -587,15 +586,9 @@ impl EditCommand {
             }
             Self::SetAutomationMode { target, mode } => {
                 let (target, mode) = (*target, *mode);
-                match arrangement.lane(target) {
-                    Some(lane) if lane.points.is_empty() && mode == AutomationMode::Read => {
-                        arrangement.remove_lane(target)?;
-                    }
-                    Some(_) => arrangement.lane_mut(target)?.mode = mode,
-                    None if mode == AutomationMode::Read => {
-                        return Err(AutomationError::LaneNotFound.into());
-                    }
-                    None => arrangement.put_lane(AutomationLane {
+                match arrangement.lane_mut(target) {
+                    Ok(lane) => lane.mode = mode,
+                    Err(_) => arrangement.put_lane(AutomationLane {
                         mode,
                         ..AutomationLane::new(target)
                     })?,
@@ -748,7 +741,6 @@ impl EditCommand {
                 }
             }
             Self::SetAutomationMode { target, .. } => match before.lane(*target) {
-                Some(lane) if lane.points.is_empty() => put_lane_back(*target)?,
                 Some(lane) => Self::SetAutomationMode {
                     target: *target,
                     mode: lane.mode,

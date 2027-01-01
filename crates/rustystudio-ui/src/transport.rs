@@ -1,8 +1,8 @@
-//! The bar at the bottom: play or pause, record, stop, loop, tempo and position.
+//! The bar at the bottom: play or pause, record, stop, loop, tempo and position, and the mode of automation.
 
 use egui::{
-    Align2, Area, Color32, DragValue, FontId, Frame, Id, Label, Margin, Order, Rect, Response,
-    RichText, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, vec2,
+    Align2, Area, Color32, ComboBox, DragValue, FontId, Frame, Id, Label, Margin, Order, Rect,
+    Response, RichText, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, vec2,
 };
 use rustystudio_core::arrangement::{
     Arrangement, MAX_BPM, MIN_BPM, TimeSelection, Track, samples_to_beats,
@@ -11,6 +11,7 @@ use rustystudio_core::edit::EditCommand;
 use rustystudio_core::message::AudioCommand;
 
 use crate::app::ViewState;
+use crate::automation::{choose_mode, describe};
 use crate::editor::set_loop_range;
 use crate::icons::{self, Icon};
 use crate::theme::{colors, text_on};
@@ -75,6 +76,8 @@ pub(crate) fn show(
         }
         ui.add_space(12.0);
         display(ui, view, commands);
+        ui.add_space(14.0);
+        show_automation_mode(ui, view, commands);
     });
 }
 
@@ -91,6 +94,33 @@ fn play_button(ui: &mut Ui, playing: bool) -> Option<AudioCommand> {
     let state = Some((playing, colors().green));
     let response = button(ui, name, icon, colors().green, state);
     response.on_hover_text(hint).clicked().then_some(command)
+}
+
+/// What happens when the user moves a control that has no automation yet.
+fn show_automation_mode(ui: &mut Ui, view: &ViewState, commands: &mut Vec<AudioCommand>) {
+    let mode = view.automation_mode;
+    let mut text = RichText::new(mode.label());
+    if mode.writes() {
+        text = text.color(colors().red);
+    }
+    ui.label("Automation");
+    let hint = format!(
+        "{}: {}.\nThis is for parameters without automation, and for new lanes. Each lane has a mode of \
+         its own.",
+        mode.label(),
+        describe(mode)
+    );
+    ComboBox::from_id_salt("automation mode")
+        .selected_text(text)
+        .width(64.0)
+        .show_ui(ui, |ui| {
+            if let Some(chosen) = choose_mode(ui, mode).filter(|chosen| *chosen != mode) {
+                commands.push(AudioCommand::SetAutomationMode(chosen));
+            }
+        })
+        .response
+        .accessible_name("Automation mode")
+        .on_hover_text(hint);
 }
 
 /// How long the recording is so far. Takes no space, so that the buttons stay where they are.

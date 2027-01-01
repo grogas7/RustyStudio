@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use egui::{CentralPanel, Color32, Context, Frame, Margin, Panel, Ui, ViewportCommand, Window};
 use rustystudio_core::arrangement::{Arrangement, Track, samples_to_beats};
-use rustystudio_core::automation::{AutomationLane, AutomationTarget};
+use rustystudio_core::automation::{AutomationLane, AutomationMode, AutomationTarget};
 use rustystudio_core::edit::{EditCommand, MixerEdit};
 use rustystudio_core::files::AppFolders;
 use rustystudio_core::input::{InputDeviceInfo, InputStatus, estimated_latency_ms};
@@ -151,6 +151,8 @@ pub(crate) struct ViewState {
     pub touched: Option<AutomationTarget>,
     /// The lanes that are being written right now, as they are so far.
     pub written: Vec<AutomationLane>,
+    /// The mode of parameters without a lane, and of new lanes.
+    pub automation_mode: AutomationMode,
     pub error: Option<String>,
 }
 
@@ -473,6 +475,7 @@ impl RustyStudioApp {
                 AudioCommand::SetInputDevice { .. } => self.input_chosen = true,
                 AudioCommand::TouchControl { target, .. } => self.view.touched = Some(*target),
                 AudioCommand::ReleaseControl => self.view.touched = None,
+                AudioCommand::SetAutomationMode(mode) => self.view.automation_mode = *mode,
                 _ => {}
             }
             self.view.preview(&command);

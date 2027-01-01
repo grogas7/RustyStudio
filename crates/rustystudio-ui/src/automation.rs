@@ -5,14 +5,15 @@
 //! the UI. The points themselves are in the [`Arrangement`], and every gesture is an
 //! [`EditCommand`], so it can be undone.
 //!
-//! The curves are only read during playback. Recording the movements of faders is out of scope
-//! in 0.1, see [`rustystudio_core::automation`].
+//! Each lane has a mode, which decides whether the movements of faders are recorded to it, see
+//! [`rustystudio_core::automation`]. While that happens, the lane is red and shows what has been written so
+//! far, which comes from the control thread. Nobody can work on its points in the meantime.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use egui::{
-    Align2, Button, CursorIcon, FontId, Id, Popup, Pos2, Rangef, Rect, RichText, Role, ScrollArea,
-    Sense, Shape, Stroke, Ui, UiBuilder, WidgetInfo, pos2, vec2,
+    Align2, Button, Color32, CursorIcon, FontId, Id, Popup, Pos2, Rangef, Rect, RichText, Role,
+    ScrollArea, Sense, Shape, Stroke, Ui, UiBuilder, WidgetInfo, pos2, vec2,
 };
 use rustystudio_core::arrangement::{Arrangement, Track};
 use rustystudio_core::automation::{
@@ -28,12 +29,14 @@ use crate::action::Action;
 use crate::app::ViewState;
 use crate::instrument_panel;
 use crate::plugin_rack;
-use crate::theme::{self, colors};
-use crate::timeline::{COLOR_STRIP, Scale, drag_origin, paint_grid};
-use crate::track_controls::toggle;
+use crate::theme::{self, colors, text_on};
+use crate::timeline::{COLOR_STRIP, RECORDED_LANE, Scale, drag_origin, paint_grid};
 use crate::widgets::icon;
 
 pub(crate) const LANE_HEIGHT: f32 = 72.0;
+
+/// That of the button for the mode.
+const MODE_HEIGHT: f32 = 16.0;
 
 /// Between the highest and lowest value and the edges of the lane.
 const PADDING: f32 = 6.0;
@@ -123,22 +126,34 @@ impl AutomationLanes {
         let header = row.with_max_x(lanes.min);
         let controls = row.with_min_x(lanes.max);
         let painter = ui.painter();
+        let is_written = view.is_written(target);
+        let background = match is_written {
+            true => colors()
+                .background
+                .lerp_to_gamma(colors().red, RECORDED_LANE),
+            false => colors().background,
+        };
         painter.rect_filled(row, 0.0, colors().panel);
-        painter.rect_filled(area, 0.0, colors().background);
+        painter.rect_filled(area, 0.0, background);
         for x in [row.left(), row.right() - COLOR_STRIP] {
             let size = vec2(COLOR_STRIP - 1.0, row.height());
             painter.rect_filled(Rect::from_min_size(pos2(x, row.top()), size), 1.0, color);
         }
         paint_grid(&painter.with_clip_rect(area), area, scale, arrangement);
 
-        self.show_header(ui, header, view, owner, target);
-        let lane = arrangement.lane(target);
+        self.show_header(ui, header, view, owner, target, commands);
+        let lane = view.lane(target);
         let axis = Axis::new(view.range(target), area);
         show_controls(ui, controls, view, target, lane, &axis, commands);
+        if let (true, Some(lane)) = (is_written, lane) {
+            self.drag = self.drag.filter(|drag| drag.target != target);
+            show_written(ui, area, scale, view, lane, &axis);
+            return false;
+        }
         self.show_curve(ui, area, scale, view, target, lane, &axis, commands)
     }
 
-    /// The name of the parameter, which opens a menu with all others, and its value.
+    /// The name of the parameter, which opens a menu with all others, its value, and the mode of the lane.
     fn show_header(
         &mut self,
         ui: &mut Ui,
@@ -146,9 +161,14 @@ impl AutomationLanes {
         view: &ViewState,
         owner: Owner,
         target: AutomationTarget,
+        commands: &mut Vec<AudioCommand>,
     ) {
         let area = rect.with_min_x(rect.left() + COLOR_STRIP + 4.0);
-        let area = area.shrink2(vec2(0.0, 6.0)).with_max_x(area.right() - 4.0);
+        let area = area.shrink2(vec2(0.0, 4.0)).with_max_x(area.right() - 4.0);
+        // There is room for everything in the lowest lane. In higher ones, it stays at the top.
+        let area = area.with_max_y(area.top() + LANE_HEIGHT - 8.0);
+        let mode = area.with_min_y(area.bottom() - MODE_HEIGHT);
+        show_mode(ui, mode, view, target, commands);
         let mut top = area.top();
         let painter = ui.painter_at(area);
         let mut line = |text: &str, height: f32| {
@@ -165,14 +185,15 @@ impl AutomationLanes {
         };
         // A track has its own row right above, but a bus does not.
         if let Some(StripId::Bus(_)) = owner {
-            line(&owner_name(view, owner), 17.0);
+            line(&owner_name(view, owner), 14.0);
         }
-        let selector = Rect::from_min_size(pos2(area.left(), top), vec2(area.width(), 19.0));
-        top += 21.0;
+        let selector = Rect::from_min_size(pos2(area.left(), top), vec2(area.width(), 18.0));
+        top += 19.0;
         let value = view.value_now(target);
         let text = value.map(|value| view.format_value(target, value));
         let font = FontId::proportional(11.0);
-        let position = pos2(area.left() + 2.0, top + 8.0);
+        // In the middle of what is left.
+        let position = pos2(area.left() + 2.0, (top + mode.top()) / 2.0);
         let anchor = Align2::LEFT_CENTER;
         painter.text(
             position,
@@ -220,7 +241,7 @@ impl AutomationLanes {
         response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &name));
         let mut touched = response.clicked();
         let painter = ui.painter_at(area);
-        let Some(lane) = lane else {
+        let Some(lane) = lane.filter(|lane| !lane.points.is_empty()) else {
             show_empty(&painter, area, view, target, axis);
             add_point(&response, scale, view, target, axis, commands);
             return touched;
@@ -241,7 +262,12 @@ impl AutomationLanes {
             }
         }
         let at = |point: &AutomationPoint| pos2(scale.x(point.beat), axis.y(point.value));
-        paint_curve(&painter, area, &lane, &at);
+        let is_on = lane.mode != AutomationMode::Off;
+        let color = match is_on {
+            true => colors().accent,
+            false => colors().weak_text,
+        };
+        paint_curve(&painter, area, &lane, color, &at);
 
         let reach = area.x_range().expand(POINT_REACH);
         for (index, point) in lane.points.iter().enumerate() {
@@ -269,12 +295,7 @@ impl AutomationLanes {
                 });
             }
             let is_dragged = dragged == Some(index);
-            paint_point(
-                &painter,
-                center,
-                lane.mode != AutomationMode::Off,
-                is_dragged || response.hovered(),
-            );
+            paint_point(&painter, center, is_on, is_dragged || response.hovered());
             touched |= response.clicked() || is_dragged;
             if response.secondary_clicked() {
                 let command = EditCommand::DeleteAutomationPoint { target, index };
@@ -354,10 +375,23 @@ fn add_point(
         && let Some(pointer) = response.interact_pointer_pos()
     {
         let beat = view.arrangement.snapped(scale.beat(pointer.x).max(0.0));
-        commands.push(AudioCommand::Edit(EditCommand::AddAutomationPoint {
-            target,
-            beat,
-            value: axis.value(pointer.y),
+        let value = axis.value(pointer.y);
+        let is_new = view.arrangement.lane(target).is_none();
+        let mode = view.automation_mode;
+        commands.push(AudioCommand::Edit(match mode {
+            // A new lane gets the mode that the user has chosen for these.
+            mode if is_new && mode != AutomationMode::default() => EditCommand::PutAutomationLane {
+                lane: AutomationLane {
+                    points: vec![AutomationPoint { beat, value }],
+                    mode,
+                    ..AutomationLane::new(target)
+                },
+            },
+            _ => EditCommand::AddAutomationPoint {
+                target,
+                beat,
+                value,
+            },
         }));
     }
 }
@@ -469,7 +503,15 @@ pub(crate) fn automation_button(
     name: &str,
     actions: &mut Vec<Action>,
 ) {
-    let button = Button::new("A").selected(view.is_automated(target));
+    let is_written = view.is_written(target);
+    let text = match is_written {
+        true => RichText::new("A").color(text_on(colors().red)),
+        false => RichText::new("A"),
+    };
+    let mut button = Button::new(text).selected(view.is_automated(target));
+    if is_written {
+        button = button.fill(colors().red);
+    }
     if ui
         .add(button)
         .accessible_name(format!("Automation of {name}"))
@@ -482,6 +524,28 @@ pub(crate) fn automation_button(
 
 /// What the panels want to know about automation.
 impl ViewState {
+    /// The lane of a parameter as it is shown: while it is being written, with what is there so far.
+    pub fn lane(&self, target: AutomationTarget) -> Option<&AutomationLane> {
+        let mut written = self.written.iter();
+        let written = written.find(|lane| lane.target == target);
+        written.or_else(|| self.arrangement.lane(target))
+    }
+
+    /// The mode of a parameter, whether it has a lane or not.
+    pub fn mode_of(&self, target: AutomationTarget) -> AutomationMode {
+        let lane = self.lane(target);
+        lane.map_or(self.automation_mode, |lane| lane.mode)
+    }
+
+    /// Whether a parameter is being written to its lane right now. Its value is the one that the user has set
+    /// then.
+    pub fn is_written(&self, target: AutomationTarget) -> bool {
+        // The control thread takes a moment to say so.
+        let begins =
+            self.touched == Some(target) && self.telemetry.playing && self.mode_of(target).writes();
+        begins || self.written.iter().any(|lane| lane.target == target)
+    }
+
     /// Whether a parameter follows automation while playing.
     pub fn is_automated(&self, target: AutomationTarget) -> bool {
         let lane = self.arrangement.lane(target);
@@ -500,9 +564,12 @@ impl ViewState {
         lanes.any(|lane| lane.target.is_of_instrument(track_id) && lane.is_active())
     }
 
-    /// The value that automation gives a parameter right now. `None` if it does not, or if
-    /// nothing is playing.
+    /// The value that automation gives a parameter right now. `None` if it does not, if nothing is playing,
+    /// or if it is being written.
     pub fn automated_value(&self, target: AutomationTarget) -> Option<f64> {
+        if self.is_written(target) {
+            return None;
+        }
         let lane = self.arrangement.lane(target)?;
         let applies = self.telemetry.playing && lane.is_active();
         applies.then(|| lane.value_at(self.playhead())).flatten()
@@ -757,7 +824,7 @@ fn list_params(ui: &mut Ui, count: usize, mut show: impl FnMut(&mut Ui, usize)) 
     });
 }
 
-/// On the right: the range of the values, whether the lane is on, and a button to clear it.
+/// On the right: the range of the values, whether the lane is being written, and a button to clear it.
 fn show_controls(
     ui: &mut Ui,
     rect: Rect,
@@ -780,7 +847,6 @@ fn show_controls(
     let Some(lane) = lane else {
         return;
     };
-    let mut edit = |command| commands.push(AudioCommand::Edit(command));
     let name = format!(
         "{} of {}",
         view.target_name(target),
@@ -788,28 +854,128 @@ fn show_controls(
     );
     let left = rect.left() + 84.0;
     let middle = rect.center().y;
-    let switch = Rect::from_min_size(pos2(left, middle - 11.0), vec2(34.0, 22.0));
-    let id = Id::unique("automation switch").with(target);
-    let is_on = lane.mode != AutomationMode::Off;
-    let text = if is_on { "On" } else { "Off" };
-    let hint = format!("Automation of {name} on");
-    if toggle(ui, switch, id, text, &hint, is_on) {
-        let mode = match is_on {
-            true => AutomationMode::Off,
-            false => AutomationMode::Read,
-        };
-        edit(EditCommand::SetAutomationMode { target, mode });
+    if view.is_written(target) {
+        let center = pos2(left + 5.0, middle);
+        painter.circle_filled(center, 4.0, colors().red);
+        let font = FontId::proportional(11.0);
+        let position = center + vec2(9.0, 0.0);
+        let anchor = Align2::LEFT_CENTER;
+        painter.text(position, anchor, "Writing", font, colors().red);
+        return;
     }
-    let clear = Rect::from_min_size(pos2(left + 38.0, middle - 10.0), vec2(48.0, 20.0));
+    let clear = Rect::from_min_size(pos2(left, middle - 10.0), vec2(48.0, 20.0));
     let button = Button::new(RichText::new("Clear").size(11.0));
     if ui
         .put(clear, button)
         .accessible_name(format!("Clear the automation of {name}"))
-        .on_hover_text("Removes all points")
+        .on_hover_text(match lane.points.is_empty() {
+            true => "Forgets the mode of this lane",
+            false => "Removes all points",
+        })
         .clicked()
     {
-        edit(EditCommand::ClearAutomationLane { target });
+        commands.push(AudioCommand::Edit(match lane.mode.writes() {
+            // Ready to be written again. Without any points, the lane goes as a whole.
+            true if !lane.points.is_empty() => EditCommand::PutAutomationLane {
+                lane: AutomationLane {
+                    points: Vec::new(),
+                    ..lane.clone()
+                },
+            },
+            _ => EditCommand::ClearAutomationLane { target },
+        }));
     }
+}
+
+/// What a mode does, for the menus that offer them.
+pub(crate) fn describe(mode: AutomationMode) -> &'static str {
+    match mode {
+        AutomationMode::Off => "The curve does nothing",
+        AutomationMode::Read => "The parameter follows the curve while playing",
+        AutomationMode::Touch => {
+            "Like Read, but records the control while you drag it. The curve takes over again when you \
+             let go"
+        }
+        AutomationMode::Latch => {
+            "Records from the first movement of the control on, until playback stops"
+        }
+        AutomationMode::Write => {
+            "Records all the time while playing, even if you do not move the control. This replaces what \
+             was there"
+        }
+    }
+}
+
+/// Lists all modes. Returns the one that the user has clicked.
+pub(crate) fn choose_mode(ui: &mut Ui, current: AutomationMode) -> Option<AutomationMode> {
+    let mut chosen = None;
+    for mode in AutomationMode::ALL {
+        let button = Button::new(mode.label()).selected(mode == current);
+        if ui.add(button).on_hover_text(describe(mode)).clicked() {
+            chosen = Some(mode);
+        }
+    }
+    chosen
+}
+
+/// The mode of a lane, which opens a menu with all others.
+fn show_mode(
+    ui: &mut Ui,
+    rect: Rect,
+    view: &ViewState,
+    target: AutomationTarget,
+    commands: &mut Vec<AudioCommand>,
+) {
+    let mode = view.mode_of(target);
+    let mut text = RichText::new(format!("{} {}", mode.label(), icon::OPEN)).size(10.5);
+    let mut fill = None;
+    if view.is_written(target) {
+        text = text.color(text_on(colors().red));
+        fill = Some(colors().red);
+    } else if view.lane(target).is_none() {
+        // It is only the one that new lanes get.
+        text = text.color(colors().weak_text);
+    }
+    let mut button = Button::new(text).corner_radius(2.0);
+    if let Some(fill) = fill {
+        button = button.fill(fill);
+    }
+    let name = view.target_name(target);
+    let owner = owner_name(view, target.strip());
+    let label = mode.label();
+    ui.spacing_mut().interact_size.y = rect.height();
+    let response = ui
+        .put(rect, button)
+        .accessible_name(format!("Automation mode of {name} of {owner}: {label}"))
+        .on_hover_text(format!("Automation mode: {label}\n{}", describe(mode)));
+    Popup::menu(&response).style(theme::menu_style).show(|ui| {
+        ui.set_min_width(90.0);
+        if let Some(mode) = choose_mode(ui, mode) {
+            let command = EditCommand::SetAutomationMode { target, mode };
+            commands.push(AudioCommand::Edit(command));
+        }
+    });
+}
+
+/// The curve while it is being written. There is nothing to click on.
+fn show_written(
+    ui: &Ui,
+    area: Rect,
+    scale: &Scale,
+    view: &ViewState,
+    lane: &AutomationLane,
+    axis: &Axis,
+) {
+    let name = format!(
+        "Automation of {} of {}, being written",
+        view.target_name(lane.target),
+        owner_name(view, lane.target.strip())
+    );
+    let id = Id::unique("automation").with(lane.target);
+    ui.interact(area, id, Sense::hover())
+        .widget_info(|| WidgetInfo::labeled(Role::Label, true, &name));
+    let at = |point: &AutomationPoint| pos2(scale.x(point.beat), axis.y(point.value));
+    paint_curve(&ui.painter_at(area), area, lane, colors().red, &at);
 }
 
 /// What a lane shows that does not have any points yet.
@@ -820,10 +986,10 @@ fn show_empty(
     target: AutomationTarget,
     axis: &Axis,
 ) {
-    let text = if view.range(target).is_some() {
-        "Double-click to add a point"
-    } else {
-        "The plugin does not have this parameter"
+    let text = match view.range(target) {
+        Some(_) if view.mode_of(target).writes() => "Play and move the control to record it",
+        Some(_) => "Double-click to add a point",
+        None => "The plugin does not have this parameter",
     };
     if let Some(value) = view.manual_value(target) {
         let color = colors().weak_text.gamma_multiply(0.6);
@@ -839,6 +1005,7 @@ fn paint_curve(
     painter: &egui::Painter,
     area: Rect,
     lane: &AutomationLane,
+    color: Color32,
     at: &impl Fn(&AutomationPoint) -> Pos2,
 ) {
     let (Some(first), Some(last)) = (lane.points.first(), lane.points.last()) else {
@@ -847,11 +1014,6 @@ fn paint_curve(
     let mut line = vec![pos2(area.left().min(at(first).x), at(first).y)];
     line.extend(lane.points.iter().map(at));
     line.push(pos2(area.right().max(at(last).x), at(last).y));
-    let color = if lane.mode != AutomationMode::Off {
-        colors().accent
-    } else {
-        colors().weak_text
-    };
     painter.add(Shape::line(line, Stroke::new(1.75, color)));
 }
 

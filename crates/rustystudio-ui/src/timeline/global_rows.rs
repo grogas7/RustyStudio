@@ -170,9 +170,7 @@ fn show_master(
     let levels = telemetry.master_levels;
     let new =
         track_controls::gain_and_levels(ui, columns.gain, id.with("gain"), name, gain, levels);
-    if view.is_automated(target) {
-        track_controls::mark_automated(ui, columns.gain);
-    }
+    track_controls::mark(ui, view, target, columns.gain);
     // The slider is small here, so there is a field for exact values as well.
     let field = columns.toggles.union(columns.more_toggles);
     let (field, button) = field.split_left_right_at_x(field.right() - 19.0);

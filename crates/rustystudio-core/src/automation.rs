@@ -854,10 +854,6 @@ mod tests {
         for command in [
             EditCommand::DeleteAutomationPoint { target, index },
             EditCommand::ClearAutomationLane { target },
-            EditCommand::SetAutomationMode {
-                target,
-                mode: AutomationMode::Read,
-            },
         ] {
             check(command, AutomationError::LaneNotFound);
         }
@@ -921,7 +917,7 @@ mod tests {
         assert_eq!(history.undo(&mut arrangement), Ok(true));
     }
 
-    /// A lane that is there to be written can be empty, but one that is only read makes no sense then.
+    /// So a lane can be empty. Without its last point, only one that is there to be written stays.
     #[test]
     fn modes_can_be_chosen_before_there_is_a_curve() {
         use AutomationMode::{Latch, Off, Read, Touch};
@@ -935,7 +931,7 @@ mod tests {
             (set(Latch), Some((Latch, 0))),
             (add(target, 1.0, 0.0), Some((Latch, 1))),
             (delete.clone(), Some((Latch, 0))),
-            (set(Read), None),
+            (set(Read), Some((Read, 0))),
             (set(Off), Some((Off, 0))),
             (add(target, 1.0, 0.0), Some((Off, 1))),
             (set(Read), Some((Read, 1))),

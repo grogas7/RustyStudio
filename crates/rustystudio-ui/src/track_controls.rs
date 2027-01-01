@@ -82,11 +82,29 @@ pub(crate) fn pan_now(view: &ViewState, target: AutomationTarget, manual: f32) -
     automated.map_or(manual, |pan| pan as f32)
 }
 
-/// Shows that a control follows automation while playing: a dot in its corner.
+/// Shows that the control of a parameter follows automation while playing, or that its movements are being
+/// recorded.
+pub(crate) fn mark(ui: &Ui, view: &ViewState, target: AutomationTarget, control: Rect) {
+    if view.is_written(target) {
+        let outline = Stroke::new(1.5, colors().red);
+        let painter = ui.painter();
+        painter.rect_stroke(control, 2.0, outline, StrokeKind::Outside);
+        let outline = Stroke::new(1.0, colors().display);
+        painter.circle(corner(control), 3.5, colors().red, outline);
+    } else if view.is_automated(target) {
+        mark_automated(ui, control);
+    }
+}
+
+fn corner(control: Rect) -> egui::Pos2 {
+    control.right_top() + vec2(-4.0, 4.0)
+}
+
+/// Shows that something follows automation while playing: a dot in its corner.
 pub(crate) fn mark_automated(ui: &Ui, control: Rect) {
-    let center = control.right_top() + vec2(-4.0, 4.0);
     let outline = Stroke::new(1.0, colors().display);
-    ui.painter().circle(center, 3.0, colors().accent, outline);
+    let painter = ui.painter();
+    painter.circle(corner(control), 3.0, colors().accent, outline);
 }
 
 /// `automation` is whether the automation of the track is open.
@@ -134,9 +152,7 @@ pub(crate) fn show(
         pan,
     };
     pan_slider(ui, pan_rect, id.with("pan"), &track.name, pan).send(target, set_pan, commands);
-    if view.is_automated(target) {
-        mark_automated(ui, pan_rect);
-    }
+    mark(ui, view, target, pan_rect);
     let gain_rect = gain_rect.with_min_y(gain_rect.top() + 2.0);
     let name = format!("Gain of {}", track.name);
     let target = AutomationTarget::gain(strip);
@@ -147,9 +163,7 @@ pub(crate) fn show(
     };
     gain_and_levels(ui, gain_rect, id.with("gain"), &name, gain, levels)
         .send(target, set_gain, commands);
-    if view.is_automated(target) {
-        mark_automated(ui, gain_rect);
-    }
+    mark(ui, view, target, gain_rect);
 
     let (mute, solo) = toggles.split_top_bottom_at_fraction(0.5);
     let name = format!("Mute {}", track.name);
