@@ -30,6 +30,10 @@ pub(crate) enum Action {
     ShowAbout,
     /// Opens the window for the colour scheme.
     ShowSchemeEditor,
+    /// Asks for a file with a colour scheme.
+    LoadScheme,
+    /// Asks where to save the colour scheme.
+    SaveScheme,
     /// Looks for a new version of the program, and tells the result in a window.
     CheckForUpdates,
     OpenTab(Tab),

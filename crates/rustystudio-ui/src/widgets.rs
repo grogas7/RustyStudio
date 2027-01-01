@@ -210,11 +210,13 @@ pub(crate) mod icon {
     pub const DOT: &str = "•";
     pub const NOTE: &str = "♪";
     pub const MIDI: &str = "🎹";
+    pub const SAVE: &str = "💾";
 
     #[cfg(test)]
-    pub const ALL: [&str; 25] = [
+    pub const ALL: [&str; 26] = [
         STAR, HOME, FOLDER, SETTINGS, EDIT, SEARCH, PLUGIN, AUDIO, TRACK, SPEAKER, KEYS, LOOK,
         LIST, PRESET, RACK, CLIP, RECENT, CLOSE, CLOSED, OPEN, RELOAD, CHECK, DOT, NOTE, MIDI,
+        SAVE,
     ];
 }
 

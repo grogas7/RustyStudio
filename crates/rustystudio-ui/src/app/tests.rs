@@ -14,10 +14,21 @@ pub(super) fn app() -> (
     EventSender,
     TelemetryWriter,
 ) {
+    app_with(Settings::default())
+}
+
+/// The same with the settings of an earlier session.
+pub(super) fn app_with(
+    settings: Settings,
+) -> (
+    RustyStudioApp,
+    CommandReceiver,
+    EventSender,
+    TelemetryWriter,
+) {
     let (commands, receiver) = command_channel();
     let (events, event_receiver) = event_channel();
     let (writer, reader) = telemetry_channel();
-    let settings = Settings::default();
     let app = RustyStudioApp::new(commands, event_receiver, reader, settings, None);
     (app, receiver, events, writer)
 }

@@ -29,7 +29,6 @@ const MAX_RECENT_PROJECTS: usize = 10;
 pub struct Settings {
     pub(crate) color_scheme: ColorScheme,
     /// The user's own scheme. It stays while one of the others is chosen.
-    #[serde(skip)]
     pub(crate) custom_scheme: Option<Scheme>,
     /// The size of everything, in percent.
     pub(crate) display_scale: u32,
@@ -145,6 +144,10 @@ impl Settings {
         settings.autosave_seconds = settings.autosave_seconds.clamp(10, 3_600);
         settings.input_latency = settings.input_latency.limited();
         settings.recent_projects.truncate(MAX_RECENT_PROJECTS);
+        settings.custom_scheme = settings.custom_scheme.map(Scheme::limited);
+        if settings.color_scheme == ColorScheme::Custom && settings.custom_scheme.is_none() {
+            settings.color_scheme = ColorScheme::default();
+        }
         (settings, problem)
     }
 
@@ -242,9 +245,16 @@ mod tests {
         assert_eq!(Settings::load(&file), (Settings::default(), None));
         let project = file.with_file_name("song.rustudio");
         fs::write(&project, "").unwrap();
+        let mut scheme = Scheme {
+            hue: 30,
+            background: 70,
+            primary: Color32::from_rgb(1, 20, 255),
+            ..Scheme::default()
+        };
+        scheme.edited[15] = Some(Color32::from_rgb(255, 0, 9));
         let settings = Settings {
-            color_scheme: ColorScheme::Light,
-            custom_scheme: None,
+            color_scheme: ColorScheme::Custom,
+            custom_scheme: Some(scheme),
             display_scale: 125,
             show_waveforms: false,
             show_clip_names: false,
@@ -276,7 +286,19 @@ mod tests {
             },
         };
         settings.save(&file).unwrap();
-        assert_eq!(Settings::load(&file), (settings, None));
+        assert_eq!(Settings::load(&file), (settings.clone(), None));
+        assert_eq!(settings.scheme(), scheme);
+        // The own scheme stays while another one is chosen.
+        for preset in ColorScheme::PRESETS {
+            let settings = Settings {
+                color_scheme: preset,
+                ..settings.clone()
+            };
+            settings.save(&file).unwrap();
+            let (loaded, _) = Settings::load(&file);
+            assert_eq!(loaded, settings);
+            assert_eq!(Some(loaded.scheme()), preset.preset());
+        }
         fs::remove_dir_all(file.parent().unwrap()).unwrap();
     }
 
@@ -306,6 +328,18 @@ mod tests {
             (100, 10)
         );
         assert_eq!(settings.input_latency, LatencyCompensation::Manual(0.0));
+
+        // A scheme that is not there, and one with a part of its values.
+        fs::write(&file, "(color_scheme: Custom)").unwrap();
+        assert_eq!(Settings::load(&file), (Settings::default(), None));
+        let text = "(color_scheme: Custom, custom_scheme: Some((hue: 40, vividness: 900)))";
+        fs::write(&file, text).unwrap();
+        let (settings, _) = Settings::load(&file);
+        let expected = Scheme {
+            hue: 40,
+            ..Scheme::default()
+        };
+        assert_eq!(settings.scheme(), expected);
 
         fs::write(&file, "(display_scale: ").unwrap();
         let (settings, problem) = Settings::load(&file);

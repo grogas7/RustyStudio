@@ -1,5 +1,6 @@
 //! The colour scheme: choosing one, and making one in its editor.
 
+use super::project_tests::TestFolder;
 use super::*;
 use crate::theme::{SWATCHES, Scheme, readable};
 
@@ -252,4 +253,115 @@ fn there_is_no_own_scheme_at_first() {
     let mut window = Window::with_editor();
     window.click("Waveform Dark");
     assert!(window.shows("High Contrast") && !window.shows("Custom"));
+}
+
+/// Saved as soon as the button is released, and there again before the first frame of the next start.
+#[test]
+fn the_scheme_is_there_again_after_a_restart() {
+    let folder = TestFolder::new("scheme");
+    let file = folder.folders().settings_file();
+    let mut window = Window::with_editor();
+    window.app.folders = Some(folder.folders());
+    let knob = window.knob("Hue", SLIDER, 0.0);
+    let button = |pressed| Event::PointerButton {
+        pos: knob,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    window.frame(vec![Event::PointerMoved(knob), button(true)]);
+    window.frame(Vec::new());
+    window.frame(Vec::new());
+    assert!(window.scheme().hue < 5);
+    assert!(!file.exists(), "it may be moved further");
+    window.frame(vec![button(false)]);
+    window.frame(Vec::new());
+    assert!(file.exists());
+    window.click_at(window.swatch(2));
+    window.type_red("7");
+    window.app.view.settings.display_scale = 125;
+    window.frame(Vec::new());
+    let (scheme, look) = (window.scheme(), colors());
+    assert_eq!(scheme.edited[2].unwrap().r(), 7);
+
+    // Another window on this thread begins with the default scheme.
+    drop(window);
+    let window = Window::new();
+    assert_ne!(colors(), look);
+    drop(window);
+    let (settings, problem) = Settings::load(&file);
+    assert_eq!((settings.scheme(), problem), (scheme, None));
+    let (mut app, ..) = super::super::tests::app_with(settings);
+    let ctx = Context::default();
+    app.set_up(&ctx);
+    assert_eq!(colors(), look);
+    assert_eq!(ctx.global_style().visuals.panel_fill, look.panel);
+    let mut output = ctx.run_ui(RawInput::default(), |_| {});
+    output.textures_delta.clear();
+    assert_eq!(ctx.zoom_factor(), 1.25);
+}
+
+#[test]
+fn schemes_are_saved_to_files_and_loaded_again() {
+    let folder = TestFolder::new("scheme-files");
+    let mut window = Window::with_editor();
+    window.click_at(window.knob("Background", SLIDER, 0.3));
+    let own = window.scheme();
+    window.click("💾");
+    assert_eq!(window.dialog.take(), Some(Dialog::SaveScheme));
+    let file = folder.project("x").with_file_name("night.v2");
+    window
+        .app
+        .file_chosen(Dialog::SaveScheme, Some(file.clone()));
+    let file = file.with_file_name("night.v2.rustyscheme");
+    assert_eq!(Scheme::load(&file), Ok(own));
+    assert_eq!(window.app.view.error, None);
+
+    window.app.view.settings.color_scheme = ColorScheme::Light;
+    window.app.view.settings.custom_scheme = None;
+    window.frame(Vec::new());
+    // The page with the settings has the same icon.
+    let save = window.find("💾");
+    let icons = window.places("🗀");
+    let load = icons.iter().find(|icon| (icon.y - save.y).abs() < 5.0);
+    window.click_at(*load.unwrap());
+    assert_eq!(window.dialog.take(), Some(Dialog::OpenScheme));
+    // Without a file, nothing happens.
+    window.app.file_chosen(Dialog::OpenScheme, None);
+    assert_eq!(window.app.view.settings.color_scheme, ColorScheme::Light);
+    window.app.file_chosen(Dialog::OpenScheme, Some(file));
+    assert_eq!(window.scheme(), own);
+    window.frame(Vec::new());
+    window.frame(Vec::new());
+    assert!(window.ctx.global_style().visuals.dark_mode);
+    assert_eq!(window.places("Custom").len(), 2);
+
+    // Anything else leaves the scheme as it is.
+    let project = folder.project("song");
+    window.app.file_chosen(Dialog::OpenScheme, Some(project));
+    window.frame(Vec::new());
+    assert!(
+        window
+            .app
+            .view
+            .error
+            .as_ref()
+            .unwrap()
+            .contains("not a colour scheme")
+    );
+    assert_eq!(window.scheme(), own);
+    // Other files are not replaced without a question, which the dialog only asks about complete names.
+    window.app.file_chosen(
+        Dialog::SaveScheme,
+        Some(folder.project("y").with_file_name("night.v2")),
+    );
+    assert!(
+        window
+            .app
+            .view
+            .error
+            .as_ref()
+            .unwrap()
+            .contains("exists already")
+    );
 }

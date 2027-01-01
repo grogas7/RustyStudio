@@ -170,7 +170,7 @@ fn run_window(path: Option<PathBuf>, notice: Option<String>) -> Result<(), Rusty
         "RustyStudio",
         options,
         Box::new(|cc| {
-            RustyStudioApp::set_up(&cc.egui_ctx);
+            app.set_up(&cc.egui_ctx);
             Ok(Box::new(app))
         }),
     )

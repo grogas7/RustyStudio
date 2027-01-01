@@ -7,14 +7,16 @@
 
 use egui::color_picker::{Alpha, color_picker_color32};
 use egui::{
-    Align2, Color32, ComboBox, DragValue, EventFilter, FontId, Key, Popup, PopupCloseBehavior,
-    Rangef, Rect, Response, Role, Sense, Stroke, StrokeKind, Ui, UiBuilder, WidgetInfo, Window,
-    pos2, vec2,
+    Align2, Button, Color32, ComboBox, DragValue, EventFilter, FontId, Key, Popup,
+    PopupCloseBehavior, Rangef, Rect, Response, RichText, Role, Sense, Stroke, StrokeKind, Ui,
+    UiBuilder, WidgetInfo, Window, pos2, vec2,
 };
 
+use crate::action::Action;
 use crate::settings::Settings;
 use crate::theme::scheme::{MAX_HUE, MAX_PERCENT};
 use crate::theme::{self, ColorScheme, Hsv, SWATCHES, Scheme, colors, text_on};
+use crate::widgets::icon;
 
 const WIDTH: f32 = 580.0;
 const ROW_HEIGHT: f32 = 29.0;
@@ -25,7 +27,7 @@ const SLIDER_LEFT: f32 = FIELD_LEFT + NUMBER_WIDTH + 14.0;
 const KNOB_RADIUS: f32 = 6.0;
 const RAIL_HEIGHT: f32 = 5.0;
 
-pub(crate) fn show(ui: &Ui, open: &mut bool, settings: &mut Settings) {
+pub(crate) fn show(ui: &Ui, open: &mut bool, settings: &mut Settings, actions: &mut Vec<Action>) {
     Window::new("Colour Scheme")
         .open(open)
         .collapsible(false)
@@ -35,7 +37,7 @@ pub(crate) fn show(ui: &Ui, open: &mut bool, settings: &mut Settings) {
         .show(ui.ctx(), |ui| {
             ui.set_width(WIDTH);
             ui.spacing_mut().item_spacing.y = 0.0;
-            show_presets(ui, settings);
+            show_presets(ui, settings, actions);
             let before = settings.scheme();
             let mut scheme = before;
             for (name, value, max, hint) in [
@@ -90,12 +92,33 @@ pub(crate) fn preset_options(ui: &mut Ui, settings: &mut Settings) {
     }
 }
 
-fn show_presets(ui: &mut Ui, settings: &mut Settings) {
-    let row = row(ui, "Preset");
-    let field = Rect::from_x_y_ranges(
-        row.left() + FIELD_LEFT..=row.right(),
-        row.y_range().shrink(3.0),
-    );
+/// The preset, and two buttons for files.
+fn show_presets(ui: &mut Ui, settings: &mut Settings, actions: &mut Vec<Action>) {
+    const BUTTON_WIDTH: f32 = 28.0;
+    let row = row(ui, "Preset").shrink2(vec2(0.0, 3.0));
+    let mut right = row.right();
+    for (icon, name, hint, action) in [
+        (
+            icon::SAVE,
+            "Save colour scheme",
+            "Saves this scheme to a file",
+            Action::SaveScheme,
+        ),
+        (
+            icon::FOLDER,
+            "Load colour scheme",
+            "Loads a scheme from a file. It takes the place of your own one.",
+            Action::LoadScheme,
+        ),
+    ] {
+        let place = Rect::from_x_y_ranges(right - BUTTON_WIDTH..=right, row.y_range());
+        right = place.left() - 4.0;
+        let button = ui.put(place, Button::new(RichText::new(icon).size(15.0)));
+        if button.accessible_name(name).on_hover_text(hint).clicked() {
+            actions.push(action);
+        }
+    }
+    let field = Rect::from_x_y_ranges(row.left() + FIELD_LEFT..=right, row.y_range());
     let mut ui = ui.new_child(UiBuilder::new().max_rect(field));
     let label = settings.color_scheme.label();
     ComboBox::from_id_salt("preset")
@@ -280,12 +303,12 @@ fn show_swatches(ui: &mut Ui, scheme: &mut Scheme) {
             .style(theme::menu_style)
             .show(|ui| {
                 let is_edited = scheme.edited[index].is_some();
-                let button = egui::Button::new("Use the Colour of the Scheme");
+                let button = Button::new("Use the Colour of the Scheme");
                 if ui.add_enabled(is_edited, button).clicked() {
                     scheme.edited[index] = None;
                 }
                 let any_edited = scheme.edited.iter().any(Option::is_some);
-                let button = egui::Button::new("The Same for All Colours");
+                let button = Button::new("The Same for All Colours");
                 if ui.add_enabled(any_edited, button).clicked() {
                     scheme.edited = [None; SWATCHES];
                 }

@@ -84,7 +84,7 @@ impl Window {
             title: String::new(),
             close: false,
         };
-        RustyStudioApp::set_up(&window.ctx);
+        window.app.set_up(&window.ctx);
         for (id, track_id, start_beat) in [(1, 1, 4.0), (2, 2, 20.0)] {
             window.arrangement.clips.push(Clip {
                 id,

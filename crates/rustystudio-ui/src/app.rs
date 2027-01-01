@@ -29,12 +29,12 @@ use crate::left_panel::{self, LeftPanel};
 use crate::mixer::{self, Mixer};
 use crate::piano_roll::{self, PianoRoll};
 use crate::plugin_rack::{self, PluginRack};
-use crate::projects::{self, Dialog, Next, Projects, Step, name_of};
+use crate::projects::{self, Dialog, Next, Projects, Step, name_of, with_extension};
 use crate::recent::RecentFiles;
 use crate::settings::{Settings, TrackColors};
 use crate::settings_page::{self, Category};
 use crate::shell::{self, Shell, Tab};
-use crate::theme::{self, colors};
+use crate::theme::{self, SCHEME_EXTENSION, Scheme, colors};
 use crate::timeline::{self, Timeline};
 use crate::updates::{self, Updates};
 use crate::{device_panel, open_plugins, scheme_editor, toolbar, transport, welcome};
@@ -222,9 +222,13 @@ impl RustyStudioApp {
         }
     }
 
-    /// Applies the look of the application. To be called once, before the first frame.
-    pub fn set_up(ctx: &Context) {
-        theme::apply(ctx, &Settings::default().scheme());
+    /// Applies the look of the application, which is that of the settings. To be called once, before the first
+    /// frame, so that nobody sees another one.
+    pub fn set_up(&mut self, ctx: &Context) {
+        let settings = &self.view.settings;
+        theme::apply(ctx, &settings.scheme());
+        ctx.set_zoom_factor(settings.display_scale as f32 / 100.0);
+        self.applied_settings = settings.clone();
         ctx.options_mut(|options| {
             // These keys zoom the timeline, not the text.
             options.zoom_with_keyboard = false;
@@ -628,6 +632,8 @@ impl RustyStudioApp {
             }),
             Action::ImportWav => return Some(Dialog::ImportWav),
             Action::LoadSample(track_id) => return Some(Dialog::LoadSample(track_id)),
+            Action::LoadScheme => return Some(Dialog::OpenScheme),
+            Action::SaveScheme => return Some(Dialog::SaveScheme),
             Action::CheckForUpdates => self.updates.check_from_menu(),
             // Only change the window.
             Action::ShowAbout
@@ -747,7 +753,10 @@ impl RustyStudioApp {
             dialog = self.perform(ui.ctx(), action, &mut commands).or(dialog);
         }
         self.show_updates(ui);
-        self.save_settings();
+        // Not many times while a slider is moved.
+        if !ui.input(|input| input.pointer.any_down()) {
+            self.save_settings();
+        }
         self.steps.extend(self.projects.show(ui));
         self.make_way_for_questions(ui);
         self.send(commands);
@@ -757,6 +766,7 @@ impl RustyStudioApp {
                 Step::Show(wanted) => dialog = Some(wanted),
                 Step::Quit { decided } => {
                     self.projects.quitting = true;
+                    self.save_settings();
                     if decided {
                         self.send(vec![AudioCommand::CloseProject]);
                     }
@@ -814,6 +824,20 @@ impl RustyStudioApp {
             Dialog::ImportWav => path.and_then(|path| self.import(path)),
             Dialog::LoadSample(track_id) => {
                 path.map(|path| AudioCommand::LoadSample { track_id, path })
+            }
+            Dialog::OpenScheme | Dialog::SaveScheme => {
+                let result = match path {
+                    Some(path) if dialog == Dialog::OpenScheme => {
+                        Scheme::load(&path).map(|scheme| self.view.settings.customize(scheme))
+                    }
+                    Some(path) => with_extension(path, SCHEME_EXTENSION)
+                        .and_then(|path| self.view.settings.scheme().save(&path)),
+                    None => Ok(()),
+                };
+                if let Err(error) = result {
+                    self.view.error = Some(error);
+                }
+                return;
             }
             Dialog::OpenProject | Dialog::SaveProject => {
                 match self.projects.file_chosen(dialog, path) {
@@ -991,7 +1015,7 @@ impl RustyStudioApp {
                 device_panel::show(ui, &mut self.view, commands);
             });
         let is_open = &mut self.shell.scheme_editor;
-        scheme_editor::show(ui, is_open, &mut self.view.settings);
+        scheme_editor::show(ui, is_open, &mut self.view.settings, actions);
         if self.shell.about {
             self.shell.about = shell::show_about(ui);
         }
@@ -1293,6 +1317,11 @@ impl ViewState {
 }
 
 impl eframe::App for RustyStudioApp {
+    /// What is behind the panels, which can be seen for a moment while the window gets larger.
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        visuals.panel_fill.to_normalized_gamma_f32()
+    }
+
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let Some(wanted) = self.show(ui) else {
             return;
@@ -1308,6 +1337,9 @@ impl eframe::App for RustyStudioApp {
                 None => dialog,
             }
         };
+        let schemes = |dialog: rfd::FileDialog| {
+            dialog.add_filter("RustyStudio colour scheme", &[SCHEME_EXTENSION])
+        };
         let path = match wanted {
             Dialog::ImportWav | Dialog::LoadSample(_) => {
                 dialog.add_filter("WAV audio", &["wav"]).pick_file()
@@ -1316,6 +1348,12 @@ impl eframe::App for RustyStudioApp {
             Dialog::SaveProject => {
                 let name = format!("{}.{PROJECT_EXTENSION}", self.projects.status.name());
                 projects(dialog).set_file_name(name).save_file()
+            }
+            Dialog::OpenScheme => schemes(dialog).pick_file(),
+            Dialog::SaveScheme => {
+                let name = self.view.settings.color_scheme.label();
+                let name = format!("{name}.{SCHEME_EXTENSION}");
+                schemes(dialog).set_file_name(name).save_file()
             }
         };
         self.file_chosen(wanted, path);

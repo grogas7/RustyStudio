@@ -42,6 +42,9 @@ pub(crate) enum Dialog {
     LoadSample(u64),
     OpenProject,
     SaveProject,
+    /// For a colour scheme.
+    OpenScheme,
+    SaveScheme,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -156,10 +159,12 @@ impl Projects {
             return Ok(None);
         };
         Ok(match dialog {
-            Dialog::ImportWav | Dialog::LoadSample(_) => None,
+            Dialog::ImportWav | Dialog::LoadSample(_) | Dialog::OpenScheme | Dialog::SaveScheme => {
+                None
+            }
             Dialog::OpenProject => Some(self.open(AudioCommand::OpenProject { path })),
             Dialog::SaveProject => {
-                let path = with_extension(path)?;
+                let path = with_extension(path, PROJECT_EXTENSION)?;
                 self.after_saving = after_saving;
                 Some(Step::Send(AudioCommand::SaveProject { path }))
             }
@@ -291,15 +296,14 @@ impl Projects {
 
 /// Completes a file name. The dialog usually has done so, and then it has also asked whether to
 /// replace a file that exists. If not, nothing may be replaced.
-fn with_extension(path: PathBuf) -> Result<PathBuf, String> {
-    let is_project =
-        |extension: &std::ffi::OsStr| extension.eq_ignore_ascii_case(PROJECT_EXTENSION);
-    if path.extension().is_some_and(is_project) {
+pub(crate) fn with_extension(path: PathBuf, extension: &str) -> Result<PathBuf, String> {
+    let is_wanted = |it: &std::ffi::OsStr| it.eq_ignore_ascii_case(extension);
+    if path.extension().is_some_and(is_wanted) {
         return Ok(path);
     }
     let mut name = path.into_os_string();
     name.push(".");
-    name.push(PROJECT_EXTENSION);
+    name.push(extension);
     let path = PathBuf::from(name);
     if path.exists() {
         return Err(format!(
@@ -436,6 +440,7 @@ mod tests {
             std::env::temp_dir().join(format!("rustystudio-ui-{}-ext", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let file = |name: &str| folder.join(name);
+        let with_extension = |path| with_extension(path, PROJECT_EXTENSION);
         for name in ["a.rustudio", "A.RUSTUDIO"] {
             assert_eq!(with_extension(file(name)), Ok(file(name)));
         }

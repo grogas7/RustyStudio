@@ -14,7 +14,7 @@ use egui::{Color32, CornerRadius, Stroke, Style, Theme, Visuals};
 
 pub(crate) use derive::Hsv;
 use derive::{WEAK_TEXT_CONTRAST, contrast, derive};
-pub(crate) use scheme::{ColorScheme, SWATCHES, Scheme};
+pub(crate) use scheme::{ColorScheme, SCHEME_EXTENSION, SWATCHES, Scheme};
 
 /// Every colour that is used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
