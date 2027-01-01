@@ -235,6 +235,7 @@ impl Player {
             }
             Ok(())
         })?;
+        self.changed_params.extend(&params);
         self.send_params(&params)
     }
 
@@ -254,6 +255,7 @@ impl Player {
             }
             Ok(())
         })?;
+        self.changed_params.extend(&params);
         self.send_params(&params)
     }
 
@@ -291,10 +293,11 @@ impl Player {
         change: impl FnOnce(&mut Self) -> Result<(), AudioError>,
     ) -> Result<(), AudioError> {
         // What was played before still goes to the tracks that got it then.
-        let recorded = match self.take {
-            Some(_) => self.update_recording(),
-            None => Ok(()),
-        };
+        if self.take.is_some()
+            && let Err(error) = self.update_recording()
+        {
+            self.problem = Some(error.into());
+        }
         let before = Before {
             buses: self.arrangement.buses.clone(),
             sends: all_sends(&self.arrangement.tracks),
@@ -304,7 +307,7 @@ impl Player {
         self.end_notes_of(&before.midi);
         self.let_fade(before);
         self.finish_edit(is_small);
-        recorded
+        Ok(())
     }
 
     fn midi_tracks(&self) -> Vec<u64> {
@@ -521,7 +524,6 @@ impl Player {
                 let sent = plugin.slot.set_param(*param_id, *value);
                 if sent.is_ok() {
                     plugin.sent.insert(*param_id, (before, *value));
-                    self.changed_params.push((place, *param_id, *value));
                     if let Some(target) = self.param_target(place, *param_id)
                         && let Some(manual) = self.manual_params.get_mut(&target)
                     {
@@ -630,10 +632,15 @@ impl Player {
         }))
     }
 
-    /// The parameters of plugins that have changed since the last call, with their new values. Some
-    /// plugins do not know them yet.
+    /// The parameters of plugins that undoing and repeating has changed since the last call, with their new
+    /// values. Some plugins do not know them yet.
     pub fn take_changed_params(&mut self) -> Vec<(PluginPlace, u32, f64)> {
-        std::mem::take(&mut self.changed_params)
+        let changed = std::mem::take(&mut self.changed_params).into_iter();
+        let places = changed.filter_map(|(identity, param_id, value)| {
+            let place = self.arrangement.place_of(identity)?;
+            Some((place, param_id, value))
+        });
+        places.collect()
     }
 
     pub fn add_track(&mut self) -> Result<(), AudioError> {
@@ -853,12 +860,14 @@ impl Player {
 
     /// A slot that no plugin of a track or bus has had before, or no instrument of a track.
     fn new_slot(&mut self, strip: StripId) -> u32 {
-        let arrangement = &self.arrangement;
+        let (arrangement, history) = (&self.arrangement, &self.history);
         let next = self.next_slots.entry(strip).or_insert_with(|| {
             let places = arrangement.plugin_places();
-            let on_strip = places.filter(|place| place.strip == strip);
-            let known = on_strip.filter_map(|place| arrangement.plugin_identity(place));
-            known.map(|known| known.slot + 1).max().unwrap_or(0)
+            let known = places.filter_map(|place| arrangement.plugin_identity(place));
+            // Some may have been unloaded since the project was opened.
+            let known = known.chain(history.plugins());
+            let on_strip = known.filter(|known| known.strip == strip);
+            on_strip.map(|known| known.slot + 1).max().unwrap_or(0)
         });
         *next += 1;
         *next - 1

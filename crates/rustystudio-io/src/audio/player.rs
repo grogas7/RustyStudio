@@ -89,7 +89,7 @@ pub struct Player {
     put_away: BTreeMap<PluginPlace, PutAway>,
     /// The places that a plugin has left or returned to since the last [`update`](Self::update).
     changed_plugins: Vec<PluginPlace>,
-    /// See [`take_changed_params`](Self::take_changed_params).
+    /// By the identities of the plugins, see [`take_changed_params`](Self::take_changed_params).
     changed_params: Vec<(PluginPlace, u32, f64)>,
     /// What the user has set for the parameters of plugins that are automated. While they follow automation,
     /// the plugins do not know it.

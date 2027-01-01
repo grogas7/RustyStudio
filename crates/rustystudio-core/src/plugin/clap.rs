@@ -276,7 +276,10 @@ impl ClapSlot {
     pub fn param_value(&mut self, param_id: u32) -> Option<f64> {
         let plugin = self.instance.plugin_handle();
         let extension = plugin.get_extension::<PluginParams>()?;
-        extension.get_value(&plugin, ClapId::from_raw(param_id)?)
+        let value = extension.get_value(&plugin, ClapId::from_raw(param_id)?);
+        // The same as in the list if the plugin does not tell.
+        let mut params = value.is_none().then(|| self.params()).into_iter().flatten();
+        value.or_else(|| Some(params.find(|param| param.id == param_id)?.current))
     }
 
     /// See [`PluginSlot::latency`](super::PluginSlot::latency).

@@ -1274,9 +1274,10 @@ mod tests {
         };
         let history = |can_undo, can_redo| AudioEvent::HistoryChanged { can_undo, can_redo };
         let sent: Vec<AudioEvent> = events.try_iter().collect();
-        for event in [changed(0.25), history(true, false)] {
-            assert!(sent.contains(&event), "{event:?} is not in {sent:?}");
-        }
+        assert!(sent.contains(&history(true, false)), "{sent:?}");
+        // The UI shows what it has sent already, and would only be set back.
+        let is_value = |event: &AudioEvent| matches!(event, AudioEvent::PluginParamChanged { .. });
+        assert!(!sent.iter().any(is_value), "{sent:?}");
         control.handle(AudioCommand::RemoveEffect { place });
         assert!(
             events

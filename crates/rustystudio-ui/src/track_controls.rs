@@ -402,7 +402,7 @@ pub(crate) fn arm_button(ui: &Ui, rect: Rect, id: Id, track: &Track) -> Option<A
     let mut hint = format!("Arm track for input recording (source: {source})\n");
     hint += match track.input_source {
         InputSource::Audio if track.takes_audio() && !track.monitor => {
-            "The input cannot be heard, because the project was opened like this. \
+            "The input cannot be heard, because the project was opened like this, or a change was undone. \
              Disarm and arm the track to hear it. Use headphones to avoid feedback."
         }
         InputSource::Audio => {

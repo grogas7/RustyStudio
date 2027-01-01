@@ -987,8 +987,15 @@ fn show_empty(
     axis: &Axis,
 ) {
     let text = match view.range(target) {
-        Some(_) if view.mode_of(target).writes() => "Play and move the control to record it",
-        Some(_) => "Double-click to add a point",
+        Some(_) => match view.mode_of(target) {
+            AutomationMode::Off | AutomationMode::Read => "Double-click to add a point",
+            AutomationMode::Touch | AutomationMode::Latch => {
+                "Play and move the control to record it"
+            }
+            // Only once there is a lane, like for all others.
+            AutomationMode::Write if view.lane(target).is_some() => "Play to record it",
+            AutomationMode::Write => "Play and move the control to record it",
+        },
         None => "The plugin does not have this parameter",
     };
     if let Some(value) = view.manual_value(target) {

@@ -1,8 +1,9 @@
 //! The bar at the bottom: play or pause, record, stop, loop, tempo and position, and the mode of automation.
 
 use egui::{
-    Align2, Area, Color32, ComboBox, DragValue, FontId, Frame, Id, Label, Margin, Order, Rect,
-    Response, RichText, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, vec2,
+    Align, Align2, Area, Color32, ComboBox, DragValue, FontId, Frame, Id, Label, Layout, Margin,
+    Order, Rect, Response, RichText, Role, Sense, Stroke, StrokeKind, Ui, UiBuilder, WidgetInfo,
+    vec2,
 };
 use rustystudio_core::arrangement::{
     Arrangement, MAX_BPM, MIN_BPM, TimeSelection, Track, samples_to_beats,
@@ -75,9 +76,13 @@ pub(crate) fn show(
             commands.extend(toggle_loop(telemetry.looping, range, selection));
         }
         ui.add_space(12.0);
-        display(ui, view, commands);
-        ui.add_space(14.0);
-        show_automation_mode(ui, view, commands);
+        let display = display(ui, view, commands);
+        // To the right of everything that is in the middle of the bar.
+        let rest = ui.max_rect().with_min_x(display.right() + 14.0);
+        let layout = Layout::left_to_right(Align::Center);
+        ui.scope_builder(UiBuilder::new().max_rect(rest).layout(layout), |ui| {
+            show_automation_mode(ui, view, commands);
+        });
     });
 }
 
@@ -266,8 +271,8 @@ fn button(
     response.on_hover_text(name)
 }
 
-/// Tempo and time signature on the left, the position in both units on the right.
-fn display(ui: &mut Ui, view: &ViewState, commands: &mut Vec<AudioCommand>) {
+/// Tempo and time signature on the left, the position in both units on the right. Returns where it is.
+fn display(ui: &mut Ui, view: &ViewState, commands: &mut Vec<AudioCommand>) -> Rect {
     let arrangement = &view.arrangement;
     let telemetry = &view.telemetry;
     let size = vec2(DISPLAY_WIDTH, HEIGHT - 6.0);
@@ -321,6 +326,7 @@ fn display(ui: &mut Ui, view: &ViewState, commands: &mut Vec<AudioCommand>) {
         ui.interact(drawn, ui.scope_id().with(name), Sense::hover())
             .widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("{name} {text}")));
     }
+    rect
 }
 
 /// Formats a position as `bar.beat`, both counted from 1.

@@ -573,7 +573,19 @@ fn the_mode_of_a_lane_can_be_chosen() {
 #[test]
 fn new_lanes_get_the_mode_that_was_chosen_for_all() {
     let mut window = Window::new();
-    assert!(window.shows("Automation"));
+    // Next to the position, without covering it, and in the smallest window as well.
+    for size in [vec2(960.0, 480.0), SIZE] {
+        window.size = size;
+        window.frame(Vec::new());
+        window.frame(Vec::new());
+        let place = |window: &Window, text: &str| {
+            let mut texts = window.texts.iter();
+            texts.find(|(shown, _)| shown == text).unwrap().1
+        };
+        let label = place(&window, "Automation");
+        assert!(place(&window, "00:00.000").right() + 10.0 < label.left());
+        assert!(label.right() + 80.0 < size.x && label.center().y > size.y - 40.0);
+    }
     window.press_a(1);
     let combo = window.find("Automation") + vec2(70.0, 0.0);
     window.click_at(combo);

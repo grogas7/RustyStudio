@@ -157,6 +157,33 @@ fn plugins_at_the_same_place_are_not_mixed_up() {
     }
 }
 
+/// A project knows nothing about the plugins that were there before it was opened, but about those that were
+/// unloaded since then.
+#[test]
+fn slots_are_not_used_again_after_opening_a_project() {
+    let mut fixture = with_sound();
+    let first = fixture.player.load_plugin(OnTrack(1), &half()).unwrap();
+    let second = fixture.player.load_plugin(OnTrack(1), &half()).unwrap();
+    let set = |fixture: &mut Fixture, place, value| {
+        let player = &mut fixture.player;
+        player.set_plugin_param(place, GAIN_ID, value).unwrap();
+    };
+    set(&mut fixture, second, 0.5);
+    fixture.player.clear_history();
+    fixture.player.next_slots.clear();
+
+    fixture.player.unload_plugin(second).unwrap();
+    let third = fixture.player.load_plugin(OnTrack(1), &half()).unwrap();
+    assert!(third != first && third != second);
+    set(&mut fixture, third, 0.25);
+    assert_near(peak(&mut fixture), centred(0.2));
+    for expected in [0.5, 0.5, 0.3] {
+        undo(&mut fixture);
+        assert_near(peak(&mut fixture), centred(expected));
+    }
+    assert!(!fixture.player.history().0);
+}
+
 #[test]
 fn a_removed_bus_comes_back_with_everything() {
     let mut fixture = with_sound();
