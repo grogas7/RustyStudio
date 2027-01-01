@@ -1,4 +1,4 @@
-# Known issues and limitations of 0.7.1
+# Known issues and limitations of 0.8.0
 
 What does not work, or not in the way you may expect. The [roadmap](ROADMAP.md) has what is planned for
 later. Please report anything else as an
@@ -161,8 +161,7 @@ later. Please report anything else as an
 - At most 8 effects on each track and bus, and all of them one after the other: there are no parallel chains.
 - **A bypassed effect keeps running.** It needs as much of the processor as before. If it delays the sound, that
   delay is gone while it is bypassed.
-- Adding, moving, bypassing and unloading effects cannot be undone. Moving one while playing can be heard as a
-  small click.
+- Moving an effect while playing can be heard as a small click. Unloading one, or bringing it back, can as well.
 - An effect cannot be moved to another track or bus.
 - **The latency of plugins is shown, but not compensated.** A track or bus with a plugin that delays the
   sound is heard later than others. What is shown is what the plugin says. Some do not say anything, and
@@ -198,7 +197,6 @@ later. Please report anything else as an
 - Plugins do not get to know the tempo or the position. An arpeggiator, or anything else that follows the
   tempo, uses its own.
 - Automation changes the parameters once per block of audio, like those of effects.
-- Choosing, loading and removing an instrument cannot be undone, and neither can its parameters.
 - **A plugin that crashes takes RustyStudio down with it**, like effects.
 - If a plugin is missing when a project is opened, its track is silent and has no instrument any more.
   Saving the project like that loses the settings and the automation of the instrument.
@@ -208,11 +206,22 @@ later. Please report anything else as an
 
 ## Editing and undo
 
-- Undo covers clips, notes, tracks, automation, tempo, loop range and snapping. It does **not** cover
-  gain, pan, mute, solo, arming, the input and the height of tracks, buses, sends, the master, plugins and instruments.
-- Undoing "Insert new MIDI clip" leaves the instrument on the track.
-- Removing a plugin, an instrument, a bus or a send also removes its automation, and that cannot be
-  undone. A track that is restored by undo only gets its sends to buses that still exist.
+- **These cannot be undone:**
+  - arming a track, and hearing its input. Undoing something else must not change what gets recorded, or turn on a
+    microphone. The source of the input can be undone, but then you have to arm the track again to hear it
+  - **what you change in the own window of a plugin**, for example another preset. The plugin does not tell what has
+    changed, or how it was before. The sliders of RustyStudio can be undone
+  - the height of tracks, which has nothing to do with the sound
+  - what is not a part of the project: devices, settings, colours, the mode next to **Automation**, and which panels are
+    open
+- **Dragging a fader, a slider or a number is one step**, from pressing the button to letting go. What is typed, clicked
+  or chosen in a menu is a step of its own. Changes of the tempo in a row are a single step.
+- **The last 200 steps can be undone.** Opening a project or a new one forgets them, and they are not saved.
+- **A plugin that was unloaded stays in memory as long as it can come back**, in the last 200 steps or until another change
+  follows after undoing. There are at most 16 of these. RustyStudio saves the settings of the oldest ones and loads them
+  again when they are needed, which can take a few seconds. If that fails, a message says so, and the effect is missing.
+- The own window of a plugin is closed when it is unloaded, and stays closed when it comes back.
+- Samples and audio files that only undo can bring back stay in memory as well.
 - **Undo does not remove the star for unsaved changes**, not even back to the state that was saved.
 - While playing with **Follow** on, the timeline returns to the playhead when the middle mouse button is
   released. Turn Follow off to look somewhere else.
@@ -231,7 +240,24 @@ later. Please report anything else as an
 
 ## Automation
 
-- **Automation is drawn, not recorded.** The movements of faders and knobs are not written.
+- **The own windows of plugins are not recorded.** Only the controls of RustyStudio are: faders, pans, sends, and the
+  sliders in the panel **Plugins** and in the windows of instruments. Mute, solo and bypass cannot be automated.
+- **Write mode replaces the curve as soon as playback starts**, with the value that is set, even if you do not move
+  anything. The mode is saved with the project. Choose Read when you are done. Ctrl+Z brings the old curve back.
+- **A value is recorded every 20 ms, or with each block of audio if that takes longer.** It only becomes a point where a
+  straight line would be off by more than 0.2% of the whole range, which is about 0.13 dB for a fader. A sudden
+  change becomes a slope of 20 ms, except for switches and choices, which jump. If a lane gets longer than 1024
+  points, its latest recording becomes less exact until it fits.
+- What you do is recorded at the place of the playhead. You hear that a bit later, by the latency of the output.
+- **With the loop on, each round replaces what the last one has recorded.** All rounds together are one step to undo.
+  Moving the playhead leaves out what is in between.
+- A click on a fader is no drag. With Touch, it only changes the value that returns later. Latch and Write record it.
+- Changing the tempo, editing a lane, or removing what is being recorded divides the recording into two steps. So does
+  saving.
+- Undoing something while playing ends all recordings. With Write, they begin again with the next start of playback, or
+  when you move the control.
+- No copies are saved in the background while automation is being recorded.
+- After a recording with Touch, the fader goes back to the curve. Your last value returns when playback stops, as ever.
 - **The parameters of plugins change once per block of audio.** Fast curves are heard as small steps
   with plugins that do not smooth their parameters, such as Airwindows. Gain, pan, sends and the
   master are smooth.
@@ -258,7 +284,7 @@ later. Please report anything else as an
   wrong frequencies.
 - Files with more than two channels are played in mono. The whole file is kept in memory, which takes about
   23 MB per minute.
-- Loading a sample cannot be undone. A missing file is only looked for again when the project is opened.
+- A missing sample is only looked for again when the project is opened, or with "Load sample…".
 
 ## Projects
 

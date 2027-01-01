@@ -9,14 +9,16 @@ synthesizer and a sampler of its own, or with instrument plugins.
 
 ![The edit with audio and MIDI clips, automation, the mixer and the plugins panel](docs/images/edit.png)
 
-- **Timeline**: move, trim, split, copy and duplicate clips on a grid, with undo
+- **Timeline**: move, trim, split, copy and duplicate clips on a grid
 - **Audio and MIDI clips**: WAV files, and notes that are drawn in a piano roll or recorded from a
   keyboard
 - **Recording** of audio and MIDI at the same time, with monitoring through the plugins of a track, and
   compensation of the latency
 - **Mixer**: gain, pan, mute and solo for every track, buses, sends, meters, and a limiter on the
   master
-- **Automation** of gain, pan and sends, and of the parameters of plugins and instruments
+- **Automation** of gain, pan and sends, and of the parameters of plugins and instruments, drawn by hand or
+  recorded by moving faders
+- **Undo** for clips and notes, the mixer, plugins and instruments
 - **Effect and instrument plugins** in the CLAP and VST3 formats, with their own windows
 - **RustyStudio Synth**: four waveforms, an envelope, and a low-pass filter
 - **Sampler**: plays a WAV file at the pitch of the notes
@@ -25,7 +27,7 @@ synthesizer and a sampler of its own, or with instrument plugins.
 - **Colour schemes**: four to choose from, and an editor for your own
 - **Updates** from within the program
 
-This is version 0.7.1, an early one. Until version 0.5.0 it was called TrackRust, see
+This is version 0.8.0, an early one. Until version 0.5.0 it was called TrackRust, see
 [Coming from TrackRust](#coming-from-trackrust). Please read [what it cannot do yet](#known-limitations).
 
 ## Install
@@ -38,7 +40,7 @@ those cost money every year, so Windows warns you about it once. `SHA256SUMS.txt
 
 Windows 10 or 11, 64 bit.
 
-1. Open `RustyStudio-0.7.1-windows-x64.msi`. If "Windows protected your PC" appears, click **More info**
+1. Open `RustyStudio-0.8.0-windows-x64.msi`. If "Windows protected your PC" appears, click **More info**
    and then **Run anyway**.
 2. Follow the installer. It asks for the permission of an administrator, because RustyStudio is
    installed for all users.
@@ -209,10 +211,16 @@ can stay open while you work, and the whole window follows every change at once.
 | Ctrl+S, Ctrl+Shift+S | Save the project, or save it somewhere else |
 | Ctrl+Q | Quit |
 
-The same commands are in the menu of a clip. Right-click an empty lane to paste there. Undo
-covers clips, notes, tracks, automation, tempo, loop range and snapping, but nothing in the mixer:
-neither the settings of tracks, buses and the master, nor sends, plugins and instruments. Taking an
-instrument away also removes its settings and its automation for good.
+The same commands are in the menu of a clip. Right-click an empty lane to paste there.
+
+**Undo** covers clips, notes, tracks, automation, tempo, loop range and snapping, and everything in the mixer: gain,
+pan, mute, solo, the input source, buses, sends, the master, effects, instruments and their parameters. A few things
+are left out, see [Known limitations](#known-limitations).
+
+- Dragging a fader or a slider is one step, however long it takes. A double-click that resets it is one as well.
+- A plugin that was unloaded comes back exactly as it was, with its automation. Its own window is closed then.
+- Undoing a setting never interrupts notes that are playing.
+- The last 200 steps can be undone, until another project is opened.
 
 ### Mixer
 
@@ -244,7 +252,29 @@ mixer. Their lanes are below all tracks.
 - A coloured dot marks every control that is automated. While playing, it shows and follows the
   curve, whatever you have set. Your own setting returns when playback stops. Moving the fader
   in the meantime changes that setting.
-- **On** turns the automation of a parameter off without losing it, and **Clear** removes it.
+- **Clear** removes the curve.
+
+The button below the value is the **mode** of the lane. It decides what happens while playing:
+
+| Mode | While playing |
+|---|---|
+| Off | The curve does nothing |
+| Read | The parameter follows the curve |
+| Touch | The same, but your movements are recorded while you drag the control |
+| Latch | Recorded from your first movement on, until playback stops |
+| Write | Recorded all the time, from the start of playback to its end, even if you do not move anything |
+
+To record automation, choose **Touch**, **Latch** or **Write**, press Space, and move the fader or slider. It can be the
+one in the timeline, in the mixer, in the panel with the plugins or in the window of an instrument.
+
+- **Automation** in the bar at the bottom has the mode for everything that has no automation yet. With one of these
+  three, a parameter gets a lane as soon as you move it while playing. A lane that is there already keeps its own mode.
+- What is being recorded is red: the lane, with the curve as it is so far, and the outline of the control. You hear your
+  own setting then.
+- Only the time that was recorded changes. The rest of the curve stays exactly as it was.
+- With the loop on, each round replaces what the last one has recorded.
+- One drag with Touch is one step to undo. With Latch and Write, it is everything until playback stops. Undoing it
+  while playing also ends the recording. With Write, it begins again with the next start.
 
 ### MIDI and instruments
 
@@ -257,7 +287,7 @@ mixer. Their lanes are below all tracks.
   Its sound goes through the track's effects, fader and sends, like that of a WAV file.
 - The field with the ♪ in the row of the track and in the mixer opens the window of the instrument,
   or offers a choice if there is none. Every track has its own window. Another choice of the instrument
-  cannot be undone, and takes the settings of the previous one and its automation with it.
+  takes the settings of the previous one and its automation with it. Undoing brings them back.
 - The synth has four waveforms, an envelope (attack, decay, sustain and release), a low-pass filter
   with cutoff and resonance, and a gain. Notes that sound already follow every change. Type a value
   such as `250 ms` or `1.2 kHz` for an exact one.
@@ -344,8 +374,8 @@ Plugins that have been removed from the computer disappear from the list by them
   height, the last field has a menu with the rest.
 - Click the name of an effect to open its own window, or to bring it to the front. While it is open, there is an
   **X** next to the name, which closes the window. The plugin stays loaded.
-- Right-click an effect to **bypass** it, to move it up or down, to see its parameters, or to **unload** it. None
-  of this can be undone.
+- Right-click an effect to **bypass** it, to move it up or down, to see its parameters, or to **unload** it. All of
+  this can be undone.
 - V shows the panel **Plugins** with a card for every plugin in use. Click a card to select its track
   or bus and see its parameters, with a slider and an **A** for automation each.
 - The windows of several plugins can be open at once, and stay in front of RustyStudio. The bar **Open
@@ -419,8 +449,8 @@ The most important ones:
 - A plugin that crashes takes RustyStudio down with it.
 - The delay of plugins is shown, but not compensated.
 - VST3 plugins and the windows of plugins need Windows.
-- Changes in the mixer cannot be undone.
-- Automation is drawn by hand. The movements of faders are not recorded.
+- Arming a track, the height of tracks, and what you change in the own window of a plugin cannot be undone.
+- The own windows of plugins are not recorded as automation either.
 - Updates can only be installed on Windows, and there is no way back to the old version from within RustyStudio.
 
 [Known issues](docs/KNOWN_ISSUES.md) has all of them, the [roadmap](docs/ROADMAP.md) what is planned,

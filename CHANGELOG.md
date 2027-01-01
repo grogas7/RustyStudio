@@ -2,6 +2,52 @@
 
 What has changed in each version of RustyStudio, for its users. Until version 0.5.0, it was called TrackRust.
 
+## 0.8.0 (2027-01-02)
+
+Automation can be recorded by moving a fader, and undo covers the mixer, plugins and instruments. There is an installer
+for Windows, but no package for macOS yet.
+
+### New
+
+- **Record automation while playing.** Every lane has a mode, in its header below the name of the parameter:
+  - **Touch** records a fader or slider while you drag it. The curve takes over again when you let go.
+  - **Latch** records from the first movement on, until playback stops.
+  - **Write** records all the time, even if nobody moves anything, and replaces what was there.
+  - **Read** follows the curve as before, and **Off** ignores it.
+- This works for the gain and pan of tracks and buses, the level of sends, the gain of the master, and all parameters of
+  effects and instruments.
+- **Parameters without a lane get one as soon as you move them**, if you choose Touch, Latch or Write next to
+  **Automation** in the bar at the bottom. New lanes get this mode as well.
+- While something is recorded, its lane turns red and its control has a red outline. You hear what you do, not the
+  old curve.
+- A recorded movement becomes as few points as possible, so that the curve can still be edited by hand.
+- **Undo covers the mixer now**: gain, pan, mute, solo and the input source of tracks, buses and sends with everything
+  that belongs to them, the gain and the limiter of the master.
+- **Undo covers plugins and instruments now**: loading, unloading, moving and bypassing effects, choosing and removing
+  instruments, loading and clearing a sample, and all parameters. A plugin that was unloaded comes back exactly as it was,
+  with its automation.
+
+### Changed
+
+- **Each drag of a fader, slider or number is one step to undo.** So is the reset with a double-click, and the automation
+  that was recorded with one drag, or during one playback with Latch and Write.
+- "Insert new MIDI clip" and the instrument that it brings along are one step. Undoing it removes both.
+- "Reset to defaults" in the window of an instrument is one step as well.
+- A number that you type for a gain or a parameter only takes effect with Enter, or when you click somewhere else. Until
+  now, it did so with every key.
+- The switch **On** and **Off** of a lane has become its mode. **Clear** keeps the mode of a lane that can be recorded.
+
+### What to know before you start
+
+- **Write mode replaces automation as soon as you press Play**, also in a project that was saved like that. Ctrl+Z brings
+  back what was there.
+- What you change in the own window of a plugin is not recorded, and cannot be undone. Use the sliders in the panel
+  **Plugins**, or in the window of the instrument.
+- Arming a track and hearing its input cannot be undone. Undoing something else must not turn on a microphone.
+- Plugins that were unloaded stay in memory as long as you can bring them back, at most 16 of them. Beyond that, RustyStudio
+  loads the oldest ones again when you need them.
+- Versions from 0.4.0 on can open projects of this one. For them, a lane that is set to Touch, Latch or Write is just on.
+
 ## 0.7.1 (2027-01-01)
 
 Looking for updates works in networks with many users as well. There is an installer for Windows, but no package for

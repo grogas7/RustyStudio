@@ -592,6 +592,34 @@ Not in scope: several schemes of one's own in the list, colours for single track
 
 
 
+0.8 — Recording automation, and undo for the mixer (M12)
+
+Status: implemented on 2027-01-02, not released yet. Windows only; macOS packaging still pending runner availability.
+
+Depends on: 0.7
+
+Goal: Mix with the hands on the faders, and without fear of a wrong click.
+
+Scope:
+
+- Each automation lane has a mode: Off, Read, Touch, Latch or Write. The last three record the movements of the control of the parameter while playing. Another mode applies to parameters without a lane, which get one when they are moved.
+
+- That goes for everything that can be automated: gain and pan of tracks and buses, sends, the gain of the master, and the parameters of effects, built-in instruments and plugins that are instruments.
+
+- The control thread takes the value every 20 ms at most, and writes a point only where a straight line would miss it. The rest of the curve stays as it was. A loop overwrites its last round.
+
+- The snapshots for the audio thread leave out lanes that are being written, so it plays what the user has set. Nothing else has changed there.
+
+- Everything in the mixer, effects, instruments, samples and parameters can be undone. Unloaded plugins stay loaded as long as undoing can bring them back, and come back as the same instance.
+
+- One drag is one step to undo, together with the automation that it has recorded. A pass with Latch or Write is one step as well.
+
+Acceptance criteria: each mode writes what it should and nothing else, also with a loop and when the playhead is moved; a recorded curve has few points and stays close to the movement; every new command is undone exactly; neither undoing nor recording ends a note or loads a plugin again; the audio thread still does not allocate, lock or panic.
+
+Not in scope: recording from the own windows of plugins, automation of mute, solo and bypass, curves other than straight lines, compensation of the output latency while recording, and undo for arming and monitoring.
+
+
+
 Also planned next
 
 - The macOS package (scripts/package-macos.sh) and testing it on real hardware, as soon as GitHub has macOS runners available.
@@ -604,7 +632,7 @@ Post-0.1
 
 What else is planned, in no particular order. Each item becomes a milestone of its own, with its own scope and acceptance criteria.
 
-- Automation write, touch and latch: recording the movements of faders and knobs.
+- Recording automation from the own windows of plugins, as far as they tell what the user changes there.
 
 - Sub-block (sample-accurate) events for the parameters of plugins.
 
@@ -664,7 +692,7 @@ As of M4a, in arrangement and mixing:
 
 As of M4b, in clip editing:
 
-- Gain, pan, mute, solo and plugin changes are not undoable; arrangement edits are.
+- Gain, pan, mute, solo and plugin changes are not undoable; arrangement edits are. (They are since 0.8.)
 
 - Overlapping clips all play, but the newest clip visually hides those underneath.
 
@@ -686,7 +714,7 @@ As of M5a, in the mixer:
 
 - There can be at most 64 tracks, 16 buses, 4 sends per track and 64 sends in total.
 
-- Changes to buses and sends are not undoable. Removing a bus also removes its plugin and all sends to it. A track that is restored by undo only gets its sends to buses that still exist.
+- Changes to buses and sends are not undoable. Removing a bus also removes its plugin and all sends to it. A track that is restored by undo only gets its sends to buses that still exist. (Since 0.8, all of this can be undone.)
 
 - All tracks and buses go to the master. Sends are always taken after the fader, and buses cannot send to other buses.
 
@@ -694,7 +722,7 @@ As of M5a, in the mixer:
 
 As of M5b, in automation:
 
-- Automation is read-only in 0.1: it can be drawn and played back. Recording fader movements (write, touch) is out of scope.
+- Automation is read-only in 0.1: it can be drawn and played back. Recording fader movements (write, touch) is out of scope. (It came with 0.8.)
 
 - There can be at most 128 automated parameters, with 1024 points each. Points are connected by straight lines only.
 
@@ -702,7 +730,7 @@ As of M5b, in automation:
 
 - Automation stays where it is when clips are moved, copied or deleted.
 
-- Removing a plugin, bus or send also removes its automation, and that removal is not undoable.
+- Removing a plugin, bus or send also removes its automation, and that removal is not undoable. (It is since 0.8.)
 
 As of M5c, in MIDI:
 
@@ -716,7 +744,7 @@ As of M5c, in MIDI:
 
 - A note that begins before the playhead is not heard when playback starts in the middle of it.
 
-- Choosing an instrument and arming a track are not undoable, like all settings of a track. Undoing "Insert new MIDI clip" leaves the instrument on the track.
+- Choosing an instrument and arming a track are not undoable, like all settings of a track. Undoing "Insert new MIDI clip" leaves the instrument on the track. (Since 0.8, only arming is not undoable, and the clip takes its instrument along.)
 
 - Only the MIDI editor or the mixer can be open at a time.
 
@@ -776,7 +804,7 @@ As of M7a, in instruments:
 
 - The filter is a simple low-pass for each voice (12 dB per octave). It has no envelope of its own and does not follow the pitch.
 
-- The parameters of instruments are not undoable, like the settings of tracks and plugins. Removing an instrument also removes its settings and its automation, and that removal is not undoable either.
+- The parameters of instruments are not undoable, like the settings of tracks and plugins. Removing an instrument also removes its settings and its automation, and that removal is not undoable either. (Both are since 0.8.)
 
 - There is no preset system yet.
 
@@ -790,7 +818,7 @@ As of M7b1, in the sampler:
 
 - The file is kept in memory as a whole, in stereo, which takes 23 MB per minute at 48 kHz. A sample is loaded on the control thread, so a very long file delays other commands.
 
-- Loading and clearing a sample, the choice of the instrument and its parameters are not undoable. A missing file is only looked for again when the project is opened, or with "Load sample".
+- Loading and clearing a sample, the choice of the instrument and its parameters are not undoable. A missing file is only looked for again when the project is opened, or with "Load sample". (All of these are undoable since 0.8.)
 
 - 0.2.0 and older versions cannot open projects with a sampler. They say that the project is damaged.
 
@@ -832,7 +860,7 @@ As of M9a, in audio input:
 
 - One buffer of the input (about 10 ms) is always kept in reserve between the two callbacks. Without it, there are gaps in the sound. It adds about 10 ms to the latency of monitoring.
 
-- Input source, arming and monitoring are not undoable, like all settings of a track. They are saved with the project.
+- Input source, arming and monitoring are not undoable, like all settings of a track. They are saved with the project. (Since 0.8, the source is undoable.)
 
 - If the input is unplugged, it is turned off and has to be chosen again.
 
@@ -885,3 +913,21 @@ As of M11, in colours and on the Welcome page:
 - The title bar, the dialogs of the system and the windows of plugins do not follow the scheme, apart from dark or light in the title bar.
 
 - Settings with one of the new schemes cannot be read by 0.6.1 and older versions.
+
+As of M12, in recording automation and in undo:
+
+- Arming and monitoring stay out of the history on purpose: undoing something else must not open a microphone or change what is recorded. Undoing the source of a track never turns monitoring on.
+
+- Changes in the own window of a plugin are neither recorded nor undoable. VST3 plugins report them on the control thread, but CLAP plugins on the audio thread, which only tells that there was one.
+
+- The time of a recorded value is that of the playhead, exact to a block. The latency of the output is not taken off.
+
+- A lane still has at most 1024 points. If a pass does not fit, its tolerance is doubled until it does.
+
+- Passes are divided by everything that changes the meaning of beats or parameters, such as the tempo, by edits of automation, and by saving.
+
+- After undoing during playback, lanes in the mode Write wait for the next start, or for a movement of the control.
+
+- At most 16 plugins stay loaded only for the history. Others are loaded again with their saved state, which depends on what the plugin saves.
+
+- Undo still does not clear the mark for unsaved changes.

@@ -39,16 +39,23 @@ has a copy of the arrangement: it shows changes at once, but the control thread'
 Everything that edits the arrangement is an `EditCommand` (`rustystudio-core/src/edit.rs`):
 serializable, and with an exact inverse. `Player` carries it out through its `UndoStack`
 (`rustystudio-core/src/undo.rs`), which stores inverses rather than copies, and then sends a
-snapshot as after any other change. The audio thread knows nothing of edits or undo.
+snapshot as after any other change. The audio thread knows nothing of edits or undo. The commands for the
+mixer, plugins and instruments are in `edit/mixer.rs`. `player/edits.rs` carries all of them out, and lets plugins,
+fades and recordings follow.
 
-- **Do not change clips or remove tracks past the history**, or its inverses no longer fit.
-  Track settings and plugins are not part of it.
+- **Do not change anything past the history that is an edit**, or its inverses no longer fit. What is none:
+  arming, monitoring and the height of tracks. Undoing must never open a microphone.
+- **A drag is one step.** The UI sends `TouchControl` and `ReleaseControl` around it (`touch.rs`), and `Player` keeps the
+  inverse until then. Every new fader or slider has to send its `Movement`. What is typed or clicked is a step at once.
+- **Most `AudioCommand`s are edits**, see `AudioCommand::as_edit`. The UI shows them with the same code.
 - **Clips with audio and with notes share their IDs and commands.** `ClipRef` and `AnyClip` stand
   for either. Notes are referred to by their index, so new ones are added at the end, and nothing
   may sort them.
 - **Clip IDs are never reused.** The UI shows edits at once by applying them to its copy, except
   those that create clips, because the control thread gives out the IDs.
-- **The plugin of a removed track stays loaded** while undoing can restore the track. Imported
+- **A plugin stays loaded while undoing can bring it back** (`parked`), and returns as the same instance. Too many of
+  them are `put_away`: shut down, with their state. `Arrangement::plugin_identity` tells them apart, because
+  instruments come one after the other at the same place. Slots are never reused (`Player::new_slot`). Imported
   audio stays as long as any clip refers to it, including those in the history and the clipboard.
 
 Outputs are found and opened by `Backends` (`rustystudio-io/src/audio/backend.rs`), by their names.
@@ -116,22 +123,30 @@ bus: both have their own IDs, plugin and strip.
 
 - **The limits are checked where the arrangement is changed**, in `mixer/model.rs`, which
   returns a `MixerError`. The arrays in `Telemetry` rely on them.
-- **Buses and sends are not part of the undo history.** A restored track loses its sends to buses
-  that are gone.
 - **What is removed fades out first.** `Player` keeps removed buses and sends in `Leaving`
-  (`player/leaving.rs`) for one more snapshot.
+  (`player/leaving.rs`) for one more snapshot, unless undoing brings them back before that.
 - **Changing the mixer never creates a plugin again.** `ArrangementSnapshot::take_over` moves
   the processors from one snapshot to the next.
 
-Automation (`rustystudio-core/src/automation.rs`) is only read, never recorded. A lane belongs to
+Automation (`rustystudio-core/src/automation.rs`) can be drawn, or recorded while playing. A lane belongs to
 an `AutomationTarget`, and its values are in the unit of the target, such as decibels. Snapshots
-contain the active lanes, and `mixer.rs` explains how each block follows them.
+contain the active lanes, and `mixer.rs` explains how each block follows them. Its `AutomationMode` decides when it is
+written. The control thread does that (`player/writing.rs`): it gives the value that the user has set to an
+`AutomationPass` (`automation/write.rs`), which thins the points.
+
+- **Lanes that are being written are not in the snapshot**, so the audio thread plays the value set by hand. It never
+  writes automation itself.
+- **A pass is one step to undo**, together with the movements of the control. The arrangement only changes at its
+  end. The UI gets the lanes as `AutomationWritten` until then, and asks `ViewState::lane` for what to show.
+- **The playhead counts its jumps** (`PlaybackEngine::playhead`), or a pass would write over what was skipped.
+- **The control thread remembers the manual values of automated plugin parameters** (`manual_params`), because only the
+  audio thread knows them otherwise. Ask `Player::param_value`.
 
 - **Automation wins while playing, and the manual value returns afterwards.** Neither ever
   overwrites the other: the arrangement keeps what the user has set, and for plugins the
   `ParamTable` (`plugin/params.rs`) on the audio thread does.
-- **Lanes go with their track, bus, send or plugin.** `Player::forget_automation` also removes
-  them from the history, because only tracks can be restored.
+- **Lanes go with their track, bus, send or plugin**, and come back with it. Only if a plugin cannot be loaded again,
+  `Player::clear_place` removes everything about it from the history as well.
 
 An instrument (`rustystudio-core/src/instrument.rs`) turns the notes of a track into sound, before
 the track's effects. `InstrumentProcessor` moves from snapshot to snapshot like a plugin's
@@ -192,8 +207,8 @@ and `plugin_folders`.
 - **A plugin never saves its state while it processes audio.** The control thread suspends it first,
   see `plugin/suspension.rs`. The audio thread goes on with silence in the meantime.
 - **`PluginPlace` tells plugins apart**: a track or bus and the slot of the effect. The slot stays the same when
-  effects are moved, so it says nothing about the order, which is that of `effects`. Only files number them in
-  order, see `Project::save`.
+  effects are moved, so it says nothing about the order, which is that of `effects`, and it is not used again. Only
+  files number them in order, see `Project::save`.
 - **A bypassed effect is still processed**, or it could not save its state. The mixer leaves its sound out.
 - **An instrument is a plugin in another place**: `StripId::Instrument(track)`, next to the effects
   of the track. So loading, editor windows, saving, parking for undo and closing are the same for both. In
