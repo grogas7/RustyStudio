@@ -1,0 +1,65 @@
+[package]
+name = "rustystudio-core"
+description = "RustyStudio audio graph, DSP, plugin hosting and session model"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+
+[features]
+# Makes `BackendKind::Asio` available.
+asio = []
+# Exposes `plugin::test_plugin` to the tests of other crates.
+test-plugin = ["dep:clack-plugin", "clack-host/clack-plugin", "clack-extensions/clack-plugin"]
+
+[dependencies]
+crossbeam-channel.workspace = true
+rtrb.workspace = true
+triple_buffer.workspace = true
+serde.workspace = true
+serde_derive.workspace = true
+clack-host.workspace = true
+clack-extensions.workspace = true
+clack-plugin = { workspace = true, optional = true }
+vst3.workspace = true
+libloading.workspace = true
+ron.workspace = true
+base64.workspace = true
+directories.workspace = true
+# See `updater`.
+reqwest.workspace = true
+serde_json.workspace = true
+semver.workspace = true
+sha2.workspace = true
+hex.workspace = true
+tempfile.workspace = true
+
+# The editor windows of plugins, and starting the installer of an update.
+[target.'cfg(windows)'.dependencies.windows-sys]
+workspace = true
+features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Ole",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+]
+
+[dev-dependencies]
+# Lets this crate's own tests use the test plugin.
+rustystudio-core = { path = ".", features = ["test-plugin"] }
+
+[target.'cfg(windows)'.dev-dependencies.windows-sys]
+workspace = true
+features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"]

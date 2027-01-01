@@ -11,14 +11,14 @@ rust-version = "1.95"
 # version 3, so that is what applies to them.
 license = "GPL-3.0-or-later"
 authors = ["grogas"]
-repository = "https://github.com/grogas7/TrackRust"
+repository = "https://github.com/grogas7/RustyStudio"
 
 # Exact pins (hound and crossbeam-channel excepted): upgrades are deliberate, and Cargo.lock is committed.
 [workspace.dependencies]
 # Workspace crates
-trackrust-core = { path = "crates/trackrust-core" }
-trackrust-io = { path = "crates/trackrust-io" }
-trackrust-ui = { path = "crates/trackrust-ui" }
+rustystudio-core = { path = "crates/rustystudio-core" }
+rustystudio-io = { path = "crates/rustystudio-io" }
+rustystudio-ui = { path = "crates/rustystudio-ui" }
 
 # Communication (UI <-> control thread <-> audio callback)
 crossbeam-channel = "0.5"
@@ -49,7 +49,7 @@ eframe = "=0.38.1"
 rfd = "=0.18.0"
 
 # Plugin hosting (clack-plugin only for the test plugin). vst3 contains bindings only: the
-# host itself is in trackrust-core, and libloading loads its plugins.
+# host itself is in rustystudio-core, and libloading loads its plugins.
 clack-host = "=0.2.0"
 clack-extensions = { version = "=0.2.0", features = ["audio-ports", "clack-host", "gui", "latency", "note-ports", "params", "state"] }
 clack-plugin = "=0.2.0"
@@ -69,7 +69,7 @@ tempfile = "=3.27.0"
 winresource = "=0.1.34"
 
 [package]
-name = "trackrust"
+name = "rustystudio"
 description = "A digital audio workstation written from scratch in Rust"
 version.workspace = true
 edition.workspace = true
@@ -83,12 +83,12 @@ publish = false
 
 [features]
 # Low-latency ASIO output on Windows. Needs the ASIO SDK and libclang, see README.md.
-asio = ["trackrust-io/asio"]
+asio = ["rustystudio-io/asio"]
 
 [dependencies]
-trackrust-core.workspace = true
-trackrust-io.workspace = true
-trackrust-ui.workspace = true
+rustystudio-core.workspace = true
+rustystudio-io.workspace = true
+rustystudio-ui.workspace = true
 eframe.workspace = true
 # Writes the files that --bench-callback and --soak play.
 hound.workspace = true
@@ -102,7 +102,7 @@ winresource.workspace = true
 
 [dev-dependencies]
 # For the VST3 plugin in examples/, which the tests scan.
-trackrust-core = { workspace = true, features = ["test-plugin"] }
+rustystudio-core = { workspace = true, features = ["test-plugin"] }
 vst3.workspace = true
 
 [[example]]

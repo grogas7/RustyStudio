@@ -1,0 +1,18 @@
+[package]
+name = "rustystudio-ui"
+description = "RustyStudio egui shell, timeline and mixer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+rustystudio-core.workspace = true
+egui.workspace = true
+eframe.workspace = true
+rfd.workspace = true
+serde.workspace = true
+serde_derive.workspace = true

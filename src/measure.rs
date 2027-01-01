@@ -17,20 +17,20 @@ use std::path::{Path, PathBuf};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use trackrust_core::arrangement::Arrangement;
-use trackrust_core::automation::AutomationTarget;
-use trackrust_core::edit::EditCommand;
-use trackrust_core::error::{AudioError, TrackRustError};
-use trackrust_core::instrument::InstrumentKind;
-use trackrust_core::instrument::synth;
-use trackrust_core::message::{
+use rustystudio_core::arrangement::Arrangement;
+use rustystudio_core::automation::AutomationTarget;
+use rustystudio_core::edit::EditCommand;
+use rustystudio_core::error::{AudioError, RustyStudioError};
+use rustystudio_core::instrument::InstrumentKind;
+use rustystudio_core::instrument::synth;
+use rustystudio_core::message::{
     AudioCommand, AudioEvent, CommandSender, EventReceiver, Preferences, TelemetryReader,
     command_channel, event_channel, telemetry_channel,
 };
-use trackrust_core::midi::MidiNote;
-use trackrust_core::mixer::StripId;
-use trackrust_core::plugin::{self, PluginDescriptor, PluginFormat};
-use trackrust_io::audio::{
+use rustystudio_core::midi::MidiNote;
+use rustystudio_core::mixer::StripId;
+use rustystudio_core::plugin::{self, PluginDescriptor, PluginFormat};
+use rustystudio_io::audio::{
     CallbackMeter, CallbackStats, MemoryUse, StartOptions, spawn_control_thread,
 };
 
@@ -56,7 +56,7 @@ const PAUSE: Duration = Duration::from_millis(100);
 const SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
 
 /// `--bench-callback`, with the arguments that follow it.
-pub fn run_benchmark(args: &[String]) -> Result<(), TrackRustError> {
+pub fn run_benchmark(args: &[String]) -> Result<(), RustyStudioError> {
     let (seconds, plugin) = arguments(args, 30.0);
     let duration = Duration::from_secs_f64(seconds);
     println!(
@@ -82,7 +82,7 @@ pub fn run_benchmark(args: &[String]) -> Result<(), TrackRustError> {
 }
 
 /// `--soak`, with the arguments that follow it.
-pub fn run_soak(args: &[String]) -> Result<(), TrackRustError> {
+pub fn run_soak(args: &[String]) -> Result<(), RustyStudioError> {
     let (minutes, plugin) = arguments(args, 30.0);
     let folder = Folder::new("soak")?;
     let mut rig = Rig::start(&folder, true)?;
@@ -144,8 +144,8 @@ fn print_stats(what: &str, stats: CallbackStats) {
 struct Folder(PathBuf);
 
 impl Folder {
-    fn new(name: &str) -> Result<Self, TrackRustError> {
-        let name = format!("trackrust-{name}-{}", std::process::id());
+    fn new(name: &str) -> Result<Self, RustyStudioError> {
+        let name = format!("rustystudio-{name}-{}", std::process::id());
         let path = std::env::temp_dir().join(name);
         fs::create_dir_all(&path)?;
         Ok(Self(path))
@@ -183,7 +183,7 @@ struct Rig {
 }
 
 impl Rig {
-    fn start(folder: &Folder, autosave: bool) -> Result<Self, TrackRustError> {
+    fn start(folder: &Folder, autosave: bool) -> Result<Self, RustyStudioError> {
         let files = ["one", "two"].map(|name| folder.0.join(name).with_extension("wav"));
         for (file, frequency) in files.iter().zip([110.0, 164.8]) {
             write_tone(file, frequency)?;
@@ -221,13 +221,13 @@ impl Rig {
         Ok(rig)
     }
 
-    fn finish(self) -> Result<(), TrackRustError> {
+    fn finish(self) -> Result<(), RustyStudioError> {
         let _ = self.commands.send(AudioCommand::CloseProject);
         drop(self.commands);
         let result = self.control.join();
-        result.map_err(|_| TrackRustError::Stopped("the audio control thread"))?;
+        result.map_err(|_| RustyStudioError::Stopped("the audio control thread"))?;
         match self.errors.first() {
-            Some(error) => Err(TrackRustError::Unexpected(format!(
+            Some(error) => Err(RustyStudioError::Unexpected(format!(
                 "{} errors, the first one: {error}",
                 self.errors.len()
             ))),
@@ -250,7 +250,7 @@ impl Rig {
     ///
     /// Commands have no answers. But the device never changes its buffer size, and the error for
     /// that contains the number. So a number that is always another one makes a good mark.
-    fn sync(&mut self) -> Result<(), TrackRustError> {
+    fn sync(&mut self) -> Result<(), RustyStudioError> {
         self.fences += 1;
         let frames = 1_000_000 + self.fences;
         self.send([AudioCommand::SetBufferSize(frames)]);
@@ -259,11 +259,11 @@ impl Rig {
     }
 
     /// Takes in what the control thread reports, up to a certain event.
-    fn wait(&mut self, is_last: impl Fn(&AudioEvent) -> bool) -> Result<(), TrackRustError> {
+    fn wait(&mut self, is_last: impl Fn(&AudioEvent) -> bool) -> Result<(), RustyStudioError> {
         let deadline = Instant::now() + TIMEOUT;
         loop {
             let event = self.events.recv_deadline(deadline);
-            let event = event.map_err(|_| TrackRustError::Stopped("the audio control thread"))?;
+            let event = event.map_err(|_| RustyStudioError::Stopped("the audio control thread"))?;
             if is_last(&event) {
                 return Ok(());
             }
@@ -285,7 +285,7 @@ impl Rig {
     }
 
     /// Looks for plugins like the window does.
-    fn installed_plugins(&mut self) -> Result<Vec<PluginDescriptor>, TrackRustError> {
+    fn installed_plugins(&mut self) -> Result<Vec<PluginDescriptor>, RustyStudioError> {
         self.send([AudioCommand::ScanPlugins]);
         let deadline = Instant::now() + TIMEOUT;
         while self.scanned.is_none() && Instant::now() < deadline {
@@ -299,7 +299,7 @@ impl Rig {
     fn find_plugins(
         &mut self,
         name: Option<&str>,
-    ) -> Result<Vec<PluginDescriptor>, TrackRustError> {
+    ) -> Result<Vec<PluginDescriptor>, RustyStudioError> {
         let mut plugins = match name.map(Path::new).filter(|path| path.exists()) {
             Some(file) => plugin::scan_file(file).plugins,
             None => self.installed_plugins()?,
@@ -334,7 +334,7 @@ impl Rig {
     /// Makes the project that is measured out of an empty one, and plays it: tracks with audio,
     /// with notes, with plugins (which get audio as well, or they would have nothing to do) and
     /// without anything, all of them with sends to two buses, and with automation.
-    fn build_scene(&mut self, plugins: &[PluginDescriptor]) -> Result<(), TrackRustError> {
+    fn build_scene(&mut self, plugins: &[PluginDescriptor]) -> Result<(), RustyStudioError> {
         let missing = TRACKS.saturating_sub(self.arrangement.tracks.len());
         self.send((0..missing).map(|_| AudioCommand::AddTrack));
         self.send((0..BUSES).map(|number| AudioCommand::AddBus {
@@ -421,7 +421,7 @@ impl Rig {
         self.load_plugins(plugins)
     }
 
-    fn load_plugins(&mut self, plugins: &[PluginDescriptor]) -> Result<(), TrackRustError> {
+    fn load_plugins(&mut self, plugins: &[PluginDescriptor]) -> Result<(), RustyStudioError> {
         for (index, plugin) in WITH_PLUGIN.iter().zip(plugins) {
             self.send([AudioCommand::AddEffect {
                 strip: StripId::Track(self.track(*index)),
@@ -431,7 +431,7 @@ impl Rig {
         self.sync()
     }
 
-    fn measure(&mut self, duration: Duration) -> Result<CallbackStats, TrackRustError> {
+    fn measure(&mut self, duration: Duration) -> Result<CallbackStats, RustyStudioError> {
         std::thread::sleep(WARM_UP.min(duration));
         self.meter.reset();
         std::thread::sleep(duration);
@@ -440,7 +440,7 @@ impl Rig {
         let telemetry = self.telemetry.read();
         if !telemetry.playing || telemetry.peak == 0.0 {
             let what = "the project does not play".to_owned();
-            return Err(TrackRustError::Unexpected(what));
+            return Err(RustyStudioError::Unexpected(what));
         }
         Ok(stats)
     }
@@ -481,10 +481,10 @@ fn curves(synth_track: u64, gain_track: u64) -> Vec<EditCommand> {
 }
 
 /// A stereo file that is as long as the project, at the rate of the device.
-fn write_tone(path: &Path, frequency: f64) -> Result<(), TrackRustError> {
+fn write_tone(path: &Path, frequency: f64) -> Result<(), RustyStudioError> {
     let error = |error| match error {
-        hound::Error::IoError(error) => TrackRustError::System(error),
-        error => TrackRustError::Unexpected(error.to_string()),
+        hound::Error::IoError(error) => RustyStudioError::System(error),
+        error => RustyStudioError::Unexpected(error.to_string()),
     };
     let spec = hound::WavSpec {
         channels: 2,
@@ -581,7 +581,7 @@ fn soak(
     plugins: &[PluginDescriptor],
     duration: Duration,
     mut print: impl FnMut(String),
-) -> Result<Soaked, TrackRustError> {
+) -> Result<Soaked, RustyStudioError> {
     const MIB: f64 = 1024.0 * 1024.0;
     let project = rig.files[0].with_file_name("soak.trackrust");
     let recovery = project.with_file_name("recovery");
@@ -633,7 +633,7 @@ fn soak(
 }
 
 /// A part of a round, which gets the number of the round, the plugins and the project file.
-type Step = fn(&mut Rig, u64, &[PluginDescriptor], &Path) -> Result<(), TrackRustError>;
+type Step = fn(&mut Rig, u64, &[PluginDescriptor], &Path) -> Result<(), RustyStudioError>;
 
 const STEPS: [Step; 14] = [
     // Clips.

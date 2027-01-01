@@ -1,11 +1,11 @@
-//! The test plugin of `trackrust-core` as a real VST3 file, for `tests/plugin_scan.rs`.
+//! The test plugin of `rustystudio-core` as a real VST3 file, for `tests/plugin_scan.rs`.
 //!
 //! Depending on the name of the file that the scanner was started with, it misbehaves.
 
 use std::ffi::c_void;
 use std::time::Duration;
 
-use trackrust_core::plugin::vst3_test_plugin;
+use rustystudio_core::plugin::vst3_test_plugin;
 
 #[unsafe(no_mangle)]
 extern "system" fn GetPluginFactory() -> *mut c_void {

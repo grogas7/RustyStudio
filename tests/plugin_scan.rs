@@ -1,6 +1,6 @@
 //! Runs the real scanner process on real plugin files, including ones that crash and hang.
 //!
-//! What matters most is that this test process, which stands for TrackRust, gets to the end.
+//! What matters most is that this test process, which stands for RustyStudio, gets to the end.
 #![cfg(windows)]
 
 use std::fs;
@@ -8,9 +8,11 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use trackrust_core::plugin::{PluginError, PluginFormat, PluginScan, ScanReport, vst3_test_plugin};
+use rustystudio_core::plugin::{
+    PluginError, PluginFormat, PluginScan, ScanReport, vst3_test_plugin,
+};
 
-const SCANNER: &str = env!("CARGO_BIN_EXE_trackrust");
+const SCANNER: &str = env!("CARGO_BIN_EXE_rustystudio");
 
 /// Enough for a slow computer that runs other tests at the same time.
 const PATIENT: Duration = Duration::from_secs(60);
@@ -20,7 +22,7 @@ struct TempFolder(PathBuf);
 
 impl TempFolder {
     fn new(name: &str) -> Self {
-        let name = format!("trackrust-{}-scan-{name}", std::process::id());
+        let name = format!("rustystudio-{}-scan-{name}", std::process::id());
         let path = std::env::temp_dir().join(name);
         fs::create_dir_all(&path).unwrap();
         Self(path)
@@ -77,7 +79,7 @@ fn finds_plugins_in_files_and_bundles() {
         panic!("{report:?}");
     };
     assert_eq!(plugin.name, "Test Gain");
-    assert_eq!(plugin.vendor, "TrackRust");
+    assert_eq!(plugin.vendor, "RustyStudio");
     assert_eq!(plugin.format, PluginFormat::Vst3);
     assert_eq!(plugin.id, vst3_test_plugin::descriptor().id);
     assert_eq!(plugin.path, file);

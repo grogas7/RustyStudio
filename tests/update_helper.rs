@@ -7,12 +7,12 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 use std::{fs, thread};
 
-use trackrust_core::updater::{
+use rustystudio_core::updater::{
     INSTALL_ARGUMENT, RESTART_ARGUMENT, UPDATE_FAILED_ARGUMENT, describe_failure,
 };
 use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
 
-const PROGRAM: &str = env!("CARGO_BIN_EXE_trackrust");
+const PROGRAM: &str = env!("CARGO_BIN_EXE_rustystudio");
 const PATIENCE: Duration = Duration::from_secs(30);
 
 /// Waits until something is there.
@@ -36,7 +36,7 @@ fn running_program() -> Child {
 
 #[test]
 fn the_helpers_wait_for_the_program_and_start_it_again() {
-    let name = format!("trackrust updater {}", std::process::id());
+    let name = format!("rustystudio updater {}", std::process::id());
     let folder = std::env::temp_dir().join(name);
     fs::create_dir_all(&folder).unwrap();
     let installer = folder.join("a b.msi");

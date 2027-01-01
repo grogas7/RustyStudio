@@ -4,9 +4,9 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use trackrust_core::arrangement::beats_to_samples;
-use trackrust_core::message::{RtCommand, telemetry_channel};
-use trackrust_io::audio::{AudioError, PlaybackEngine, Player};
+use rustystudio_core::arrangement::beats_to_samples;
+use rustystudio_core::message::{RtCommand, telemetry_channel};
+use rustystudio_io::audio::{AudioError, PlaybackEngine, Player};
 
 const LATENCY_TARGET: Duration = Duration::from_millis(10);
 const SMALL_BUFFER_FRAMES: u32 = 128;
