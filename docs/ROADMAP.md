@@ -536,11 +536,13 @@ Not tested yet: an update from one published version to the next, because 0.5.0 
 
 0.6 — RustyStudio
 
-Status: complete on 2027-01-01, not released yet. Windows only; macOS packaging still pending runner availability.
+Status: released on 2027-01-01 with the tag v0.6.0 (commit fd65205), see https://github.com/grogas7/RustyStudio/releases/tag/v0.6.0. Windows only; macOS packaging still pending runner availability.
 
 Depends on: 0.5
 
 Goal: The program has a new name. Until 0.5.0, it was called TrackRust.
+
+Nothing is migrated: projects (.trackrust), settings, autosaved copies and the list of plugins of TrackRust are not taken over. Its old folder stays on the disk, and RustyStudio starts with a new one.
 
 Scope:
 
@@ -554,7 +556,7 @@ Scope:
 
 Acceptance criteria: everything works as in 0.5; the old name is only left where it is about the past; the installer replaces TrackRust 0.5.0.
 
-Not in scope: taking over projects, settings or autosaved copies of TrackRust. An update from TrackRust 0.5.0 by itself, because that looks for an installer with the old name.
+Not in scope: migrating anything from TrackRust, see above. An update from TrackRust 0.5.0 by itself, because that looks for an installer with the old name.
 
 
 
