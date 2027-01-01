@@ -92,11 +92,11 @@ fn available() -> UpdateAvailable {
         release: ReleaseInfo {
             version: "99.0.0".into(),
             tag_name: "v99.0.0".into(),
-            html_url: "https://github.com/grogas7/TrackRust/releases/tag/v99.0.0".into(),
+            html_url: "https://github.com/grogas7/RustyStudio/releases/tag/v99.0.0".into(),
             notes: "### New\n\n- **Everything**".into(),
             published_at: String::new(),
             msi_asset: Some(AssetInfo {
-                name: "TrackRust-99.0.0-windows-x64.msi".into(),
+                name: "RustyStudio-99.0.0-windows-x64.msi".into(),
                 browser_download_url: String::new(),
                 size: None,
             }),
@@ -497,7 +497,7 @@ fn the_last_question_does_not_take_a_click_for_the_one_before() {
 fn cancelling_a_download_deletes_the_file() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("http://{}", listener.local_addr().unwrap());
-    let name = "TrackRust-99.0.0-windows-x64.msi";
+    let name = "RustyStudio-99.0.0-windows-x64.msi";
     let json = format!(
         r#"{{"tag_name": "v99.0.0", "html_url": "", "assets": [{{"name": "{name}",
         "browser_download_url": "{address}/msi", "size": 2000000}}]}}"#

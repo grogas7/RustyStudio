@@ -1,4 +1,4 @@
-# Builds the installer for Windows: target/package/TrackRust-<version>-windows-x64.msi
+# Builds the installer for Windows: target/package/RustyStudio-<version>-windows-x64.msi
 #
 #   scripts/setup-asio.ps1    once, for the ASIO SDK and libclang
 #   scripts/build-msi.ps1
@@ -70,7 +70,7 @@ try {
         Invoke-Tool cargo build --release --locked --features asio
     }
     $metadata = cargo metadata --format-version 1 --no-deps --locked | ConvertFrom-Json
-    $package = $metadata.packages | Where-Object name -eq 'trackrust'
+    $package = $metadata.packages | Where-Object name -eq 'rustystudio'
     $output = Join-Path $metadata.target_directory 'package'
     $staging = Join-Path $output 'windows'
     New-Item -ItemType Directory -Force $staging | Out-Null
@@ -86,15 +86,15 @@ try {
     Invoke-Tool python scripts/third-party-notices.py x86_64-pc-windows-msvc `
         "$staging\THIRD-PARTY.txt" --features asio
 
-    $msi = Join-Path $output "TrackRust-$($package.version)-windows-x64.msi"
+    $msi = Join-Path $output "RustyStudio-$($package.version)-windows-x64.msi"
     $command += @(
-        'build', 'packaging\windows\trackrust.wxs'
+        'build', 'packaging\windows\rustystudio.wxs'
         '-arch', 'x64'
         '-ext', $UiExtension
         '-d', "Version=$($package.version)"
         '-d', "Manufacturer=$($package.authors[0])"
         '-d', "Repository=$($package.repository)"
-        '-d', "Program=$($metadata.target_directory)\release\trackrust.exe"
+        '-d', "Program=$($metadata.target_directory)\release\rustystudio.exe"
         '-d', "Assets=$root\assets"
         '-d', "Staging=$staging"
         '-pdbtype', 'none'

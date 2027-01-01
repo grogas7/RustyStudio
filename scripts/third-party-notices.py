@@ -14,7 +14,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 NAMES = ("LICENSE", "LICENCE", "COPYING", "NOTICE", "UNLICENSE", "COPYRIGHT")
 
-HEADER = """TrackRust contains the work of others, whose licences follow. Its own licence is the GNU General
+HEADER = """RustyStudio contains the work of others, whose licences follow. Its own licence is the GNU General
 Public License, see LICENSE. The source of every crate is at https://crates.io/crates/<name>.
 """
 

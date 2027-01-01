@@ -38,7 +38,7 @@ pub const RESTART_ARGUMENT: &str = "--restart-after-update";
 pub const UPDATE_FAILED_ARGUMENT: &str = "--update-failed";
 
 /// The name of the copy of the program.
-pub(super) const HELPER: &str = "trackrust-helper.exe";
+pub(super) const HELPER: &str = "rustystudio-helper.exe";
 
 /// How long the program may take to end.
 #[cfg_attr(not(windows), expect(dead_code))]
@@ -141,7 +141,7 @@ fn hand_over(
             program.into(),
         ];
         if let Err(error) = system.start(&helper, &arguments, folder) {
-            eprintln!("TrackRust will not start again after the update: {error}");
+            eprintln!("RustyStudio will not start again after the update: {error}");
         }
     }
     Ok(())
@@ -157,7 +157,7 @@ pub fn describe_failure(code: u32) -> String {
     let reason = match code {
         INSTALL_USER_EXIT => "it was cancelled".to_owned(),
         INSTALL_ALREADY_RUNNING => "another program is being installed".into(),
-        STILL_RUNNING => "TrackRust did not close in time".into(),
+        STILL_RUNNING => "RustyStudio did not close in time".into(),
         CHANGED => "the installer was changed after the download, or is gone".into(),
         NO_INSTALLER => "Windows Installer could not be started".into(),
         _ => format!("Windows Installer has reported the error {code}"),
@@ -372,8 +372,8 @@ mod windows {
         }
         let installed = std::env::var_os("ProgramW6432").or(std::env::var_os("ProgramFiles"));
         let installed = installed.map(|folder| {
-            let folder = PathBuf::from(folder).join("TrackRust");
-            folder.join("trackrust.exe")
+            let folder = PathBuf::from(folder).join("RustyStudio");
+            folder.join("rustystudio.exe")
         });
         if let Some((program, arguments)) = next_program(code, program, installed) {
             let folder = program.parent().unwrap_or(Path::new("."));
@@ -485,7 +485,7 @@ mod tests {
     /// A folder with a program and an installer.
     fn update() -> (tempfile::TempDir, PathBuf, Downloaded) {
         let folder = tempfile::tempdir().unwrap();
-        let program = folder.path().join("trackrust.exe");
+        let program = folder.path().join("rustystudio.exe");
         fs::write(&program, "program").unwrap();
         let updates = folder.path().join("updates of Zoë");
         fs::create_dir(&updates).unwrap();
@@ -500,8 +500,8 @@ mod tests {
 
     #[test]
     fn windows_installer_gets_the_right_arguments() {
-        let arguments = msiexec_arguments(Path::new(r"C:\Users\Zoë B\TrackRust-0.5.0.msi"));
-        let expected = r#"/i "C:\Users\Zoë B\TrackRust-0.5.0.msi" /passive /norestart"#;
+        let arguments = msiexec_arguments(Path::new(r"C:\Users\Zoë B\RustyStudio-0.5.0.msi"));
+        let expected = r#"/i "C:\Users\Zoë B\RustyStudio-0.5.0.msi" /passive /norestart"#;
         assert_eq!(arguments, expected);
     }
 

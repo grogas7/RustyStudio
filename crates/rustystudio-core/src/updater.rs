@@ -44,10 +44,11 @@ pub const CHECK_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 /// release if they are marked there.
 pub const OFFER_PRE_RELEASES: bool = false;
 
-const LATEST_RELEASE: &str = "https://api.github.com/repos/grogas7/TrackRust/releases/latest";
+/// The repository is the one in `Cargo.toml`, which a test makes sure of.
+const LATEST_RELEASE: &str = "https://api.github.com/repos/grogas7/RustyStudio/releases/latest";
 
 /// GitHub refuses requests without a name.
-const USER_AGENT: &str = concat!("TrackRust/", env!("CARGO_PKG_VERSION"));
+const USER_AGENT: &str = concat!("RustyStudio/", env!("CARGO_PKG_VERSION"));
 
 /// How long a check may take at most.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
@@ -230,12 +231,12 @@ fn parse_release(json: &str) -> Result<(ReleaseInfo, bool), UpdateError> {
     Ok((release, answer.prerelease))
 }
 
-/// Whether a file is the installer: `TrackRust-*-windows-x64.msi`. It becomes the name of a file on this
+/// Whether a file is the installer: `RustyStudio-*-windows-x64.msi`. It becomes the name of a file on this
 /// computer, so it may not contain anything that could lead into another folder.
 fn is_installer(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     let version = lower
-        .strip_prefix("trackrust-")
+        .strip_prefix("rustystudio-")
         .and_then(|rest| rest.strip_suffix("-windows-x64.msi"));
     let is_harmless = |c: char| c.is_ascii_alphanumeric() || ".-_+".contains(c);
     version.is_some_and(|version| !version.is_empty() && version.chars().all(is_harmless))

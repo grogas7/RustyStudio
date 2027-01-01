@@ -1,4 +1,4 @@
-"""Draws the icon of TrackRust and writes it in all formats that are needed.
+"""Draws the icon of RustyStudio and writes it in all formats that are needed.
 
     python scripts/make-icon.py
 

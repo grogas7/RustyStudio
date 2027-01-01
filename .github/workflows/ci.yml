@@ -67,7 +67,7 @@ jobs:
 
       # The check for allocations on the audio thread has to work with optimizations, too.
       - name: Test real-time safety in release
-        run: cargo test --release --locked -p trackrust-io
+        run: cargo test --release --locked -p rustystudio-io
 
       # Downloads from Steinberg and PyPI, and compares the hashes.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

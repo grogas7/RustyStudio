@@ -122,4 +122,4 @@ jobs:
         run: |
           python3 scripts/release-notes.py "$TAG" > notes.md
           (cd packages && sha256sum -- * > SHA256SUMS.txt && cat SHA256SUMS.txt)
-          gh release create "$TAG" packages/* --verify-tag --title "TrackRust ${TAG#v}" --notes-file notes.md
+          gh release create "$TAG" packages/* --verify-tag --title "RustyStudio ${TAG#v}" --notes-file notes.md

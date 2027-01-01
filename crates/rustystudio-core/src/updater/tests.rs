@@ -132,15 +132,15 @@ pub(super) fn release_json(address: &str, tag: &str, assets: &[(&str, u64)]) -> 
         })
         .collect();
     serde_json::json!({
-        "url": "https://api.github.com/repos/grogas7/TrackRust/releases/1",
-        "html_url": format!("https://github.com/grogas7/TrackRust/releases/tag/{tag}"),
+        "url": "https://api.github.com/repos/grogas7/RustyStudio/releases/1",
+        "html_url": format!("https://github.com/grogas7/RustyStudio/releases/tag/{tag}"),
         "tag_name": tag, "draft": false, "prerelease": false, "assets": assets,
         "published_at": "2026-12-31T13:09:20Z", "body": "### New\n\n- **Updates**",
     })
     .to_string()
 }
 
-pub(super) const MSI: &str = "TrackRust-0.5.0-windows-x64.msi";
+pub(super) const MSI: &str = "RustyStudio-0.5.0-windows-x64.msi";
 
 fn check(reply: Reply) -> Result<Option<UpdateAvailable>, UpdateError> {
     Server::new(|_| vec![reply]).updater().check()
@@ -194,7 +194,7 @@ fn the_installer_is_found_among_the_files() {
     };
     let some = |name: &str| Some(name.to_owned());
     assert_eq!(
-        assets(&["SHA256SUMS.txt", "TrackRust-0.5.0-macos.dmg", MSI]),
+        assets(&["SHA256SUMS.txt", "RustyStudio-0.5.0-macos.dmg", MSI]),
         (some(MSI), some("SHA256SUMS.txt"))
     );
     assert_eq!(assets(&["SHA256SUMS.txt"]), (None, some("SHA256SUMS.txt")));
@@ -202,17 +202,17 @@ fn the_installer_is_found_among_the_files() {
     assert_eq!(assets(&[]), (None, None));
 
     // Upper and lower case do not matter.
-    let other = "trackrust-0.5.0-Windows-X64.MSI";
+    let other = "rustystudio-0.5.0-Windows-X64.MSI";
     assert_eq!(assets(&[other]), (some(other), None));
     for name in [
-        "TrackRust-0.5.0-windows-arm64.msi",
-        "TrackRust-0.5.0-windows-x64.msi.txt",
-        "TrackRust--windows-x64.msi",
+        "RustyStudio-0.5.0-windows-arm64.msi",
+        "RustyStudio-0.5.0-windows-x64.msi.txt",
+        "RustyStudio--windows-x64.msi",
         "Other-0.5.0-windows-x64.msi",
         // Would be somewhere else on the disk.
-        "TrackRust-..\\..\\0.5.0-windows-x64.msi",
-        "TrackRust-../0.5.0-windows-x64.msi",
-        "TrackRust-C:0.5.0-windows-x64.msi",
+        "RustyStudio-..\\..\\0.5.0-windows-x64.msi",
+        "RustyStudio-../0.5.0-windows-x64.msi",
+        "RustyStudio-C:0.5.0-windows-x64.msi",
     ] {
         assert_eq!(assets(&[name]), (None, None), "{name}");
     }
@@ -233,7 +233,7 @@ fn a_newer_release_is_an_update() {
     let release = ReleaseInfo {
         version: "0.5.0".into(),
         tag_name: "v0.5.0".into(),
-        html_url: "https://github.com/grogas7/TrackRust/releases/tag/v0.5.0".into(),
+        html_url: "https://github.com/grogas7/RustyStudio/releases/tag/v0.5.0".into(),
         notes: "### New\n\n- **Updates**".into(),
         published_at: "2026-12-31T13:09:20Z".into(),
         msi_asset: Some(asset(MSI, 123)),
@@ -248,7 +248,7 @@ fn a_newer_release_is_an_update() {
         panic!("{requests:?}")
     };
     let request = request.to_lowercase();
-    assert!(request.contains(&format!("user-agent: trackrust/{CURRENT_VERSION}\r\n")));
+    assert!(request.contains(&format!("user-agent: rustystudio/{CURRENT_VERSION}\r\n")));
 }
 
 #[test]
@@ -327,6 +327,12 @@ fn a_check_never_takes_long() {
 #[test]
 fn only_encrypted_connections_are_used() {
     assert!(LATEST_RELEASE.starts_with("https://"));
+    let repository = env!("CARGO_PKG_REPOSITORY").strip_prefix("https://github.com/");
+    let expected = format!(
+        "https://api.github.com/repos/{}/releases/latest",
+        repository.unwrap()
+    );
+    assert_eq!(LATEST_RELEASE, expected);
     let server = Server::new(|_| Vec::new());
     let updater = Updater {
         https_only: true,

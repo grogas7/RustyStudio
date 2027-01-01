@@ -253,7 +253,7 @@ mod tests {
         (server, release)
     }
 
-    const MSI_PATH: &str = "/TrackRust-0.5.0-windows-x64.msi";
+    const MSI_PATH: &str = "/RustyStudio-0.5.0-windows-x64.msi";
 
     fn msi() -> Reply {
         Reply::ok(MSI_PATH, contents())
