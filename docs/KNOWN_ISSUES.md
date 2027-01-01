@@ -1,4 +1,4 @@
-# Known issues and limitations of 0.6.0
+# Known issues and limitations of 0.6.1
 
 What does not work, or not in the way you may expect. The [roadmap](ROADMAP.md) has what is planned for
 later. Please report anything else as an
@@ -61,6 +61,8 @@ later. Please report anything else as an
 - **The sample rate can only be chosen with ASIO**, and is the same for input and output, like the buffer size. Some
   drivers only say that they do not support a rate when it is tried. Then the old one stays. This was only tested
   with ASIO4ALL.
+- The sample rate that you have chosen for ASIO is remembered for the next start. If there are clips, theirs is used
+  instead.
 - The latency at the top right does not include the latency of plugins. The panel with the plugins shows
   both.
 - The libraries for ASIO and for audio devices take two brief locks of their own around every audio
@@ -80,6 +82,8 @@ later. Please report anything else as an
   is in use. Nothing is heard or recorded until a track is armed for it.
 - There is one input for all tracks. All of its channels are mixed to one, so a microphone on one of two
   channels is half as loud. An audio interface with many inputs makes it even quieter, because ASIO uses all of them.
+  The same goes for ASIO4ALL: every input that is turned on in its control panel is part of the mix, so turn off
+  those that you do not need.
 - What you hear is late by at least two buffers of the input and one of the output, which is about 30 ms with
   WASAPI. One of these buffers, about 10 ms, is a reserve: without it, there would be gaps in the sound. ASIO
   does without the reserve, and its buffers can be much shorter. Some

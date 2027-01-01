@@ -2,7 +2,10 @@
 
 What has changed in each version of RustyStudio, for its users. Until version 0.5.0, it was called TrackRust.
 
-## Unreleased
+## 0.6.1 (2027-01-01)
+
+ASIO drivers are used for both directions, and run at the sample rate that you choose. There is an installer for
+Windows, but no package for macOS yet.
 
 ### New
 
@@ -21,9 +24,14 @@ What has changed in each version of RustyStudio, for its users. Until version 0.
 
 ### What to know before you start
 
+- With ASIO, input and output always share one sample rate and one buffer size.
+- All input channels of an ASIO driver are mixed into one. If ASIO4ALL uses several microphones, you hear all of them.
 - While RustyStudio plays through ASIO, the input of the driver is always open. Nothing is heard or recorded until a
   track is armed for it.
 - With WASAPI, everything is as before.
+
+The full list is in
+[Known issues](https://github.com/grogas7/RustyStudio/blob/main/docs/KNOWN_ISSUES.md).
 
 ## 0.6.0 (2027-01-01)
 

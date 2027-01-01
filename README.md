@@ -24,7 +24,7 @@ synthesizer and a sampler of its own, or with instrument plugins.
 - **Projects** with all settings, a copy that is saved in the background, and recovery after a crash
 - **Updates** from within the program
 
-This is version 0.6.0, an early one. Until version 0.5.0 it was called TrackRust, see
+This is version 0.6.1, an early one. Until version 0.5.0 it was called TrackRust, see
 [Coming from TrackRust](#coming-from-trackrust). Please read [what it cannot do yet](#known-limitations).
 
 ## Install
@@ -37,7 +37,7 @@ those cost money every year, so Windows warns you about it once. `SHA256SUMS.txt
 
 Windows 10 or 11, 64 bit.
 
-1. Open `RustyStudio-0.6.0-windows-x64.msi`. If "Windows protected your PC" appears, click **More info**
+1. Open `RustyStudio-0.6.1-windows-x64.msi`. If "Windows protected your PC" appears, click **More info**
    and then **Run anyway**.
 2. Follow the installer. It asks for the permission of an administrator, because RustyStudio is
    installed for all users.
@@ -106,7 +106,8 @@ and in the other tabs. Entries that are greyed out do not exist yet.
   changed while playing. It needs the same sample rate as the clips. If it is missing at the next
   start, RustyStudio says so and plays through the default one.
 - With **ASIO**, the **sample rate** can be chosen there as well. The list has what the driver supports. Input and
-  output always share one sample rate and one buffer size. Clips only play at their own sample rate, so it cannot be
+  output always share one sample rate and one buffer size. RustyStudio remembers the rate that you have chosen for
+  the next start. Clips only play at their own sample rate, so it cannot be
   changed while there are any with the old one. With WASAPI, the sample rate is set in the settings of Windows.
 - **Settings** has three colour schemes, options for clips and tracks, and more. They are saved at
   once, for all projects. Playback goes on while another tab is open.
@@ -260,7 +261,7 @@ changing the tempo ends it.
      same device.
    - With **ASIO**, there is nothing to choose: the input comes from the same driver as the output. Which
      microphone that is depends on the driver. For ASIO4ALL, turn it on in its control panel, which opens with a
-     click on its icon next to the clock.
+     click on its icon next to the clock. All inputs that are turned on there are mixed into one.
 3. Arm a track with **R**, below its name. Its input, next to **R**, is **Audio** unless you have changed
    it or the track has an instrument. A small meter appears below these buttons.
 4. You now hear yourself through the effects, the fader and the sends of the track. That ends when you disarm
