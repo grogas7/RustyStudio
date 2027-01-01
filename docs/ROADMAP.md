@@ -594,7 +594,7 @@ Not in scope: several schemes of one's own in the list, colours for single track
 
 0.8 — Recording automation, and undo for the mixer (M12)
 
-Status: implemented on 2027-01-02, not released yet. Windows only; macOS packaging still pending runner availability.
+Status: released on 2027-01-02 with the tag v0.8.0 (commit c86026e), see https://github.com/grogas7/RustyStudio/releases/tag/v0.8.0. Windows only; macOS packaging still pending runner availability.
 
 Depends on: 0.7
 
@@ -602,7 +602,9 @@ Goal: Mix with the hands on the faders, and without fear of a wrong click.
 
 Scope:
 
-- Each automation lane has a mode: Off, Read, Touch, Latch or Write. The last three record the movements of the control of the parameter while playing. Another mode applies to parameters without a lane, which get one when they are moved.
+- Each automation lane has a mode. Off ignores the curve, and Read follows it. Touch records the control of the parameter while it is dragged, Latch from the first movement until playback stops, and Write all the time while playing.
+
+- Another mode applies to parameters without a lane. If it is one of the last three, they get a lane when they are moved.
 
 - That goes for everything that can be automated: gain and pan of tracks and buses, sends, the gain of the master, and the parameters of effects, built-in instruments and plugins that are instruments.
 
@@ -610,7 +612,9 @@ Scope:
 
 - The snapshots for the audio thread leave out lanes that are being written, so it plays what the user has set. Nothing else has changed there.
 
-- Everything in the mixer, effects, instruments, samples and parameters can be undone. Unloaded plugins stay loaded as long as undoing can bring them back, and come back as the same instance.
+- Undo covers the mixer as well: gain, pan, mute, solo and the input source of tracks, buses and sends with everything on them, and the gain and limiter of the master.
+
+- The same goes for loading, unloading, moving and bypassing effects, for the choice of instruments and samples, and for all parameters that are changed in RustyStudio itself. Unloaded plugins stay loaded as long as undoing can bring them back, and come back as the same instance.
 
 - One drag is one step to undo, together with the automation that it has recorded. A pass with Latch or Write is one step as well.
 
