@@ -3,15 +3,15 @@
 
 use egui::containers::menu::MenuConfig;
 use egui::{
-    Align, Align2, Button, Color32, CornerRadius, FontId, Id, Layout, MenuBar, Modal, Response,
-    RichText, Role, Sense, Ui, WidgetInfo, pos2, vec2,
+    Align, Align2, Button, CornerRadius, FontId, Id, Layout, MenuBar, Modal, Response, RichText,
+    Role, Sense, Ui, WidgetInfo, pos2, vec2,
 };
 
 use crate::action::Action;
 use crate::app::ViewState;
 use crate::projects::name_of;
 use crate::recent::RecentFiles;
-use crate::theme::{self, colors};
+use crate::theme::{self, colors, text_on};
 use crate::timeline::Zoom;
 use crate::widgets::icon;
 
@@ -61,6 +61,8 @@ pub(crate) struct Shell {
     pub mixer: bool,
     pub plugins: bool,
     pub device: bool,
+    /// The window in which the colour scheme is made.
+    pub scheme_editor: bool,
     pub about: bool,
 }
 
@@ -74,6 +76,7 @@ impl Default for Shell {
             mixer: false,
             plugins: false,
             device: false,
+            scheme_editor: false,
             about: false,
         }
     }
@@ -84,6 +87,7 @@ impl Shell {
     pub fn perform(&mut self, action: &Action) {
         match action {
             Action::ShowAbout => self.about = true,
+            Action::ShowSchemeEditor => self.scheme_editor = true,
             Action::OpenTab(tab) => {
                 self.tab = *tab;
                 self.edit_open |= *tab == Tab::Edit;
@@ -264,7 +268,7 @@ pub(crate) fn show_tabs(ui: &mut Ui, shell: &Shell, view: &ViewState, actions: &
             let close = ui.interact(cross, Id::unique("close edit"), Sense::click());
             close.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Close Edit 1"));
             let color = match (active, close.hovered()) {
-                (true, _) => Color32::WHITE,
+                (true, _) => text_on(colors().highlight),
                 (false, true) => colors().strong_text,
                 (false, false) => colors().weak_text,
             };
@@ -310,7 +314,7 @@ pub(crate) fn show_tabs(ui: &mut Ui, shell: &Shell, view: &ViewState, actions: &
 /// `extra` is additional space at the right end.
 fn show_tab(ui: &mut Ui, icon: &str, name: &str, active: bool, extra: f32) -> Response {
     let color = if active {
-        Color32::WHITE
+        text_on(colors().highlight)
     } else {
         colors().text
     };

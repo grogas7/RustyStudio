@@ -12,7 +12,7 @@ use rustystudio_core::input::LatencyCompensation;
 use rustystudio_core::message::{DEFAULT_AUTOSAVE_SECONDS, Preferences};
 use serde_derive::{Deserialize, Serialize};
 
-use crate::theme::{self, ColorScheme, colors};
+use crate::theme::{self, ColorScheme, Scheme, colors};
 
 /// The scales to choose from, in percent.
 pub(crate) const DISPLAY_SCALES: [u32; 6] = [75, 90, 100, 110, 125, 150];
@@ -28,6 +28,9 @@ const MAX_RECENT_PROJECTS: usize = 10;
 #[serde(default)]
 pub struct Settings {
     pub(crate) color_scheme: ColorScheme,
+    /// The user's own scheme. It stays while one of the others is chosen.
+    #[serde(skip)]
+    pub(crate) custom_scheme: Option<Scheme>,
     /// The size of everything, in percent.
     pub(crate) display_scale: u32,
     pub(crate) show_waveforms: bool,
@@ -97,6 +100,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             color_scheme: ColorScheme::default(),
+            custom_scheme: None,
             display_scale: 100,
             show_waveforms: true,
             show_clip_names: true,
@@ -158,6 +162,18 @@ impl Settings {
         }
     }
 
+    /// The values of the colour scheme that is chosen.
+    pub(crate) fn scheme(&self) -> Scheme {
+        let preset = self.color_scheme.preset();
+        preset.or(self.custom_scheme).unwrap_or_default()
+    }
+
+    /// Chooses the user's own scheme, which gets these values.
+    pub(crate) fn customize(&mut self, scheme: Scheme) {
+        self.color_scheme = ColorScheme::Custom;
+        self.custom_scheme = Some(scheme.limited());
+    }
+
     /// Puts a project at the beginning of the list.
     pub(crate) fn remember_project(&mut self, path: &Path) {
         let recent = &mut self.recent_projects;
@@ -207,6 +223,7 @@ impl TrackColors {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::theme::SWATCHES;
     use rustystudio_core::arrangement::SnapGrid;
     use std::fs;
 
@@ -227,6 +244,7 @@ mod tests {
         fs::write(&project, "").unwrap();
         let settings = Settings {
             color_scheme: ColorScheme::Light,
+            custom_scheme: None,
             display_scale: 125,
             show_waveforms: false,
             show_clip_names: false,
@@ -324,7 +342,7 @@ mod tests {
     fn new_tracks_go_through_the_colors() {
         let track = |id| Track::new(id, "");
         let mut colors = TrackColors::default();
-        let mut tracks: Vec<Track> = (1..=8).map(track).collect();
+        let mut tracks: Vec<Track> = (1..=SWATCHES as u64).map(track).collect();
         colors.update(&tracks, true);
         colors.update(&tracks, true);
         let first = colors.get(1);
@@ -333,9 +351,9 @@ mod tests {
         // After a removed track, the next one still gets the next colour. After the last
         // colour, that is the first one again.
         tracks.remove(1);
-        tracks.push(track(9));
+        tracks.push(track(17));
         colors.update(&tracks, true);
-        assert_eq!(colors.get(9), first);
+        assert_eq!(colors.get(17), first);
         // The removed track comes back.
         let second = colors.get(2);
         tracks.insert(1, track(2));
@@ -343,13 +361,13 @@ mod tests {
         assert_eq!(colors.get(2), second);
 
         // Without colours, tracks look alike, and the others keep theirs.
-        tracks.extend([track(10), track(11)]);
+        tracks.extend([track(18), track(19)]);
         colors.update(&tracks, false);
-        assert_eq!(colors.get(10), colors.get(11));
-        assert_ne!(colors.get(10), first);
-        assert_eq!(colors.get(9), first);
-        tracks.push(track(12));
+        assert_eq!(colors.get(18), colors.get(19));
+        assert_ne!(colors.get(18), first);
+        assert_eq!(colors.get(17), first);
+        tracks.push(track(20));
         colors.update(&tracks, true);
-        assert_eq!(colors.get(12), second);
+        assert_eq!(colors.get(20), second);
     }
 }

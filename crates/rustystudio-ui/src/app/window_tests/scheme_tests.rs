@@ -1,0 +1,255 @@
+//! The colour scheme: choosing one, and making one in its editor.
+
+use super::*;
+use crate::theme::{SWATCHES, Scheme, readable};
+
+/// Where the sliders of the editor are, counted from the left end of their labels, and how long they are.
+const SLIDER: [f32; 2] = [210.0, 370.0];
+const ACCENT: [f32; 2] = [116.0, 464.0];
+
+impl Window {
+    /// Opens the editor from the settings.
+    fn with_editor() -> Self {
+        let mut window = Self::new();
+        window.click("Settings");
+        window.click("Show editor…");
+        assert!(window.shows("Colour Scheme"));
+        // It has faded in by then.
+        window.frame(Vec::new());
+        window
+    }
+
+    /// Enters how much red there is where all colours are shown.
+    fn type_red(&mut self, red: &str) {
+        self.click_at(self.find("R ") + vec2(18.0, 0.0));
+        self.key(CTRL, Key::A);
+        self.type_text(red);
+        self.key(Modifiers::NONE, Key::Enter);
+    }
+
+    fn scheme(&self) -> Scheme {
+        self.app.view.settings.scheme()
+    }
+
+    /// The left edge and the middle of the row with this name in the editor.
+    #[track_caller]
+    fn editor_row(&self, name: &str) -> Pos2 {
+        let text = format!("{name}:");
+        let row = self.texts.iter().find(|(shown, _)| *shown == text);
+        row.unwrap_or_else(|| panic!("{name}")).1.left_center()
+    }
+
+    /// Where the knob is at a part of the way.
+    fn knob(&self, name: &str, [left, length]: [f32; 2], part: f32) -> Pos2 {
+        self.editor_row(name) + vec2(left + 6.0 + (length - 12.0) * part, 0.0)
+    }
+
+    fn swatch(&self, index: usize) -> Pos2 {
+        let width = ACCENT[1] / SWATCHES as f32;
+        self.editor_row("Tracks") + vec2(ACCENT[0] + (index as f32 + 0.5) * width, 0.0)
+    }
+
+    /// The colour of the largest area at a place.
+    fn fill_at(&self, pos: Pos2) -> Color32 {
+        let fills = self.fills.iter().rev();
+        let fill = fills
+            .filter(|(color, rect)| color.a() == 255 && rect.contains(pos))
+            .max_by(|a, b| a.1.area().total_cmp(&b.1.area()));
+        fill.expect("something is painted there").0
+    }
+}
+
+#[test]
+fn moving_the_sliders_changes_the_whole_window_at_once() {
+    let mut window = Window::with_editor();
+    // The page with the settings, far away from the editor.
+    let page = Pos2::new(1400.0, 780.0);
+    let before = Scheme::default();
+    assert_eq!(window.fill_at(page), colors().panel);
+    let dark = colors().panel;
+
+    let (from, to) = (
+        window.knob("Hue", SLIDER, 266.0 / 360.0),
+        window.knob("Hue", SLIDER, 1.0 / 3.0),
+    );
+    window.drag(from, to - from);
+    let hue = window.scheme().hue;
+    assert!(hue.abs_diff(120) <= 1, "{hue}");
+    assert_eq!(window.app.view.settings.color_scheme, ColorScheme::Custom);
+    assert_eq!(
+        Scheme {
+            hue: 266,
+            ..window.scheme()
+        },
+        before
+    );
+    assert_ne!(colors().panel, dark);
+    assert_eq!(window.fill_at(page), colors().panel);
+    assert_eq!(window.ctx.global_style().visuals.panel_fill, colors().panel);
+
+    // A click is enough as well, and the other values stay.
+    window.click_at(window.knob("Background", SLIDER, 0.9));
+    assert_eq!((window.scheme().background, window.scheme().hue), (90, hue));
+    assert!(!window.ctx.global_style().visuals.dark_mode);
+    assert_eq!(window.fill_at(page), colors().panel);
+    for (name, value) in [
+        (
+            "Saturation",
+            (|scheme| scheme.saturation) as fn(Scheme) -> u16,
+        ),
+        ("Highlights", |scheme| scheme.highlights),
+        ("Vividness", |scheme| scheme.vividness),
+    ] {
+        for (part, expected) in [(0.0, 0), (1.0, 100), (0.5, 50)] {
+            let last = colors();
+            window.click_at(window.knob(name, SLIDER, part));
+            assert_eq!(value(window.scheme()), expected, "{name}");
+            if expected == 50 {
+                assert_ne!(colors(), last, "{name}");
+            }
+        }
+    }
+    // None of this is any business of the control thread.
+    assert!(window.commands.try_iter().next().is_none());
+}
+
+#[test]
+fn numbers_can_be_typed_and_arrow_keys_work() {
+    let mut window = Window::with_editor();
+    let field = |window: &Window| window.editor_row("Background") + vec2(156.0, 0.0);
+    window.click_at(field(&window));
+    window.key(CTRL, Key::A);
+    window.type_text("70");
+    window.key(Modifiers::NONE, Key::Enter);
+    assert_eq!(window.scheme().background, 70);
+    // More than there is.
+    window.click_at(field(&window));
+    window.key(CTRL, Key::A);
+    window.type_text("700");
+    window.key(Modifiers::NONE, Key::Enter);
+    assert_eq!(window.scheme().background, 100);
+    // Letters that are typed do not work as shortcuts, and nothing else has happened.
+    assert!(window.commands.try_iter().next().is_none());
+
+    // From the field to its slider.
+    window.click_at(field(&window));
+    window.key(Modifiers::NONE, Key::Tab);
+    window.key(Modifiers::NONE, Key::ArrowLeft);
+    window.key(Modifiers::NONE, Key::ArrowLeft);
+    window.key(Modifiers::NONE, Key::ArrowRight);
+    assert_eq!(window.scheme().background, 99);
+}
+
+#[test]
+fn accents_are_dragged_or_picked() {
+    let mut window = Window::with_editor();
+    window.click("Edit 1");
+    window.click("clip1.wav");
+    window.sent_commands();
+    let outline = |window: &Window, color: Color32| {
+        let strokes = window.strokes.iter();
+        strokes.filter(|(stroke, _)| *stroke == color).count()
+    };
+    let purple = colors().accent;
+    assert!(outline(&window, purple) > 0);
+
+    // To green.
+    let from = window.knob("Primary Accent", ACCENT, 0.75);
+    window.drag(
+        from,
+        window.knob("Primary Accent", ACCENT, 1.0 / 3.0) - from,
+    );
+    let green = window.scheme().primary;
+    assert!(
+        green.g() > 200 && green.r() < 120 && green.b() < 120,
+        "{green:?}"
+    );
+    assert_eq!(colors().accent, green);
+    assert!(outline(&window, purple) == 0 && outline(&window, green) > 0);
+
+    // A click shows all colours instead. The numbers are in the order red, green and blue.
+    let bar = window.knob("Secondary Accent", ACCENT, 0.5);
+    let before = window.scheme();
+    window.click_at(bar);
+    assert_eq!(window.scheme(), before);
+    window.type_red("10");
+    let after = window.scheme();
+    assert_eq!(after.secondary.r(), 10);
+    assert_eq!(after.secondary.g(), before.secondary.g());
+    assert_ne!(after, before);
+    assert_eq!(after.primary, green);
+}
+
+#[test]
+fn swatches_color_the_tracks_and_can_be_edited() {
+    let mut window = Window::with_editor();
+    let clip = |window: &Window| window.app.view.clip_color(1);
+    // The first track has the ninth one.
+    let first = colors().swatches[8];
+    assert_eq!(clip(&window), first);
+    assert!(window.fills.iter().any(|(color, _)| *color == first));
+    window.click_at(window.swatch(8));
+    window.type_red("255");
+    window.key(Modifiers::NONE, Key::Escape);
+    let edited = Color32::from_rgb(255, first.g(), first.b());
+    assert_eq!(window.scheme().edited[8], Some(edited));
+    assert_eq!(clip(&window), edited);
+
+    // Another hue makes new ones, apart from that.
+    let other = window.app.view.clip_color(2);
+    window.click_at(window.knob("Hue", SLIDER, 0.1));
+    assert_eq!(clip(&window), edited);
+    assert_ne!(window.app.view.clip_color(2), other);
+    assert_eq!(window.app.view.clip_color(2), colors().swatches[11]);
+
+    // It can follow the scheme again.
+    window.click_with(PointerButton::Secondary, window.swatch(8));
+    window.click("Use the Colour of the Scheme");
+    assert_eq!(window.scheme().edited, [None; SWATCHES]);
+    assert_ne!(clip(&window), edited);
+    // The names of clips can be read on all of them.
+    for color in colors().swatches {
+        let title = colors().lane.lerp_to_gamma(color, 0.5);
+        assert_ne!(readable(colors().text, title), title);
+    }
+}
+
+#[test]
+fn presets_replace_everything_but_keep_the_own_scheme() {
+    let mut window = Window::with_editor();
+    window.click_at(window.knob("Saturation", SLIDER, 0.5));
+    let own = window.scheme();
+    assert_eq!(own.saturation, 50);
+    // Both the page and the editor show it.
+    assert_eq!(window.places("Custom").len(), 2);
+    for (from, preset) in [
+        ("Custom", ColorScheme::HighContrast),
+        ("High Contrast", ColorScheme::MidnightBlue),
+        ("Midnight Blue", ColorScheme::Light),
+    ] {
+        window.click(from);
+        // In the list, which is in front.
+        let entries = window.places(preset.label());
+        window.click_at(*entries.last().unwrap());
+        assert_eq!(window.app.view.settings.color_scheme, preset);
+        assert_eq!(Some(window.scheme()), preset.preset());
+    }
+    window.click("Light");
+    window.click("Custom");
+    assert_eq!(window.scheme(), own);
+
+    // The editor closes with its cross, and opens again.
+    window.app.shell.scheme_editor = false;
+    window.frame(Vec::new());
+    assert!(!window.shows("Colour Scheme"));
+    window.click("Show editor…");
+    window.click("Show editor…");
+    assert!(window.shows("Colour Scheme"));
+}
+
+#[test]
+fn there_is_no_own_scheme_at_first() {
+    let mut window = Window::with_editor();
+    window.click("Waveform Dark");
+    assert!(window.shows("High Contrast") && !window.shows("Custom"));
+}

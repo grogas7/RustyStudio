@@ -7,7 +7,7 @@ use rustystudio_core::midi::{MAX_VELOCITY, MidiClip};
 
 use crate::editor::Edge;
 use crate::settings::Settings;
-use crate::theme::colors;
+use crate::theme::{colors, readable};
 use crate::timeline::Scale;
 
 const TITLE_HEIGHT: f32 = 14.0;
@@ -98,7 +98,8 @@ pub(crate) fn paint(
         ne: CORNER,
         ..CornerRadius::ZERO
     };
-    painter.rect_filled(title, corners, tint(if lit { 0.5 } else { 0.38 }));
+    let title_fill = tint(if lit { 0.5 } else { 0.38 });
+    painter.rect_filled(title, corners, title_fill);
     if look.name {
         painter
             .with_clip_rect(title.shrink2(vec2(3.0, 0.0)).intersect(painter.clip_rect()))
@@ -108,7 +109,7 @@ pub(crate) fn paint(
                 Align2::LEFT_CENTER,
                 clip.name(),
                 FontId::proportional(11.0),
-                colors().text,
+                readable(colors().text, title_fill),
             );
     }
     let area = Rect::from_min_max(title.left_bottom(), rect.max).shrink2(vec2(1.0, 2.0));

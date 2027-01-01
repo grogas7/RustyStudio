@@ -28,6 +28,8 @@ pub(crate) enum Action {
     /// Asks for a new place.
     SaveProjectAs,
     ShowAbout,
+    /// Opens the window for the colour scheme.
+    ShowSchemeEditor,
     /// Looks for a new version of the program, and tells the result in a window.
     CheckForUpdates,
     OpenTab(Tab),

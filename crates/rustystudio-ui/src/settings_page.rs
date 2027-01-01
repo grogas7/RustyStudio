@@ -4,18 +4,19 @@ use std::path::Path;
 
 use egui::{
     Align2, Button, CentralPanel, Color32, ComboBox, FontId, Frame, Id, Label, Margin, Panel, Rect,
-    Role, ScrollArea, Sense, Ui, UiBuilder, WidgetInfo, pos2, vec2,
+    RichText, Role, ScrollArea, Sense, Ui, UiBuilder, WidgetInfo, pos2, vec2,
 };
 use rustystudio_core::arrangement::SnapGrid;
 use rustystudio_core::files::AppFolders;
 use rustystudio_core::message::AudioCommand;
 
-use crate::action::SHORTCUTS;
+use crate::action::{Action, SHORTCUTS};
 use crate::app::ViewState;
 use crate::browser::scan_button;
 use crate::device_panel;
+use crate::scheme_editor;
 use crate::settings::{AUTOSAVE_SECONDS, DISPLAY_SCALES, Settings};
-use crate::theme::{ColorScheme, colors};
+use crate::theme::{colors, text_on};
 use crate::updates::Updates;
 use crate::widgets::{Row, icon, section};
 
@@ -118,6 +119,7 @@ pub(crate) fn show(
     view: &mut ViewState,
     updates: &mut Updates,
     folders: Folders,
+    actions: &mut Vec<Action>,
     commands: &mut Vec<AudioCommand>,
 ) {
     Panel::left("settings navigation")
@@ -136,7 +138,7 @@ pub(crate) fn show(
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             match category {
-                Category::Appearance => show_appearance(ui, &mut view.settings),
+                Category::Appearance => show_appearance(ui, &mut view.settings, actions),
                 Category::AudioDevices => device_panel::show_on_page(ui, view, commands),
                 Category::FileLocations => {
                     section(ui, "File Locations");
@@ -195,14 +197,21 @@ fn show_navigation(ui: &mut Ui, category: &mut Category) {
         });
 }
 
-fn show_appearance(ui: &mut Ui, settings: &mut Settings) {
+fn show_appearance(ui: &mut Ui, settings: &mut Settings, actions: &mut Vec<Action>) {
     section(ui, "Look and Feel");
-    let scheme = settings.color_scheme;
-    choice(ui, "Colour scheme", scheme.label(), |ui| {
-        for option in ColorScheme::ALL {
-            ui.selectable_value(&mut settings.color_scheme, option, option.label());
-        }
+    let current = settings.color_scheme.label();
+    let rect = choice(ui, "Colour scheme", current, |ui| {
+        scheme_editor::preset_options(ui, settings);
     });
+    let left = rect.left() + FIELD_LEFT + FIELD_WIDTH + 12.0;
+    let button = Rect::from_x_y_ranges(left..=left + 110.0, rect.y_range().shrink(4.0));
+    let text = RichText::new("Show editor…").color(text_on(colors().green));
+    if ui
+        .put(button, Button::new(text).fill(colors().green))
+        .clicked()
+    {
+        actions.push(Action::ShowSchemeEditor);
+    }
     let scale = format!("{}%", settings.display_scale);
     choice(ui, "Display scale", &scale, |ui| {
         for option in DISPLAY_SCALES {
@@ -384,7 +393,8 @@ fn text_row(ui: &mut Ui, name: &str, value: &str) {
         .text(position, Align2::RIGHT_CENTER, value, font, color);
 }
 
-fn choice(ui: &mut Ui, name: &str, current: &str, options: impl FnOnce(&mut Ui)) {
+/// A line with a field to choose from. Returns where the line is.
+fn choice(ui: &mut Ui, name: &str, current: &str, options: impl FnOnce(&mut Ui)) -> Rect {
     let rect = line(ui);
     label(ui, rect, 6.0, name, colors().text);
     let left = rect.left() + FIELD_LEFT;
@@ -398,6 +408,7 @@ fn choice(ui: &mut Ui, name: &str, current: &str, options: impl FnOnce(&mut Ui))
         .show_ui(&mut ui, options)
         .response
         .accessible_name(name);
+    rect
 }
 
 fn check(ui: &mut Ui, name: &str, on: &mut bool) {
@@ -438,7 +449,7 @@ fn paint_box(ui: &Ui, row: Rect, on: bool, opacity: f32) {
             Align2::CENTER_CENTER,
             icon::CHECK,
             font,
-            Color32::BLACK,
+            text_on(colors().check),
         );
     }
 }

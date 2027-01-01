@@ -13,7 +13,7 @@ use rustystudio_core::undo::UndoStack;
 
 use super::tests::app;
 use super::*;
-use crate::theme::ColorScheme;
+use crate::theme::{ColorScheme, text_on};
 use crate::timeline::Zoom;
 
 const SIZE: egui::Vec2 = vec2(1440.0, 800.0);
@@ -995,7 +995,7 @@ fn one_button_plays_and_pauses_and_another_one_stops() {
     // Whether the first button shows a triangle, or the two bars.
     let shows_play = |window: &Window| {
         let play = icons(window, play, colors().green) == 1;
-        let pause = icons(window, record - next, Color32::WHITE) == 2;
+        let pause = icons(window, record - next, text_on(colors().green)) == 2;
         assert_ne!(play, pause);
         play
     };
@@ -1052,5 +1052,6 @@ mod mixer_tests;
 mod plugin_tests;
 mod project_tests;
 mod sampler_tests;
+mod scheme_tests;
 mod update_tests;
 mod welcome_tests;

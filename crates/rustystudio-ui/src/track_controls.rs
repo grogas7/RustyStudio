@@ -18,7 +18,7 @@ use crate::app::ViewState;
 use crate::effect_chips;
 use crate::icons;
 use crate::instrument_panel::choose_instrument;
-use crate::theme::{self, colors};
+use crate::theme::{self, colors, text_on};
 use crate::widgets::icon;
 
 pub(crate) const WIDTH: f32 = 268.0;
@@ -774,7 +774,7 @@ fn toggle_in(
             // Fits into low rows as well.
             13.0_f32.min(rect.height() * 0.95)
         }),
-        if on { Color32::WHITE } else { colors().text },
+        if on { text_on(color) } else { colors().text },
     );
     response.on_hover_text(hint).clicked()
 }

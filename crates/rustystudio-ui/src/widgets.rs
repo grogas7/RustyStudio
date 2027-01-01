@@ -1,8 +1,8 @@
 //! Small widgets that several panels share.
 
-use egui::{Align2, Color32, FontId, Rect, Response, Role, Sense, Ui, WidgetInfo, pos2, vec2};
+use egui::{Align2, FontId, Rect, Response, Role, Sense, Ui, WidgetInfo, pos2, vec2};
 
-use crate::theme::colors;
+use crate::theme::{colors, text_on};
 
 /// Space for the icon of a row, and next to its edges.
 const ICON_WIDTH: f32 = 18.0;
@@ -111,7 +111,7 @@ impl<'a> Row<'a> {
         let color = match (self.enabled, self.active) {
             (false, _) if self.is_title => colors.text,
             (false, _) => colors.weak_text,
-            (true, true) => Color32::WHITE,
+            (true, true) => text_on(colors.highlight),
             (true, false) if lit => colors.strong_text,
             (true, false) => colors.text,
         };

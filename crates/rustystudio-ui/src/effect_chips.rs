@@ -7,15 +7,15 @@
 
 use egui::text::LayoutJob;
 use egui::{
-    Align2, Button, Color32, FontId, Id, Popup, Rangef, Rect, RectAlign, Response, Role,
-    ScrollArea, Sense, Stroke, StrokeKind, Tooltip, Ui, WidgetInfo,
+    Align2, Button, FontId, Id, Popup, Rangef, Rect, RectAlign, Response, Role, ScrollArea, Sense,
+    Stroke, StrokeKind, Tooltip, Ui, WidgetInfo,
 };
 use rustystudio_core::mixer::{Effect, MAX_EFFECTS_PER_STRIP, PluginPlace, StripId};
 use rustystudio_core::plugin::{EditorState, PluginDescriptor};
 
 use crate::action::Action;
 use crate::app::ViewState;
-use crate::theme::{self, colors};
+use crate::theme::{self, colors, text_on};
 use crate::track_controls::mark_automated;
 use crate::widgets::icon;
 
@@ -176,7 +176,7 @@ fn show_effect(
             painter.rect_filled(corner.shrink(1.0), 4.0, colors().accent);
         }
         let color = if is_lit {
-            Color32::WHITE
+            text_on(colors().accent)
         } else {
             colors().strong_text
         };

@@ -17,7 +17,8 @@
 //! clips into commands. Everything else that can be asked for, by menu, panel or key, is an
 //! [`Action`](action::Action), which the [`app`] carries out. What has to be settled before
 //! another project can be opened is up to [`projects`]. The page to begin with is [`welcome`], with the
-//! [`recent`] projects and the settings of the audio device. New versions of the program are offered by
+//! [`recent`] projects and the settings of the audio device. All colours are in the [`theme`], and the
+//! [`scheme_editor`] changes them. New versions of the program are offered by
 //! [`updates`].
 
 mod action;
@@ -37,6 +38,7 @@ mod piano_roll;
 mod plugin_rack;
 mod projects;
 mod recent;
+mod scheme_editor;
 mod settings;
 mod settings_page;
 mod shell;

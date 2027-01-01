@@ -37,7 +37,7 @@ use crate::shell::{self, Shell, Tab};
 use crate::theme::{self, colors};
 use crate::timeline::{self, Timeline};
 use crate::updates::{self, Updates};
-use crate::{device_panel, open_plugins, toolbar, transport, welcome};
+use crate::{device_panel, open_plugins, scheme_editor, toolbar, transport, welcome};
 
 /// How often to look for telemetry and events while nothing is moving.
 const IDLE_REFRESH: Duration = Duration::from_millis(100);
@@ -224,7 +224,7 @@ impl RustyStudioApp {
 
     /// Applies the look of the application. To be called once, before the first frame.
     pub fn set_up(ctx: &Context) {
-        theme::apply(ctx, Settings::default().color_scheme);
+        theme::apply(ctx, &Settings::default().scheme());
         ctx.options_mut(|options| {
             // These keys zoom the timeline, not the text.
             options.zoom_with_keyboard = false;
@@ -630,7 +630,11 @@ impl RustyStudioApp {
             Action::LoadSample(track_id) => return Some(Dialog::LoadSample(track_id)),
             Action::CheckForUpdates => self.updates.check_from_menu(),
             // Only change the window.
-            Action::ShowAbout | Action::OpenTab(_) | Action::CloseEdit | Action::Toggle(_) => {}
+            Action::ShowAbout
+            | Action::ShowSchemeEditor
+            | Action::OpenTab(_)
+            | Action::CloseEdit
+            | Action::Toggle(_) => {}
         }
         None
     }
@@ -716,6 +720,7 @@ impl RustyStudioApp {
                     &mut self.view,
                     &mut self.updates,
                     folders,
+                    &mut actions,
                     &mut commands,
                 );
             }
@@ -848,8 +853,9 @@ impl RustyStudioApp {
     /// them when it is drawn.
     fn apply_settings(&mut self, ctx: &Context) {
         let settings = &self.view.settings;
-        if self.applied_settings.color_scheme != settings.color_scheme {
-            theme::apply(ctx, settings.color_scheme);
+        let scheme = settings.scheme();
+        if self.applied_settings.scheme() != scheme {
+            theme::apply(ctx, &scheme);
         }
         if self.applied_settings.display_scale != settings.display_scale {
             ctx.set_zoom_factor(settings.display_scale as f32 / 100.0);
@@ -984,6 +990,8 @@ impl RustyStudioApp {
             .show(ui.ctx(), |ui| {
                 device_panel::show(ui, &mut self.view, commands);
             });
+        let is_open = &mut self.shell.scheme_editor;
+        scheme_editor::show(ui, is_open, &mut self.view.settings);
         if self.shell.about {
             self.shell.about = shell::show_about(ui);
         }

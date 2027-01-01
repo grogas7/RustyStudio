@@ -13,7 +13,7 @@ use rustystudio_core::message::AudioCommand;
 use crate::app::ViewState;
 use crate::editor::set_loop_range;
 use crate::icons;
-use crate::theme::colors;
+use crate::theme::{colors, text_on};
 
 pub(crate) const HEIGHT: f32 = 44.0;
 
@@ -229,7 +229,7 @@ fn button(
         Stroke::NONE
     };
     let (fill, color) = match state {
-        Some((true, fill)) => (fill, Color32::WHITE),
+        Some((true, fill)) => (fill, text_on(fill)),
         _ => (colors().button, color),
     };
     ui.painter()
