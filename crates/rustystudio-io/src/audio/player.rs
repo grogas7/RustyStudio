@@ -2,6 +2,7 @@
 //! on the chosen device.
 
 mod capture;
+mod edits;
 mod input;
 mod leaving;
 mod project;
@@ -16,17 +17,13 @@ use rustystudio_core::arrangement::{Arrangement, Clip, Track, peaks, samples_to_
 use rustystudio_core::automation::AutomationTarget;
 use rustystudio_core::edit::EditCommand;
 use rustystudio_core::error::RustyStudioError;
-use rustystudio_core::input::{InputSource, InputStatus};
-use rustystudio_core::instrument::{
-    InstrumentControl, InstrumentKind, InstrumentProcessor, InstrumentSettings, Sample,
-};
-use rustystudio_core::master::Master;
+use rustystudio_core::input::InputStatus;
+use rustystudio_core::instrument::{InstrumentControl, InstrumentProcessor, InstrumentSettings};
 use rustystudio_core::message::{
     BackendKind, DeviceInfo, Preferences, Recorded, RtCommand, TelemetryWriter, midi_input_channel,
 };
 use rustystudio_core::mixer::{
-    ArrangementSnapshot, Bus, ClipSamples, MAX_BLOCK_FRAMES, PluginPlace, SampleRateMismatch,
-    StripId, check_sample_rate,
+    ArrangementSnapshot, ClipSamples, PluginPlace, SampleRateMismatch, StripId, check_sample_rate,
 };
 use rustystudio_core::plugin::{
     EditorState, ParamInfo, PluginDescriptor, PluginError, PluginProcessor, PluginSlot,
@@ -35,9 +32,10 @@ use rustystudio_core::undo::UndoStack;
 
 use super::backend::{Backends, SystemBackends};
 use super::tone::test_tone;
-use super::{AudioBackend, AudioCallback, AudioError, PlaybackEngine, load_sample, load_wav};
+use super::{AudioBackend, AudioCallback, AudioError, PlaybackEngine, load_wav};
 use crate::midi::MidiInputs;
 use capture::Capture;
+use edits::PutAway;
 use input::AudioInput;
 use leaving::Leaving;
 use project::{OpenProject, initial_arrangement};
@@ -59,7 +57,7 @@ type LoadPlugin = dyn Fn(
 /// Every change to the arrangement is sent to the audio thread as a new snapshot, see
 /// [`mixer`](rustystudio_core::mixer). Several changes in quick succession may share one.
 /// Undoing and redoing are no different: the history belongs to this thread, and all that
-/// the audio thread gets is another snapshot.
+/// the audio thread gets is another snapshot. The module [`edits`] has more about that.
 pub struct Player {
     engine: PlaybackEngine,
     /// `None` until a device has been opened.
@@ -78,11 +76,19 @@ pub struct Player {
     users: HashMap<u64, Weak<Vec<(f32, f32)>>>,
     /// The effects of all tracks and buses, and the plugins that are instruments.
     plugins: BTreeMap<PluginPlace, LoadedPlugin>,
-    /// The plugins of tracks that have been removed but can be restored by undoing. They stay
-    /// loaded, so that they come back exactly as they were.
+    /// The plugins that have been removed but can be restored by undoing, by their
+    /// [identities](Arrangement::plugin_identity). They stay loaded, so that they come back exactly as they
+    /// were.
     parked: BTreeMap<PluginPlace, LoadedPlugin>,
+    /// Those that were too many of them.
+    put_away: BTreeMap<PluginPlace, PutAway>,
     /// The places that a plugin has left or returned to since the last [`update`](Self::update).
     changed_plugins: Vec<PluginPlace>,
+    /// See [`take_changed_params`](Self::take_changed_params).
+    changed_params: Vec<(PluginPlace, u32, f64)>,
+    /// What the user has set for the parameters of plugins that are automated. While they follow automation,
+    /// the plugins do not know it.
+    manual_params: BTreeMap<AutomationTarget, f64>,
     /// The instrument of each track that has one in the snapshot, except for those that are plugins.
     instruments: BTreeMap<u64, LoadedInstrument>,
     /// Buses, sends and instruments that have been removed, until they have faded out.
@@ -98,6 +104,9 @@ pub struct Player {
     next_source_id: u64,
     /// Plugins and instruments share these.
     next_instance: u64,
+    next_parked: u64,
+    /// See [`new_slot`](Self::new_slot).
+    next_slots: BTreeMap<StripId, u32>,
     midi: MidiInputs,
     input: AudioInput,
     /// What has been recorded so far, while recording.
@@ -136,11 +145,20 @@ struct LoadedInstrument {
 
 /// The control half of a plugin.
 struct LoadedPlugin {
-    /// Tells the plugin apart from others that were on the same track before.
+    /// What the arrangement knows it by, see [`Arrangement::plugin_identity`].
+    identity: PluginPlace,
+    /// What the audio thread knows it by. Another one if the plugin has been loaded again.
     instance: u64,
     slot: PluginSlot,
     /// The audio half, while it is not in a snapshot.
     processor: Option<Box<PluginProcessor>>,
+    /// The values of parameters that it got last, and what it said about them before. It only knows them
+    /// after the next block.
+    sent: BTreeMap<u32, (Option<f64>, f64)>,
+    /// The IDs of its parameters in its own order, once somebody has asked for them.
+    param_ids: Option<Vec<u32>>,
+    /// The lower, the longer it is parked.
+    parked_as: u64,
 }
 
 /// An effect or a plugin that is an instrument, for display.
@@ -175,7 +193,10 @@ impl Player {
             users: HashMap::new(),
             plugins: BTreeMap::new(),
             parked: BTreeMap::new(),
+            put_away: BTreeMap::new(),
             changed_plugins: Vec::new(),
+            changed_params: Vec::new(),
+            manual_params: BTreeMap::new(),
             instruments: BTreeMap::new(),
             leaving: Leaving::default(),
             closing: Vec::new(),
@@ -185,6 +206,8 @@ impl Player {
             next_bus_id: 1,
             next_source_id: 1,
             next_instance: 1,
+            next_parked: 0,
+            next_slots: BTreeMap::new(),
             midi: MidiInputs::new(midi_sender),
             input: AudioInput::default(),
             take: None,
@@ -322,187 +345,12 @@ impl Player {
         std::mem::take(&mut self.arrangement_changed)
     }
 
-    /// Carries out a command and makes it a step that can be undone.
-    pub fn edit(&mut self, command: &EditCommand) -> Result<(), AudioError> {
-        self.history.push(command, &mut self.arrangement)?;
-        if let Err(error) = self.check_clips(&self.arrangement.clips) {
-            self.history.cancel(&mut self.arrangement)?;
-            return Err(error);
-        }
-        self.finish_edit();
-        Ok(())
-    }
-
-    /// Takes back the last edit, if there is one.
-    pub fn undo(&mut self) -> Result<(), AudioError> {
-        if !self.history.undo(&mut self.arrangement)? {
-            return Ok(());
-        }
-        if let Err(error) = self.check_clips(&self.arrangement.clips) {
-            self.history.redo(&mut self.arrangement)?;
-            return Err(error);
-        }
-        self.finish_edit();
-        Ok(())
-    }
-
-    /// Repeats the edit that was undone last, if there is one.
-    pub fn redo(&mut self) -> Result<(), AudioError> {
-        if !self.history.redo(&mut self.arrangement)? {
-            return Ok(());
-        }
-        if let Err(error) = self.check_clips(&self.arrangement.clips) {
-            self.history.undo(&mut self.arrangement)?;
-            return Err(error);
-        }
-        self.finish_edit();
-        Ok(())
-    }
-
-    /// Whether there is something to undo and to redo.
-    pub fn history(&self) -> (bool, bool) {
-        (self.history.can_undo(), self.history.can_redo())
-    }
-
-    pub fn clear_history(&mut self) {
-        self.history.clear();
-        self.finish_edit();
-    }
-
-    /// Checks that the device can play these clips. An edit can bring back some that were
-    /// deleted or copied while another device was in use.
-    fn check_clips(&self, clips: &[Clip]) -> Result<(), AudioError> {
-        if self.backend.is_some() {
-            check_sample_rate(clips, self.engine.device_info().sample_rate)?;
-        }
-        Ok(())
-    }
-
-    /// Lets the plugins follow their tracks after an edit, and sends the result to the audio
-    /// thread.
-    fn finish_edit(&mut self) {
-        let exists = |place: &PluginPlace| self.arrangement.strip_name(place.strip).is_some();
-        let removed = self.plugins.extract_if(.., |place, _| !exists(place));
-        for (place, mut plugin) in removed {
-            plugin.slot.close_editor();
-            self.parked.insert(place, plugin);
-            self.changed_plugins.push(place);
-        }
-        let restored = self.parked.extract_if(.., |place, _| exists(place));
-        for (place, plugin) in restored {
-            self.plugins.insert(place, plugin);
-            self.changed_plugins.push(place);
-        }
-        let can_return = |place: &PluginPlace| match place.strip {
-            StripId::Track(id) | StripId::Instrument(id) => self.history.can_restore_track(id),
-            StripId::Bus(_) => false,
-        };
-        let forgotten: Vec<LoadedPlugin> = self
-            .parked
-            .extract_if(.., |place, _| !can_return(place))
-            .map(|(_, plugin)| plugin)
-            .collect();
-        for plugin in forgotten {
-            self.close_plugin(plugin);
-        }
-        // A plugin that has been parked may have failed since then.
-        let places = self.arrangement.plugin_places();
-        let lost: Vec<PluginPlace> = places
-            .filter(|place| !self.plugins.contains_key(place))
-            .collect();
-        for place in lost {
-            self.clear_place(place);
-        }
-        self.changed();
-    }
-
-    /// Forgets that there was a plugin, together with the automation of its parameters.
-    fn clear_place(&mut self, place: PluginPlace) {
-        if let StripId::Instrument(track_id) = place.strip {
-            self.arrangement.set_instrument(track_id, None);
-        } else {
-            self.arrangement.remove_effect(place);
-        }
-        self.forget_automation(|target| target.is_param_of(place));
-    }
-
-    /// Removes automation together with what it belongs to, also from the history. Buses, sends
-    /// and plugins cannot be restored, and another plugin may use the same IDs for something
-    /// else.
-    fn forget_automation(&mut self, gone: impl Fn(AutomationTarget) -> bool) {
-        self.arrangement.remove_automation(&gone);
-        self.history.forget_automation(&gone);
-    }
-
-    pub fn add_track(&mut self) -> Result<(), AudioError> {
-        let track = self.arrangement.new_track(self.next_track_id);
-        self.next_track_id += 1;
-        self.edit(&EditCommand::InsertTrack {
-            index: self.arrangement.tracks.len(),
-            track: Box::new(track),
-            clips: Vec::new(),
-            automation: Vec::new(),
-        })
-    }
-
-    /// Changes a track's settings, unless it has been removed in the meantime. These changes
-    /// cannot be undone.
-    pub fn edit_track(&mut self, track_id: u64, edit: impl FnOnce(&mut Track)) {
-        if let Some(track) = self.arrangement.track_mut(track_id) {
-            edit(track);
-            self.changed();
-        }
-    }
-
     /// Changes how high a track is in the timeline. Neither the audio thread nor the history cares. The
     /// UI, which is where this comes from, shows it already.
     pub fn set_track_height(&mut self, track_id: u64, height: Option<f32>) {
         if let Some(track) = self.arrangement.track_mut(track_id) {
             track.set_height(height);
             self.project.touch();
-        }
-    }
-
-    /// Gives a track another instrument, or takes it away. This cannot be undone either, and
-    /// neither can the loss of what the user has set for the previous one, and of its automation. It
-    /// may also change the source of the track, see [`Arrangement::set_instrument`].
-    pub fn set_instrument(
-        &mut self,
-        track_id: u64,
-        instrument: Option<InstrumentKind>,
-    ) -> Result<(), AudioError> {
-        self.change_source(track_id, |player| {
-            if player.arrangement.set_instrument(track_id, instrument) {
-                player.take_plugin_out(StripId::Instrument(track_id).into());
-                player.forget_automation(|target| target.is_of_instrument(track_id));
-                player.changed();
-            }
-        })
-    }
-
-    /// Loads a plugin as the instrument of a track, which keeps what it has if this fails. The same
-    /// rules apply as for [`set_instrument`](Self::set_instrument).
-    pub fn set_instrument_plugin(
-        &mut self,
-        track_id: u64,
-        descriptor: &PluginDescriptor,
-    ) -> Result<(), AudioError> {
-        self.load_plugin(StripId::Instrument(track_id), descriptor)
-            .map(|_| ())
-    }
-
-    /// Changes a parameter of the instrument of a track, if it has one with such a parameter.
-    ///
-    /// The audio thread does not get a new snapshot for this. All that it gets is the new value,
-    /// through the queue of the instrument.
-    pub fn set_instrument_param(&mut self, track_id: u64, param_id: u32, value: f64) {
-        let Some(track) = self.arrangement.track_mut(track_id) else {
-            return;
-        };
-        if track.set_instrument_param(param_id, value) {
-            self.project.touch();
-            self.arrangement_changed = true;
-            self.send_instrument_params();
         }
     }
 
@@ -516,77 +364,25 @@ impl Player {
         }
     }
 
-    /// Loads a WAV file into the sampler of a track, unless that has another instrument by now. If
-    /// the file cannot be read, the sampler keeps the one that it has. Like the choice of an
-    /// instrument, this cannot be undone.
-    ///
-    /// The sampler ends all notes, and plays the next ones with the new sample. The audio thread gets
-    /// a new instrument for that, see [`send_snapshot`](Self::send_snapshot).
-    pub fn load_sample(&mut self, track_id: u64, path: &Path) -> Result<(), AudioError> {
-        let has_sampler = |track: &Track| track.instrument == Some(InstrumentKind::Sampler);
-        if !self.arrangement.track(track_id).is_some_and(has_sampler) {
-            return Ok(());
-        }
-        // The project may be opened from another folder.
-        let path = std::path::absolute(path).unwrap_or(path.to_owned());
-        let audio = Some(Arc::new(load_sample(&path)?));
-        self.edit_track(track_id, |track| {
-            track.sampler.sample = Some(Sample { path, audio });
-        });
-        Ok(())
-    }
-
-    /// Takes the sample out of the sampler of a track. This cannot be undone either.
-    pub fn clear_sample(&mut self, track_id: u64) {
-        let track = self.arrangement.track(track_id);
-        if track.is_some_and(|track| track.sampler.sample.is_some()) {
-            self.edit_track(track_id, |track| track.sampler.sample = None);
-        }
-    }
-
     /// Whether a track gets what arrives from its source. Audio can be heard then as well, see
     /// [`Track::set_armed`].
+    ///
+    /// This is no edit: undoing something else must not change what gets recorded, or open a microphone.
     pub fn arm_track(&mut self, track_id: u64, armed: bool) -> Result<(), AudioError> {
-        self.change_source(track_id, |player| {
-            player.edit_track(track_id, |track| track.set_armed(armed));
-        })
-    }
-
-    /// Changes what arming a track means.
-    pub fn set_input_source(
-        &mut self,
-        track_id: u64,
-        source: InputSource,
-    ) -> Result<(), AudioError> {
-        self.change_source(track_id, |player| {
-            player.edit_track(track_id, |track| track.set_input_source(source));
-        })
-    }
-
-    /// Makes a change after which a track may not get any MIDI any more. If so, the notes that it is
-    /// recording end here.
-    fn change_source(
-        &mut self,
-        track_id: u64,
-        change: impl FnOnce(&mut Self),
-    ) -> Result<(), AudioError> {
-        // What was played before still goes to the tracks that were armed then.
-        let result = self.update_recording();
-        let takes_midi = |player: &Self| {
-            let track = player.arrangement.track(track_id);
-            track.is_some_and(Track::takes_midi)
-        };
-        let before = takes_midi(self);
-        change(self);
-        if before && !takes_midi(self) {
-            let sample_rate = self.engine.device_info().sample_rate;
-            let position = self.engine.position();
-            let beat = samples_to_beats(position, self.arrangement.bpm, sample_rate);
-            if let Some(take) = &mut self.take {
-                take.disarm(track_id, beat);
+        self.change_source(|player| {
+            if let Some(track) = player.arrangement.track_mut(track_id) {
+                track.set_armed(armed);
+                player.changed();
             }
+        })
+    }
+
+    /// Whether the audio input can be heard through a track that is armed for it. No edit either.
+    pub fn set_monitor(&mut self, track_id: u64, monitor: bool) {
+        if let Some(track) = self.arrangement.track_mut(track_id) {
+            track.monitor = monitor;
+            self.changed();
         }
-        result
     }
 
     /// Collects what has been recorded since the last call. When the recording has ended, it
@@ -646,70 +442,6 @@ impl Player {
     fn midi_input_changed(&mut self) -> Result<(), AudioError> {
         self.engine.set_midi_open(self.midi.open_port().is_some());
         self.engine.send(RtCommand::ReleaseNotes)
-    }
-
-    /// Changes the master. As with tracks, this cannot be undone.
-    pub fn edit_master(&mut self, edit: impl FnOnce(&mut Master)) {
-        edit(&mut self.arrangement.master);
-        self.changed();
-    }
-
-    /// Adds a bus at the end and returns its ID. Without a name, it gets a number. Buses and
-    /// sends are not part of the history either.
-    pub fn add_bus(&mut self, name: &str) -> Result<u64, AudioError> {
-        let id = self.next_bus_id;
-        self.arrangement.add_bus(id, name)?;
-        self.next_bus_id += 1;
-        self.changed();
-        Ok(id)
-    }
-
-    /// Removes a bus and all sends to it, and shuts its effects down as soon as the bus has
-    /// faded out and the audio thread has given them back.
-    pub fn remove_bus(&mut self, bus_id: u64) {
-        let Some((bus, sends)) = self.arrangement.remove_bus(bus_id) else {
-            return;
-        };
-        self.forget_automation(|target| target.needs_bus(bus_id));
-        let is_on_bus = |place: &PluginPlace| place.strip == StripId::Bus(bus_id);
-        let plugins = self.plugins.extract_if(.., |place, _| is_on_bus(place));
-        let mut plugins: Vec<(PluginPlace, LoadedPlugin)> = plugins.collect();
-        for (place, plugin) in &mut plugins {
-            plugin.slot.close_editor();
-            self.changed_plugins.push(*place);
-        }
-        self.leaving.add_bus(bus, sends, plugins);
-        self.changed();
-    }
-
-    /// Changes a bus's settings, unless it has been removed in the meantime.
-    pub fn edit_bus(&mut self, bus_id: u64, edit: impl FnOnce(&mut Bus)) {
-        if let Some(bus) = self.arrangement.bus_mut(bus_id) {
-            edit(bus);
-            self.changed();
-        }
-    }
-
-    pub fn add_send(&mut self, track_id: u64, bus_id: u64) -> Result<(), AudioError> {
-        self.arrangement.add_send(track_id, bus_id)?;
-        self.changed();
-        Ok(())
-    }
-
-    /// Changes a send, unless it has been removed in the meantime.
-    pub fn set_send(&mut self, track_id: u64, bus_id: u64, level_db: f32, enabled: bool) {
-        self.arrangement
-            .set_send(track_id, bus_id, level_db, enabled);
-        self.changed();
-    }
-
-    pub fn remove_send(&mut self, track_id: u64, bus_id: u64) {
-        if let Some(send) = self.arrangement.remove_send(track_id, bus_id) {
-            let level = AutomationTarget::TrackSendLevel { track_id, bus_id };
-            self.forget_automation(|target| target == level);
-            self.leaving.add_send(track_id, send);
-            self.changed();
-        }
     }
 
     /// Adds a WAV file to a track and returns the ID of the new clip. The file has to have
@@ -786,145 +518,6 @@ impl Player {
         });
     }
 
-    /// Loads a plugin and returns where it is now. An effect comes after those that the track or bus has
-    /// already. An instrument takes the place of the current one, which is kept if this fails. The
-    /// automation of its parameters stays if it is the same plugin.
-    pub fn load_plugin(
-        &mut self,
-        strip: StripId,
-        descriptor: &PluginDescriptor,
-    ) -> Result<PluginPlace, AudioError> {
-        if self.backend.is_none() {
-            return Err(AudioError::DeviceNotFound);
-        }
-        match (strip, self.arrangement.strip_name(strip)) {
-            (StripId::Track(_) | StripId::Instrument(_), None) => {
-                return Err(AudioError::TrackNotFound);
-            }
-            (StripId::Instrument(_), Some(_)) => {}
-            // Before it is loaded, which may take a while.
-            _ => self.arrangement.check_new_effect(strip)?,
-        }
-        let sample_rate = self.engine.device_info().sample_rate;
-        let (slot, processor) = (self.load_plugin)(descriptor, sample_rate, MAX_BLOCK_FRAMES)?;
-        let is_instrument = slot.descriptor().is_instrument;
-        if is_instrument != matches!(strip, StripId::Instrument(_)) {
-            slot.close(processor);
-            return Err(PluginError::WrongKind { is_instrument }.into());
-        }
-        match strip {
-            StripId::Instrument(track_id) => {
-                self.change_source(track_id, |player| {
-                    player.install_instrument(track_id, slot, processor);
-                })?;
-                Ok(strip.into())
-            }
-            _ => self.install_effect(strip, slot, processor),
-        }
-    }
-
-    pub(super) fn install_effect(
-        &mut self,
-        strip: StripId,
-        slot: PluginSlot,
-        processor: Box<PluginProcessor>,
-    ) -> Result<PluginPlace, AudioError> {
-        let place = match self
-            .arrangement
-            .add_effect(strip, slot.descriptor().clone())
-        {
-            Ok(place) => place,
-            Err(error) => {
-                slot.close(processor);
-                return Err(error.into());
-            }
-        };
-        self.install_plugin(place, slot, processor);
-        Ok(place)
-    }
-
-    fn install_instrument(
-        &mut self,
-        track_id: u64,
-        slot: PluginSlot,
-        processor: Box<PluginProcessor>,
-    ) {
-        let place = StripId::Instrument(track_id).into();
-        let new = slot.descriptor();
-        let old = self.plugins.get(&place).map(|old| old.slot.descriptor());
-        let is_same = old.is_some_and(|old| (old.format, &old.id) == (new.format, &new.id));
-        let descriptor = new.clone();
-        if is_same {
-            self.take_plugin_out(place);
-            self.arrangement.update_plugin(place, descriptor);
-        } else {
-            self.unload_plugin(place);
-            self.arrangement.set_instrument_plugin(track_id, descriptor);
-            self.history
-                .forget_automation(|target| target.is_of_instrument(track_id));
-        }
-        self.install_plugin(place, slot, processor);
-    }
-
-    /// The arrangement has to know about it already.
-    fn install_plugin(
-        &mut self,
-        place: PluginPlace,
-        slot: PluginSlot,
-        processor: Box<PluginProcessor>,
-    ) {
-        let plugin = LoadedPlugin {
-            instance: self.next_instance,
-            slot,
-            processor: Some(processor),
-        };
-        self.next_instance += 1;
-        self.plugins.insert(place, plugin);
-        self.changed();
-    }
-
-    /// Takes a plugin out of the signal path and shuts it down as soon as the audio thread has given it
-    /// back. This also removes the automation of its parameters. The other effects stay as they are.
-    pub fn unload_plugin(&mut self, place: impl Into<PluginPlace>) {
-        let place = place.into();
-        self.forget_automation(|target| target.is_param_of(place));
-        self.take_plugin_out(place);
-    }
-
-    fn take_plugin_out(&mut self, place: PluginPlace) {
-        let Some(mut plugin) = self.plugins.remove(&place) else {
-            return;
-        };
-        match place.strip {
-            // Whatever takes its place is up to the caller. If the audio thread has it, it fades out.
-            StripId::Instrument(track_id) => {
-                if plugin.processor.is_none() {
-                    self.leaving.add_instrument(track_id, plugin.instance);
-                }
-            }
-            _ => {
-                self.arrangement.remove_effect(place);
-            }
-        }
-        plugin.slot.close_editor();
-        self.close_plugin(plugin);
-        self.changed();
-    }
-
-    /// Lets the sound go past an effect, or through it again. It keeps running in the meantime.
-    pub fn bypass_effect(&mut self, place: PluginPlace, bypass: bool) {
-        if self.arrangement.set_bypass(place, bypass) {
-            self.changed();
-        }
-    }
-
-    /// Moves an effect to another index among those of its track or bus. It goes on with what it is playing.
-    pub fn move_effect(&mut self, place: PluginPlace, index: usize) {
-        if self.arrangement.move_effect(place, index) {
-            self.changed();
-        }
-    }
-
     /// Shuts a plugin down, as soon as the audio thread has given it back.
     fn close_plugin(&mut self, mut plugin: LoadedPlugin) {
         match plugin.processor.take() {
@@ -933,28 +526,17 @@ impl Player {
         }
     }
 
-    /// Does nothing if the plugin has been unloaded in the meantime, like the methods below.
-    pub fn set_plugin_param(
-        &mut self,
-        place: impl Into<PluginPlace>,
-        param_id: u32,
-        value: f64,
-    ) -> Result<(), AudioError> {
-        match self.plugins.get_mut(&place.into()) {
-            Some(plugin) => {
-                plugin.slot.set_param(param_id, value)?;
-                self.project.touch();
-                Ok(())
-            }
-            None => Ok(()),
-        }
-    }
-
     /// Notices what the user has changed in the windows of plugins.
     fn collect_plugin_edits(&mut self) {
+        let is_playing = self.engine.is_playing();
         for (place, plugin) in &mut self.plugins {
             if plugin.slot.take_edited() {
                 self.project.touch();
+                if !is_playing {
+                    // Asks the plugin again.
+                    self.manual_params
+                        .retain(|target, _| !target.is_param_of(*place));
+                }
                 // The audio thread only reports the values of one plugin, which is an effect.
                 if place.instrument_of().is_some() && !self.changed_plugins.contains(place) {
                     self.changed_plugins.push(*place);
@@ -1001,10 +583,14 @@ impl Player {
         for plugin in self.parked.values_mut() {
             plugin.slot.update();
         }
+        self.put_plugins_away();
         let mut changed = std::mem::take(&mut self.changed_plugins);
         for (place, plugin) in &mut self.plugins {
-            if plugin.slot.update() && !changed.contains(place) {
-                changed.push(*place);
+            if plugin.slot.update() {
+                plugin.param_ids = None;
+                if !changed.contains(place) {
+                    changed.push(*place);
+                }
             }
         }
         self.collect_plugin_edits();
@@ -1063,6 +649,7 @@ impl Player {
     fn send_snapshot(&mut self) -> Result<(), SampleRateMismatch> {
         let sample_rate = self.engine.device_info().sample_rate;
         self.update_instruments(sample_rate);
+        self.remember_manual_params();
         let arrangement = self.leaving.with_what_fades(&self.arrangement);
         let mut snapshot = ArrangementSnapshot::new(&arrangement, &self.samples, sample_rate)?;
         for (track_id, instance) in self.leaving.instruments() {
@@ -1085,14 +672,12 @@ impl Player {
             }
             snapshot.set_plugin(*place, plugin.instance, plugin.processor.take());
         }
-        for (place, plugin) in self.leaving.plugins_mut() {
-            snapshot.set_plugin(*place, plugin.instance, plugin.processor.take());
+        for (place, instance) in self.leaving.plugins() {
+            snapshot.set_plugin(place, instance, None);
         }
         self.engine.set_snapshot(snapshot);
         self.snapshot_outdated = !self.leaving.is_empty();
-        for plugin in self.leaving.clear() {
-            self.close_plugin(plugin);
-        }
+        self.leaving.clear();
         Ok(())
     }
 
@@ -1160,12 +745,7 @@ impl Player {
                 // Still in use, so it goes along with the next snapshot.
                 plugin.processor = Some(processor);
                 self.snapshot_outdated = true;
-            } else if let Some(plugin) = self
-                .parked
-                .values_mut()
-                .chain(self.leaving.plugins_mut().map(|(_, plugin)| plugin))
-                .find(|plugin| plugin.instance == instance)
-            {
+            } else if let Some(plugin) = self.parked.values_mut().find(|p| p.instance == instance) {
                 plugin.processor = Some(processor);
             }
         }
@@ -1279,9 +859,7 @@ impl Player {
         let returned = self.engine.take_plugins();
         self.receive_plugins(returned);
         // Without a stream, there is nothing to fade out.
-        for plugin in self.leaving.clear() {
-            self.close_plugin(plugin);
-        }
+        self.leaving.clear();
         let mut result = Ok(());
         let mut lost = Vec::new();
         self.plugins.retain(|place, plugin| {
@@ -1308,6 +886,23 @@ impl Player {
 }
 
 impl LoadedPlugin {
+    fn new(
+        identity: PluginPlace,
+        instance: u64,
+        slot: PluginSlot,
+        processor: Box<PluginProcessor>,
+    ) -> Self {
+        Self {
+            identity,
+            instance,
+            slot,
+            processor: Some(processor),
+            sent: BTreeMap::new(),
+            param_ids: None,
+            parked_as: 0,
+        }
+    }
+
     /// Restarts the plugin if it runs at another sample rate. The stream has to be closed.
     fn fit(&mut self, sample_rate: u32) -> Result<(), AudioError> {
         if self.slot.sample_rate() != sample_rate
@@ -1331,7 +926,7 @@ impl Drop for Player {
         self.receive_plugins(returned);
         let plugins = std::mem::take(&mut self.plugins).into_values();
         let parked = std::mem::take(&mut self.parked).into_values();
-        for mut plugin in plugins.chain(parked).chain(self.leaving.clear()) {
+        for mut plugin in plugins.chain(parked) {
             if let Some(processor) = plugin.processor.take() {
                 plugin.slot.close(processor);
             }
@@ -1386,19 +981,23 @@ mod tests {
     mod project_tests;
     mod recording_tests;
     mod sampler_tests;
+    mod undo_tests;
 
     use super::StripId::{Bus as OnBus, Track as OnTrack};
     use super::*;
     use crate::audio::input::{InputBackend, InputCallback};
-    use rustystudio_core::edit::{Clipboard, EditError};
+    use rustystudio_core::edit::{Clipboard, EditError, MixerEdit};
+    use rustystudio_core::input::InputSource;
     use rustystudio_core::input::{InputDeviceInfo, LatencyCompensation};
+    use rustystudio_core::instrument::InstrumentKind;
     use rustystudio_core::instrument::synth::{
         ATTACK, CUTOFF, DECAY, GAIN, RELEASE, RESONANCE, WAVEFORM,
     };
     use rustystudio_core::master::LIMITER_CEILING;
+    use rustystudio_core::master::Master;
     use rustystudio_core::message::{Telemetry, TelemetryReader, telemetry_channel};
     use rustystudio_core::midi::{MAX_MIDI_QUEUE, MIN_NOTE_BEATS, MidiEvent, MidiNote};
-    use rustystudio_core::mixer::{MAX_BUSES, MAX_TRACKS, MixerError};
+    use rustystudio_core::mixer::{Bus, MAX_BLOCK_FRAMES, MAX_BUSES, MAX_TRACKS, MixerError};
     use rustystudio_core::plugin::test_plugin::{self, GAIN_ID};
     #[cfg(windows)]
     use rustystudio_core::plugin::vst3_test_plugin::{self, EDITOR_GAIN};
@@ -1443,6 +1042,62 @@ mod tests {
                 backend_name: "test".into(),
                 ..DeviceInfo::default()
             }
+        }
+    }
+
+    /// Shorter ways to what the control thread does for the UI. The first three go past the history.
+    impl Player {
+        fn edit_track(&mut self, track_id: u64, edit: impl FnOnce(&mut Track)) {
+            edit(self.arrangement.track_mut(track_id).unwrap());
+            self.changed();
+        }
+
+        fn edit_bus(&mut self, bus_id: u64, edit: impl FnOnce(&mut Bus)) {
+            if let Some(bus) = self.arrangement.bus_mut(bus_id) {
+                edit(bus);
+                self.changed();
+            }
+        }
+
+        fn edit_master(&mut self, edit: impl FnOnce(&mut Master)) {
+            edit(&mut self.arrangement.master);
+            self.changed();
+        }
+
+        fn mix(&mut self, edit: MixerEdit) {
+            self.change(&edit.into()).unwrap();
+        }
+
+        fn set_send(&mut self, track_id: u64, bus_id: u64, level_db: f32, enabled: bool) {
+            self.mix(MixerEdit::SetSend {
+                track_id,
+                bus_id,
+                level_db,
+                enabled,
+            });
+        }
+
+        fn remove_send(&mut self, track_id: u64, bus_id: u64) {
+            self.mix(MixerEdit::RemoveSend { track_id, bus_id });
+        }
+
+        fn remove_bus(&mut self, bus_id: u64) {
+            self.mix(MixerEdit::RemoveBus { bus_id });
+        }
+
+        fn bypass_effect(&mut self, place: PluginPlace, bypass: bool) {
+            self.mix(MixerEdit::BypassEffect { place, bypass });
+        }
+
+        fn move_effect(&mut self, place: PluginPlace, index: usize) {
+            self.mix(MixerEdit::MoveEffect { place, index });
+        }
+
+        fn clear_sample(&mut self, track_id: u64) {
+            self.mix(MixerEdit::SetSample {
+                track_id,
+                sample: None,
+            });
         }
     }
 
@@ -1834,16 +1489,22 @@ mod tests {
         fixture.player.add_track().unwrap();
         fixture.install(OnTrack(5), 8_000);
         fixture.player.edit_track(5, |track| track.set_gain(0.5));
-        fixture.player.undo().unwrap();
+        for _ in 0..2 {
+            fixture.player.undo().unwrap();
+        }
         fixture.settle();
         assert_eq!(fixture.run().track_count, 4);
-        fixture.player.redo().unwrap();
+        for _ in 0..2 {
+            fixture.player.redo().unwrap();
+        }
         let track = fixture.player.arrangement().tracks[4].clone();
         assert_eq!((track.id, track.gain), (5, 0.5));
         assert!(track.effects.len() == 1 && fixture.player.plugin_status(OnTrack(5)).is_some());
 
         // Another edit takes the place of what could have been redone.
-        fixture.player.undo().unwrap();
+        for _ in 0..2 {
+            fixture.player.undo().unwrap();
+        }
         fixture.player.add_track().unwrap();
         fixture.settle();
         assert_eq!(fixture.player.arrangement().tracks[4].id, 6);
@@ -1977,9 +1638,12 @@ mod tests {
         assert!(fixture.player.open_plugin_editor(OnTrack(1)).is_err());
 
         // Unloading waits for the audio thread, but not here.
-        fixture.player.unload_plugin(OnTrack(1));
+        fixture.player.unload_plugin(OnTrack(1)).unwrap();
         assert!(fixture.player.plugin_status(OnTrack(1)).is_none());
         assert_eq!(fixture.player.arrangement().tracks[0].effects, []);
+        // It stays ready as long as that can be undone.
+        assert_eq!(fixture.player.parked.len(), 1);
+        fixture.player.clear_history();
         assert_eq!(fixture.player.closing.len(), 1);
         for _ in 0..2 {
             fixture.run();
@@ -2027,8 +1691,7 @@ mod tests {
         check(&|p| p.edit_bus(bus_id, |bus| bus.mute = true), 0.4);
         check(&|p| p.remove_bus(bus_id), 0.4);
         check(&|p| p.remove_send(1, bus_id), 0.4);
-        // None of this can be undone, and IDs are not used again.
-        assert!(!fixture.player.history().1);
+        // IDs are not used again.
         assert_eq!(fixture.player.add_bus("Hall"), Ok(bus_id + 1));
         let bus = &fixture.player.arrangement().buses[0];
         assert_eq!((bus.id, &*bus.name), (bus_id + 1, "Hall"));
@@ -2102,7 +1765,7 @@ mod tests {
         );
         assert_eq!(gain(&mut fixture, OnBus(1)), 2.0);
 
-        fixture.player.unload_plugin(OnBus(1));
+        fixture.player.unload_plugin(OnBus(1)).unwrap();
         assert_eq!(fixture.player.arrangement().buses[0].effects, []);
         fixture.settle();
         assert!(fixture.player.closing.is_empty() && fixture.player.plugins.len() == 1);
@@ -2153,6 +1816,7 @@ mod tests {
             assert_near(*sound.last().unwrap(), centred(0.4));
             fixture.player.remove_bus(bus_id);
             assert!(fixture.player.plugin_status(OnBus(bus_id)).is_none());
+            fixture.player.clear_history();
             for _ in 0..3 {
                 sound.extend(fixture.render());
                 fixture.player.update();
@@ -2171,6 +1835,7 @@ mod tests {
             fixture.install(OnBus(bus_id), 8_000);
             fixture.player.remove_bus(bus_id);
         }
+        fixture.player.clear_history();
         fixture.settle();
         assert!(fixture.player.closing.is_empty());
         let bus_id = fixture.add_bus();
@@ -2207,13 +1872,13 @@ mod tests {
         let result = player.load_plugin(OnBus(99), &descriptor);
         refused(result.map(|_| ()), MixerError::BusNotFound);
 
-        // A track with sends can only come back if there is room for them.
+        // A track with sends can come back, because what has taken their place goes first.
         fixture.edit(EditCommand::RemoveTrack { track_id: 1 });
         fixture.player.add_send(17, 5).unwrap();
-        let result = fixture.player.undo();
-        refused(result, MixerError::TooManySendsInTotal);
-        fixture.player.remove_send(17, 5);
-        fixture.player.undo().unwrap();
+        for _ in 0..2 {
+            fixture.player.undo().unwrap();
+        }
+        assert_eq!(fixture.player.arrangement().send_count(), 64);
         fixture.settle();
         let now = fixture.run();
         assert_eq!((now.track_count, now.bus_count), (MAX_TRACKS, MAX_BUSES));
@@ -2234,7 +1899,6 @@ mod tests {
         fixture.player.edit_master(|master| master.limiter = false);
         fixture.add_clip(1, 0.4, 8_000);
         fixture.install(OnTrack(1), 8_000);
-        fixture.player.clear_history();
         fixture.select(OnTrack(1));
         fixture.play();
         let peak = |fixture: &mut Fixture| {
@@ -2264,11 +1928,12 @@ mod tests {
         fixture.play();
         assert_near(peak(&mut fixture), centred(0.002));
 
-        for expected in [0.02, 0.2, 0.3] {
+        // The first one is about the value set by hand, which automation replaces.
+        for expected in [0.002, 0.02, 0.2, 0.4] {
             fixture.player.undo().unwrap();
             assert_near(peak(&mut fixture), centred(expected));
         }
-        for _ in 0..3 {
+        for _ in 0..4 {
             fixture.player.redo().unwrap();
         }
         assert_near(peak(&mut fixture), centred(0.002));
@@ -2309,19 +1974,22 @@ mod tests {
         fixture.switch().unwrap();
         assert_eq!(targets(&fixture).len(), 3);
         // The other one has a parameter with the same ID, but it is not automated.
-        fixture.player.unload_plugin(OnTrack(1));
+        fixture.player.unload_plugin(OnTrack(1)).unwrap();
         assert_eq!(targets(&fixture), [send, on_bus]);
         fixture.player.remove_send(1, bus_id);
         assert_eq!(targets(&fixture), [on_bus]);
         fixture.player.remove_bus(bus_id);
         assert!(targets(&fixture).is_empty());
-        // Nothing of that comes back.
-        assert_eq!(fixture.player.history(), (false, false));
         let refused = fixture.player.edit(&point(on_bus, 0.0, 0.5));
         assert_eq!(
             refused.unwrap_err().to_string(),
             "the parameter does not exist"
         );
+        // All of it comes back with what it belongs to.
+        for expected in [&[on_bus][..], &[send, on_bus], &[send, on_track, on_bus]] {
+            fixture.player.undo().unwrap();
+            assert_eq!(targets(&fixture), expected);
+        }
         fixture.settle();
         assert!(fixture.player.closing.is_empty());
     }
@@ -2837,7 +2505,10 @@ mod tests {
                 1 => (DECAY, 2.0 * part),
                 _ => (RELEASE, 0.001),
             };
-            fixture.player.set_instrument_param(1, param_id, value);
+            fixture
+                .player
+                .set_instrument_param(1, param_id, value)
+                .unwrap();
             // There is no snapshot on its way, and none that waits to be sent.
             let player = &mut fixture.player;
             assert!(!player.snapshot_outdated && player.engine.is_ready_for_snapshot());
@@ -2847,7 +2518,7 @@ mod tests {
         // The gain changes the level by as much as it says, while it is moving as well.
         for step in 0..60 {
             let gain = 0.8 - f64::from(step) / 100.0;
-            fixture.player.set_instrument_param(1, GAIN, gain);
+            fixture.player.set_instrument_param(1, GAIN, gain).unwrap();
             // There is no snapshot on its way, and none that waits to be sent.
             let player = &mut fixture.player;
             assert!(!player.snapshot_outdated && player.engine.is_ready_for_snapshot());
@@ -2868,7 +2539,10 @@ mod tests {
             (WAVEFORM, 0.0),
             (GAIN, 0.8),
         ] {
-            fixture.player.set_instrument_param(1, param_id, value);
+            fixture
+                .player
+                .set_instrument_param(1, param_id, value)
+                .unwrap();
             for _ in 0..4 {
                 let [left, _] = fixture.render_sides();
                 assert!(rms(&left) > 0.01, "{param_id}");
@@ -2885,16 +2559,15 @@ mod tests {
     fn the_parameters_of_an_instrument_belong_to_it() {
         let mut fixture = player(&[8_000, 16_000]);
         // Without an instrument, there is nothing to set.
-        fixture.player.set_instrument_param(1, GAIN, 0.3);
-        fixture.player.set_instrument_param(99, GAIN, 0.3);
+        fixture.player.set_instrument_param(1, GAIN, 0.3).unwrap();
+        fixture.player.set_instrument_param(99, GAIN, 0.3).unwrap();
         let params = |fixture: &Fixture| fixture.player.arrangement().tracks[0].instrument_params;
         assert!(params(&fixture).is_default());
         fixture.add_synth(1, true);
-        fixture.player.set_instrument_param(1, GAIN, 7.0);
-        fixture.player.set_instrument_param(1, 99, 0.3);
+        fixture.player.set_instrument_param(1, GAIN, 7.0).unwrap();
+        fixture.player.set_instrument_param(1, 99, 0.3).unwrap();
         assert_eq!(params(&fixture).gain, 1.0);
-        fixture.player.set_instrument_param(1, GAIN, 0.4);
-        assert!(!fixture.player.history().0);
+        fixture.player.set_instrument_param(1, GAIN, 0.4).unwrap();
 
         // How loud a note is after its decay, compared to the default gain.
         let level = |fixture: &mut Fixture| {
@@ -2919,7 +2592,7 @@ mod tests {
         fixture.settle();
         assert!((level(&mut fixture) - 0.5).abs() < 0.01);
 
-        // With the instrument, everything about it goes, and undoing does not bring it back.
+        // With the instrument, everything about it goes, and undoing brings it back.
         for target in [param(1, CUTOFF), AutomationTarget::TrackPan(1)] {
             fixture.edit(EditCommand::AddAutomationPoint {
                 target,
@@ -2938,18 +2611,21 @@ mod tests {
             lanes.map(|lane| lane.target).collect()
         };
         assert_eq!(targets(&fixture), [AutomationTarget::TrackPan(1)]);
-        fixture.player.undo().unwrap();
-        assert!(targets(&fixture).is_empty());
-        // The curve of the instrument is not in the history any more.
-        assert_eq!(fixture.player.history(), (false, true));
-        fixture.player.redo().unwrap();
+        for _ in 0..2 {
+            fixture.player.undo().unwrap();
+        }
+        assert_eq!(params(&fixture).gain, 0.4);
+        let both = [AutomationTarget::TrackPan(1), param(1, CUTOFF)];
+        assert_eq!(targets(&fixture), both);
+        for _ in 0..2 {
+            fixture.player.redo().unwrap();
+        }
         assert_eq!(targets(&fixture), [AutomationTarget::TrackPan(1)]);
-        assert_eq!(fixture.player.history(), (true, false));
-        // Both happened before the audio thread got to see any of it.
+        // All of it happened before the audio thread got to see any of it.
         fixture.settle();
         assert!((level(&mut fixture) - 1.0).abs() < 0.01);
         // Choosing the same one again changes nothing.
-        fixture.player.set_instrument_param(1, GAIN, 0.4);
+        fixture.player.set_instrument_param(1, GAIN, 0.4).unwrap();
         fixture
             .player
             .set_instrument(1, Some(InstrumentKind::Synth))
@@ -2977,7 +2653,7 @@ mod tests {
         });
         let half = 20.0 * 0.5_f32.log10();
         assert!((change(&mut fixture, &mut reference) - half).abs() < 0.1);
-        fixture.player.set_instrument_param(1, GAIN, 0.2);
+        fixture.player.set_instrument_param(1, GAIN, 0.2).unwrap();
         assert!((change(&mut fixture, &mut reference) - half).abs() < 0.1);
         fixture.edit(EditCommand::SetAutomationEnabled {
             target: param(1, GAIN),
@@ -3874,10 +3550,12 @@ mod tests {
         }
         assert_eq!(fixture.player.plugins[&OnTrack(1).into()].instance, plugin);
         assert!(fixture.player.engine().position() < 8 * 4_000);
-        // The history only has the clip and its note.
-        assert_eq!(fixture.player.undo(), Ok(()));
-        assert_eq!(fixture.player.undo(), Ok(()));
-        assert_eq!(fixture.player.history(), (false, true));
+        // The history has the sources, but neither arming nor monitoring.
+        for source in [InputSource::None, InputSource::Midi, InputSource::Audio] {
+            assert_eq!(fixture.player.undo(), Ok(()));
+            let track = &fixture.player.arrangement().tracks[0];
+            assert_eq!((track.input_source, track.armed), (source, false));
+        }
     }
 
     /// Another source ends the notes, like disarming the track.

@@ -332,11 +332,16 @@ impl Player {
         self.arrangement = Arrangement::default();
         let plugins = std::mem::take(&mut self.plugins).into_values();
         let parked = std::mem::take(&mut self.parked).into_values();
-        for mut plugin in plugins.chain(parked).chain(self.leaving.clear()) {
+        for mut plugin in plugins.chain(parked) {
             plugin.slot.close_editor();
             self.close_plugin(plugin);
         }
+        self.leaving.clear();
+        self.put_away.clear();
+        self.next_slots.clear();
         self.changed_plugins.clear();
+        self.changed_params.clear();
+        self.manual_params.clear();
         self.changed();
         // If the audio thread takes longer, the plugins are closed later.
         self.wait_for_audio(|player| {
@@ -439,7 +444,7 @@ impl Player {
             let on = self.arrangement.strip_name(place.strip).unwrap_or_default();
             let about = format!("{} on {on}", wanted.name);
             let saved = project.plugin_state(place);
-            match self.load_with_state(&wanted, saved, &about, warnings) {
+            match self.load_with_state(place, &wanted, saved, &about, warnings) {
                 Ok(mut plugin) => {
                     let descriptor = plugin.slot.descriptor().clone();
                     self.arrangement.update_plugin(place, descriptor);
@@ -505,8 +510,10 @@ impl Player {
         }
     }
 
-    fn load_with_state(
+    /// Loads a plugin for the [place](Arrangement::plugin_identity) that it has in the arrangement.
+    pub(super) fn load_with_state(
         &mut self,
+        identity: PluginPlace,
         wanted: &PluginDescriptor,
         saved: Option<&SavedPluginState>,
         about: &str,
@@ -542,11 +549,8 @@ impl Player {
             )),
         }
         self.next_instance += 1;
-        Ok(LoadedPlugin {
-            instance: self.next_instance - 1,
-            slot,
-            processor: Some(processor),
-        })
+        let instance = self.next_instance - 1;
+        Ok(LoadedPlugin::new(identity, instance, slot, processor))
     }
 
     /// Opens the MIDI input that was open when the project was saved. If there was none, the one

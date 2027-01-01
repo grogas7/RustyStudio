@@ -127,19 +127,18 @@ fn a_new_clip_gets_an_instrument_and_opens() {
     });
     window.frame(Vec::new());
     window.click("Insert new MIDI clip");
-    let add = |name: &str| {
-        AudioCommand::Edit(EditCommand::AddMidiClip {
-            track_id: 2,
-            start_beat: 6.0,
-            length_beats: 16.0,
-            name: name.into(),
-        })
+    let add = |name: &str| EditCommand::AddMidiClip {
+        track_id: 2,
+        start_beat: 6.0,
+        length_beats: 16.0,
+        name: name.into(),
     };
-    let instrument = AudioCommand::SetTrackInstrument {
+    let instrument = MixerEdit::SetInstrument {
         track_id: 2,
         instrument: Some(InstrumentKind::Synth),
     };
-    assert_eq!(window.carry_out(), [instrument, add("MIDI 1")]);
+    let both = EditCommand::batch(vec![instrument.into(), add("MIDI 1")]);
+    assert_eq!(window.carry_out(), [AudioCommand::Edit(both)]);
     let clip = &window.app.view.arrangement.midi_clips[0];
     assert_eq!((clip.id, clip.track_id), (3, 2));
     assert_eq!(window.app.piano_roll.clip_id(), Some(3));
@@ -148,15 +147,24 @@ fn a_new_clip_gets_an_instrument_and_opens() {
 
     // The key does the same. The track has an instrument already.
     window.key(Modifiers::NONE, Key::G);
-    assert_eq!(window.carry_out(), [add("MIDI 2")]);
+    assert_eq!(window.carry_out(), [AudioCommand::Edit(add("MIDI 2"))]);
     assert_eq!(window.app.piano_roll.clip_id(), Some(4));
     // Without its clip, the editor closes.
     window.key(CTRL, Key::Z);
     window.carry_out();
     assert!(!window.app.piano_roll.is_open());
     assert!(!window.shows("Double-click to add a note"));
-    let track = window.app.view.arrangement.track(2).unwrap();
-    assert_eq!(track.instrument, Some(InstrumentKind::Synth));
+    let instrument = |window: &Window| {
+        let track = window.app.view.arrangement.track(2).unwrap();
+        track.instrument
+    };
+    assert_eq!(instrument(&window), Some(InstrumentKind::Synth));
+    // The first one has brought its instrument, and takes it away again.
+    window.key(CTRL, Key::Z);
+    window.carry_out();
+    assert_eq!(instrument(&window), None);
+    assert!(window.app.view.arrangement.midi_clips.is_empty());
+    assert!(!window.app.view.can_undo);
 }
 
 #[test]

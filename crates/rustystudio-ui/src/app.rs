@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use egui::{CentralPanel, Color32, Context, Frame, Margin, Panel, Ui, ViewportCommand, Window};
 use rustystudio_core::arrangement::{Arrangement, Track, samples_to_beats};
-use rustystudio_core::edit::EditCommand;
+use rustystudio_core::edit::{EditCommand, MixerEdit};
 use rustystudio_core::files::AppFolders;
 use rustystudio_core::input::{InputDeviceInfo, InputStatus, estimated_latency_ms};
 use rustystudio_core::instrument::InstrumentKind;
@@ -481,30 +481,28 @@ impl RustyStudioApp {
     }
 
     /// Adds an empty clip for notes to the selected track at the playhead. The track gets an
-    /// instrument if it has none, because the clip could not be heard otherwise. Only the clip
-    /// can be undone.
-    fn insert_midi_clip(&mut self) -> Vec<AudioCommand> {
+    /// instrument if it has none, because the clip could not be heard otherwise. Both are one step to
+    /// undo.
+    fn insert_midi_clip(&mut self) -> Option<AudioCommand> {
         let arrangement = &self.view.arrangement;
-        let track = self.selected_track.and_then(|id| arrangement.track(id));
-        let Some(track) = track else {
-            return Vec::new();
-        };
+        let track = self.selected_track.and_then(|id| arrangement.track(id))?;
         let track_id = track.id;
         self.piano_roll.await_clip();
         let instrument = match track.instrument {
             Some(_) => None,
-            None => Some(AudioCommand::SetTrackInstrument {
+            None => Some(EditCommand::from(MixerEdit::SetInstrument {
                 track_id,
                 instrument: Some(InstrumentKind::Synth),
-            }),
+            })),
         };
-        let insert = AudioCommand::Edit(EditCommand::AddMidiClip {
+        let insert = EditCommand::AddMidiClip {
             track_id,
             start_beat: arrangement.snapped(self.view.playhead()),
             length_beats: NEW_CLIP_BARS * arrangement.beats_per_bar(),
             name: arrangement.new_midi_clip_name(),
-        });
-        instrument.into_iter().chain([insert]).collect()
+        };
+        let edits = instrument.into_iter().chain([insert]).collect();
+        Some(AudioCommand::Edit(EditCommand::batch(edits)))
     }
 
     fn edit_notes(&mut self, clip_id: u64) {
@@ -1115,39 +1113,9 @@ impl ViewState {
     fn preview(&mut self, command: &AudioCommand) {
         let arrangement = &mut self.arrangement;
         match *command {
-            // New clips and buses have to wait for the control thread, which decides on their
-            // IDs. If a command fails here, it will fail there as well, and be reported.
-            AudioCommand::Edit(ref command) if !command.creates_clips() => {
-                let _ = command.apply(arrangement);
-            }
-            AudioCommand::SetTrackGain { track_id, gain } => {
-                if let Some(track) = arrangement.track_mut(track_id) {
-                    track.set_gain(gain);
-                }
-            }
-            AudioCommand::SetTrackPan { track_id, pan } => {
-                if let Some(track) = arrangement.track_mut(track_id) {
-                    track.set_pan(pan);
-                }
-            }
-            AudioCommand::SetTrackMute { track_id, mute } => {
-                if let Some(track) = arrangement.track_mut(track_id) {
-                    track.mute = mute;
-                }
-            }
-            AudioCommand::SetTrackSolo { track_id, solo } => {
-                if let Some(track) = arrangement.track_mut(track_id) {
-                    track.solo = solo;
-                }
-            }
             AudioCommand::SetTrackArmed { track_id, armed } => {
                 if let Some(track) = arrangement.track_mut(track_id) {
                     track.set_armed(armed);
-                }
-            }
-            AudioCommand::SetTrackInputSource { track_id, source } => {
-                if let Some(track) = arrangement.track_mut(track_id) {
-                    track.set_input_source(source);
                 }
             }
             AudioCommand::SetTrackMonitor { track_id, monitor } => {
@@ -1160,42 +1128,11 @@ impl ViewState {
                     track.set_height(height);
                 }
             }
-            AudioCommand::SetTrackInstrument {
-                track_id,
-                instrument,
-            } => {
-                arrangement.set_instrument(track_id, instrument);
-            }
-            AudioCommand::SetInstrumentParam {
-                track_id,
-                param_id,
-                value,
-            } => {
-                if let Some(track) = arrangement.track_mut(track_id) {
-                    track.set_instrument_param(param_id, value);
-                }
-            }
-            AudioCommand::RemoveEffect { place } => {
-                arrangement.remove_effect(place);
-                self.loaded_plugins.remove(&place);
-            }
-            AudioCommand::BypassEffect { place, bypass } => {
-                arrangement.set_bypass(place, bypass);
-            }
-            AudioCommand::MoveEffect { place, index } => {
-                arrangement.move_effect(place, index);
-            }
             AudioCommand::SetPluginParam {
                 place,
                 param_id,
                 value,
-            } => {
-                let plugin = self.loaded_plugins.get_mut(&place);
-                let mut params = plugin.into_iter().flat_map(|plugin| &mut plugin.params);
-                if let Some(param) = params.find(|param| param.id == param_id) {
-                    param.current = value;
-                }
-            }
+            } => self.show_param(place, param_id, value),
             AudioCommand::ClosePluginEditor { place } => {
                 if let Some(plugin) = self.loaded_plugins.get_mut(&place)
                     && plugin.editor == EditorState::Open
@@ -1203,49 +1140,25 @@ impl ViewState {
                     plugin.editor = EditorState::Closed;
                 }
             }
-            AudioCommand::SetMasterGain(gain) => arrangement.master.set_gain(gain),
-            AudioCommand::SetLimiter(on) => arrangement.master.limiter = on,
-            AudioCommand::RemoveBus { bus_id } => {
-                arrangement.remove_bus(bus_id);
-            }
-            AudioCommand::RenameBus { bus_id, ref name } => {
-                if let Some(bus) = arrangement.bus_mut(bus_id) {
-                    bus.set_name(name);
+            _ => {
+                // New clips and buses have to wait for the control thread, which decides on their
+                // IDs. If a command fails here, it will fail there as well, and be reported.
+                if let Some(edit) = command.as_edit().filter(|edit| !edit.creates_clips()) {
+                    let _ = edit.apply(arrangement);
+                }
+                if let AudioCommand::RemoveEffect { place } = command {
+                    self.loaded_plugins.remove(place);
                 }
             }
-            AudioCommand::SetBusGain { bus_id, gain_db } => {
-                if let Some(bus) = arrangement.bus_mut(bus_id) {
-                    bus.set_gain_db(gain_db);
-                }
-            }
-            AudioCommand::SetBusPan { bus_id, pan } => {
-                if let Some(bus) = arrangement.bus_mut(bus_id) {
-                    bus.set_pan(pan);
-                }
-            }
-            AudioCommand::SetBusMute { bus_id, mute } => {
-                if let Some(bus) = arrangement.bus_mut(bus_id) {
-                    bus.mute = mute;
-                }
-            }
-            AudioCommand::SetBusSolo { bus_id, solo } => {
-                if let Some(bus) = arrangement.bus_mut(bus_id) {
-                    bus.solo = solo;
-                }
-            }
-            AudioCommand::AddSend { track_id, bus_id } => {
-                let _ = arrangement.add_send(track_id, bus_id);
-            }
-            AudioCommand::SetSend {
-                track_id,
-                bus_id,
-                level_db,
-                enabled,
-            } => arrangement.set_send(track_id, bus_id, level_db, enabled),
-            AudioCommand::RemoveSend { track_id, bus_id } => {
-                arrangement.remove_send(track_id, bus_id);
-            }
-            _ => {}
+        }
+    }
+
+    /// Shows the new value of a parameter of a plugin.
+    fn show_param(&mut self, place: PluginPlace, param_id: u32, value: f64) {
+        let plugin = self.loaded_plugins.get_mut(&place);
+        let mut params = plugin.into_iter().flat_map(|plugin| &mut plugin.params);
+        if let Some(param) = params.find(|param| param.id == param_id) {
+            param.current = value;
         }
     }
 
@@ -1306,6 +1219,11 @@ impl ViewState {
             AudioEvent::PluginUnloaded { place } => {
                 self.loaded_plugins.remove(&place);
             }
+            AudioEvent::PluginParamChanged {
+                place,
+                param_id,
+                value,
+            } => self.show_param(place, param_id, value),
             AudioEvent::ProjectFailed(error) | AudioEvent::Error(error) => self.error = Some(error),
             // See `Projects`.
             AudioEvent::ProjectOpened { .. }

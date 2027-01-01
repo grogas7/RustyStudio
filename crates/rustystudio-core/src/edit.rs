@@ -3,6 +3,10 @@
 //! An [`EditCommand`] describes a change, can [`apply`](EditCommand::apply) it, and knows its
 //! [`inverse`](EditCommand::inverse). The [`UndoStack`](crate::undo::UndoStack) is built on
 //! that. Commands are plain data without any audio, so they can be saved.
+//!
+//! Those for the [`mixer`] are in a module of their own.
+
+mod mixer;
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -14,7 +18,8 @@ use crate::arrangement::{
 };
 use crate::automation::{AutomationError, AutomationLane, AutomationTarget, MAX_AUTOMATION_LANES};
 use crate::midi::{MAX_NOTES_PER_CLIP, MAX_VELOCITY, MidiClip, MidiNote};
-use crate::mixer::{MixerError, StripId};
+use crate::mixer::{MixerError, PluginPlace, StripId};
+pub use mixer::{MixerEdit, PlacedSend, TrackInstrument};
 
 /// A change to an [`Arrangement`].
 ///
@@ -108,7 +113,7 @@ pub enum EditCommand {
         name: String,
     },
     /// Adds a track with its clips and its automation. Leaves out its sends to buses that do
-    /// not exist any more, because buses are not part of the history.
+    /// not exist.
     InsertTrack {
         /// How many tracks are above it.
         index: usize,
@@ -168,6 +173,8 @@ pub enum EditCommand {
     PutAutomationLane {
         lane: AutomationLane,
     },
+    /// A change to the settings of tracks, buses, sends or the master, or to effects and instruments.
+    Mixer(MixerEdit),
     /// Several commands that count as one step. Either all of them are carried out or none.
     Batch {
         commands: Vec<EditCommand>,
@@ -183,6 +190,8 @@ pub enum EditError {
     CannotSplitThere,
     /// Not a number, or a loop without a length.
     InvalidTime,
+    /// Not a number.
+    InvalidValue,
     /// Notes can only be in a clip that is made for them.
     NotMidi,
     NoteNotFound,
@@ -190,9 +199,15 @@ pub enum EditError {
     InvalidNote,
     /// In a single clip.
     TooManyNotes,
-    /// A new track is beyond the limits of the mixer.
+    /// Something does not exist, or is beyond the limits of the mixer.
     Mixer(MixerError),
     Automation(AutomationError),
+}
+
+impl From<MixerError> for EditError {
+    fn from(error: MixerError) -> Self {
+        Self::Mixer(error)
+    }
 }
 
 impl From<AutomationError> for EditError {
@@ -208,6 +223,7 @@ impl fmt::Display for EditError {
             Self::TrackNotFound => "the track does not exist",
             Self::CannotSplitThere => "the clip cannot be split there",
             Self::InvalidTime => "the time is not valid",
+            Self::InvalidValue => "the value is not valid",
             Self::NotMidi => "the clip has audio and no notes",
             Self::NoteNotFound => "the note does not exist any more",
             Self::InvalidNote => "the note is not valid",
@@ -271,6 +287,11 @@ impl EditCommand {
                 lane: AutomationLane { target, .. },
             } if gone(*target) => return None,
             Self::InsertTrack { automation, .. } => automation.retain(|lane| !gone(lane.target)),
+            Self::Mixer(edit) => {
+                if let Some(automation) = edit.automation_mut() {
+                    automation.retain(|lane| !gone(lane.target));
+                }
+            }
             Self::Batch { commands } => {
                 let rest = std::mem::take(commands).into_iter();
                 commands.extend(rest.filter_map(|command| command.without_automation(gone)));
@@ -281,6 +302,59 @@ impl EditCommand {
             _ => {}
         }
         Some(self)
+    }
+
+    /// What is left of this command if a plugin is gone for good, given its
+    /// [identity](Arrangement::plugin_identity), or `None` if that is nothing.
+    pub(crate) fn without_plugin(mut self, identity: PluginPlace) -> Option<Self> {
+        match &mut self {
+            Self::Mixer(edit) if edit.is_about_plugin(identity) => return None,
+            Self::Batch { commands } => {
+                let rest = std::mem::take(commands).into_iter();
+                commands.extend(rest.filter_map(|command| command.without_plugin(identity)));
+                if commands.is_empty() {
+                    return None;
+                }
+            }
+            _ => {}
+        }
+        Some(self)
+    }
+
+    /// Adds the [identities](Arrangement::plugin_identity) of all plugins that the command can bring back.
+    pub(crate) fn add_plugins(&self, plugins: &mut BTreeSet<PluginPlace>) {
+        match self {
+            Self::InsertTrack { track, .. } => {
+                mixer::add_effects(StripId::Track(track.id), &track.effects, plugins);
+                if track.instrument_plugin.is_some() {
+                    let strip = StripId::Instrument(track.id);
+                    plugins.insert(PluginPlace::new(strip, track.instrument_slot));
+                }
+            }
+            Self::Mixer(edit) => edit.add_plugins(plugins),
+            Self::Batch { commands } => {
+                for command in commands {
+                    command.add_plugins(plugins);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// All parameters of plugins that the command changes: the [identity](Arrangement::plugin_identity) of
+    /// the plugin, the ID and the new value. They are not a part of the arrangement, so whoever carries out
+    /// the command has to send them to the plugin.
+    pub fn plugin_params(&self) -> Vec<(PluginPlace, u32, f64)> {
+        match self {
+            Self::Mixer(MixerEdit::SetPluginParam {
+                plugin,
+                param_id,
+                to,
+                ..
+            }) => vec![(*plugin, *param_id, *to)],
+            Self::Batch { commands } => commands.iter().flat_map(Self::plugin_params).collect(),
+            _ => Vec::new(),
+        }
     }
 
     /// Carries out the change, or returns an error and changes nothing.
@@ -503,6 +577,7 @@ impl EditCommand {
             }
             Self::ClearAutomationLane { target } => arrangement.remove_lane(*target)?,
             Self::PutAutomationLane { lane } => arrangement.put_lane(lane.clone())?,
+            Self::Mixer(edit) => edit.apply(arrangement)?,
             Self::Batch { commands } => {
                 let mut changed = arrangement.clone();
                 for command in commands {
@@ -659,6 +734,7 @@ impl EditCommand {
                     target: lane.target,
                 },
             },
+            Self::Mixer(edit) => Self::Mixer(edit.inverse(before)?),
             Self::Batch { commands } => {
                 let mut state = before.clone();
                 let mut inverses = Vec::with_capacity(commands.len());

@@ -119,6 +119,15 @@ impl PluginSlot {
         }
     }
 
+    /// The current value of a parameter, if there is one with this ID. While it follows automation, that may be
+    /// what automation does.
+    pub fn param_value(&mut self, param_id: u32) -> Option<f64> {
+        match &mut self.format {
+            FormatSlot::Clap(slot) => slot.param_value(param_id),
+            FormatSlot::Vst3(slot) => slot.param_value(param_id),
+        }
+    }
+
     /// By how many samples the plugin delays the sound, or `None` if it does not say. Only for
     /// display: nothing makes up for it.
     pub fn latency(&mut self) -> Option<u32> {
@@ -492,6 +501,20 @@ mod tests {
             assert_eq!(other.save_state(true), state);
             slot.close(processor);
             other.close(other_processor);
+        }
+    }
+
+    #[test]
+    fn single_values_are_those_of_all_parameters() {
+        for (mut slot, mut processor) in both_formats() {
+            slot.set_param(GAIN_ID, 0.25).unwrap();
+            run(&mut processor);
+            for param in slot.params() {
+                assert_eq!(slot.param_value(param.id), Some(param.current));
+            }
+            assert_eq!(gain(&mut slot), 0.25);
+            assert_eq!(slot.param_value(77), None);
+            slot.close(processor);
         }
     }
 

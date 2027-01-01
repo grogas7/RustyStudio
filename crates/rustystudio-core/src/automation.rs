@@ -844,8 +844,7 @@ mod tests {
         assert_eq!(history.undo(&mut arrangement), Ok(true));
     }
 
-    /// Buses, sends and plugins are not part of the history, and neither is their automation
-    /// once they are gone.
+    /// Also if it is gone without the history knowing about it, such as a plugin that cannot be loaded.
     #[test]
     fn automation_goes_with_what_it_belongs_to() {
         let mut arrangement = arrangement();

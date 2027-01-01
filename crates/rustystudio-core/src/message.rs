@@ -29,7 +29,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use crate::arrangement::{Arrangement, Snap};
-use crate::edit::EditCommand;
+use crate::edit::{EditCommand, MixerEdit};
 use crate::input::{InputDeviceInfo, InputSource, InputStatus, LatencyCompensation};
 use crate::instrument::InstrumentKind;
 use crate::midi::{MAX_MIDI_QUEUE, MidiEvent};
@@ -109,12 +109,13 @@ pub enum AudioCommand {
         solo: bool,
     },
     /// Whether a track gets what arrives from its source, see [`input`](crate::input). For audio, that
-    /// includes hearing it.
+    /// includes hearing it. Like the next but one, this cannot be undone, because undoing something else
+    /// must not open a microphone.
     SetTrackArmed {
         track_id: u64,
         armed: bool,
     },
-    /// What arming the track means. Like the other settings of a track, this is not an edit.
+    /// What arming the track means. Unlike arming itself, this can be undone.
     SetTrackInputSource {
         track_id: u64,
         source: InputSource,
@@ -136,21 +137,20 @@ pub enum AudioCommand {
         track_id: u64,
         instrument: Option<InstrumentKind>,
     },
-    /// Loads a plugin as the instrument of a track. Not an edit either, and
-    /// [`SetTrackInstrument`](Self::SetTrackInstrument) removes it again. All others that are about a
-    /// plugin work with the place that [`StripId::Instrument`] stands for.
+    /// Loads a plugin as the instrument of a track. [`SetTrackInstrument`](Self::SetTrackInstrument)
+    /// removes it again. All others that are about a plugin work with the place that
+    /// [`StripId::Instrument`] stands for.
     SetInstrumentPlugin {
         track_id: u64,
         plugin: PluginDescriptor,
     },
-    /// Changes a parameter of the instrument of a track. Not an edit, like those of plugins.
+    /// Changes a parameter of the instrument of a track.
     SetInstrumentParam {
         track_id: u64,
         param_id: u32,
         value: f64,
     },
-    /// Loads a WAV file into the sampler of a track. Any sample rate will do. Not an edit either, like
-    /// the choice of the instrument.
+    /// Loads a WAV file into the sampler of a track. Any sample rate will do.
     LoadSample {
         track_id: u64,
         path: PathBuf,
@@ -159,12 +159,12 @@ pub enum AudioCommand {
     ClearSample {
         track_id: u64,
     },
-    /// How loud the sum of all tracks is. Not an edit, like the settings of a track.
+    /// How loud the sum of all tracks is.
     SetMasterGain(f32),
     /// Turns the limiter of the master on or off.
     SetLimiter(bool),
     /// Adds a bus at the end. Without a name, it gets a number. The control thread gives out
-    /// the ID. Like everything about buses and sends, this is not an edit.
+    /// the ID.
     AddBus {
         name: String,
     },
@@ -213,13 +213,12 @@ pub enum AudioCommand {
     },
     /// Looks into every installed plugin, and remembers the results for the next start.
     ScanPlugins,
-    /// Loads a plugin as one more effect of a track or bus, after those that are there. None of what is
-    /// about effects is an edit.
+    /// Loads a plugin as one more effect of a track or bus, after those that are there.
     AddEffect {
         strip: StripId,
         plugin: PluginDescriptor,
     },
-    /// Unloads an effect. The others stay.
+    /// Unloads an effect. The others stay. As long as that can be undone, the plugin stays ready.
     RemoveEffect {
         place: PluginPlace,
     },
@@ -338,6 +337,72 @@ impl AudioCommand {
             | Self::CloseProject
             | Self::SetPreferences(_) => false,
         }
+    }
+
+    /// The edit that the command stands for, if it is one that anybody can carry out. The UI does so to show
+    /// the result at once. Other commands can be undone as well, but take something that only the control
+    /// thread has: a new ID, a loaded plugin or file, or the value of a plugin's parameter.
+    pub fn as_edit(&self) -> Option<EditCommand> {
+        Some(EditCommand::Mixer(match *self {
+            Self::Edit(ref command) => return Some(command.clone()),
+            Self::SetTrackGain { track_id, gain } => MixerEdit::SetTrackGain { track_id, gain },
+            Self::SetTrackPan { track_id, pan } => MixerEdit::SetTrackPan { track_id, pan },
+            Self::SetTrackMute { track_id, mute } => MixerEdit::SetTrackMute { track_id, mute },
+            Self::SetTrackSolo { track_id, solo } => MixerEdit::SetTrackSolo { track_id, solo },
+            Self::SetTrackInputSource { track_id, source } => MixerEdit::SetTrackInputSource {
+                track_id,
+                source,
+                monitor: true,
+            },
+            Self::SetTrackInstrument {
+                track_id,
+                instrument,
+            } => MixerEdit::SetInstrument {
+                track_id,
+                instrument,
+            },
+            Self::SetInstrumentParam {
+                track_id,
+                param_id,
+                value,
+            } => MixerEdit::SetInstrumentParam {
+                track_id,
+                param_id,
+                value,
+            },
+            Self::ClearSample { track_id } => MixerEdit::SetSample {
+                track_id,
+                sample: None,
+            },
+            Self::SetMasterGain(gain) => MixerEdit::SetMasterGain { gain },
+            Self::SetLimiter(on) => MixerEdit::SetLimiter { on },
+            Self::RemoveBus { bus_id } => MixerEdit::RemoveBus { bus_id },
+            Self::RenameBus { bus_id, ref name } => MixerEdit::RenameBus {
+                bus_id,
+                name: name.clone(),
+            },
+            Self::SetBusGain { bus_id, gain_db } => MixerEdit::SetBusGain { bus_id, gain_db },
+            Self::SetBusPan { bus_id, pan } => MixerEdit::SetBusPan { bus_id, pan },
+            Self::SetBusMute { bus_id, mute } => MixerEdit::SetBusMute { bus_id, mute },
+            Self::SetBusSolo { bus_id, solo } => MixerEdit::SetBusSolo { bus_id, solo },
+            Self::AddSend { track_id, bus_id } => MixerEdit::AddSend { track_id, bus_id },
+            Self::SetSend {
+                track_id,
+                bus_id,
+                level_db,
+                enabled,
+            } => MixerEdit::SetSend {
+                track_id,
+                bus_id,
+                level_db,
+                enabled,
+            },
+            Self::RemoveSend { track_id, bus_id } => MixerEdit::RemoveSend { track_id, bus_id },
+            Self::RemoveEffect { place } => MixerEdit::RemoveEffect { place },
+            Self::BypassEffect { place, bypass } => MixerEdit::BypassEffect { place, bypass },
+            Self::MoveEffect { place, index } => MixerEdit::MoveEffect { place, index },
+            _ => return None,
+        }))
     }
 
     /// The command to forward to the audio callback, or `None` if the control thread
@@ -725,6 +790,13 @@ pub enum AudioEvent {
     },
     /// There is no plugin at this place any more.
     PluginUnloaded { place: PluginPlace },
+    /// A parameter of a plugin has a new value, also because of undoing. The plugin itself may only know it
+    /// after the next block.
+    PluginParamChanged {
+        place: PluginPlace,
+        param_id: u32,
+        value: f64,
+    },
     /// Another project is open. The events after this one tell everything about it. The warnings
     /// are about what was not found or could not be restored.
     ProjectOpened { warnings: Vec<String> },

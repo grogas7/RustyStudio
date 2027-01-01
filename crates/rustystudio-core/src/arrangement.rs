@@ -76,6 +76,10 @@ pub struct Track {
     /// [`InstrumentKind::Plugin`], and never otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instrument_plugin: Option<PluginRef>,
+    /// Tells this plugin apart from others that were the instrument of the track before, while undoing can
+    /// bring them back. Like an [`Effect::slot`], except that nothing outside of the program knows it.
+    #[serde(skip)]
+    pub instrument_slot: u32,
     /// What the sound goes through, in this order. At most
     /// [`MAX_EFFECTS_PER_STRIP`](crate::mixer::MAX_EFFECTS_PER_STRIP).
     #[serde(default)]
@@ -105,6 +109,7 @@ impl Track {
             instrument_params: SynthParams::default(),
             sampler: SamplerSettings::default(),
             instrument_plugin: None,
+            instrument_slot: 0,
             effects: Vec::new(),
             sends: Vec::new(),
             height: None,

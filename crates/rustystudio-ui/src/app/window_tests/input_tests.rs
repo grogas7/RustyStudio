@@ -363,9 +363,17 @@ fn arming_a_track_for_audio_is_all_it_takes_to_hear_it() {
         [source(2, InputSource::None)]
     );
     assert_eq!(window.monitored()[1], (true, false));
-    // None of this can be undone, and the other tracks are left alone.
-    assert!(!window.app.view.can_undo);
+    // The other tracks are left alone.
     assert_eq!(window.monitored()[2], (false, false));
+    // Only the sources can be undone, and undoing never lets the input be heard.
+    assert!(window.app.view.can_undo);
+    for (name, monitored) in [("Audio", false), ("MIDI", false), ("Audio", false)] {
+        window.key(CTRL, Key::Z);
+        window.carry_out();
+        assert_eq!(window.source(1), name);
+        assert_eq!(window.monitored()[1], (true, monitored));
+    }
+    assert!(!window.app.view.can_undo);
 }
 
 /// The loudspeakers only show what can be heard.

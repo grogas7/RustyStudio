@@ -165,7 +165,12 @@ fn the_parameters_can_be_changed_and_reset() {
     }
 
     window.click("Reset to defaults");
-    assert_eq!(window.sent_commands(), [set(ROOT_NOTE, 60.0)]);
+    let reset = MixerEdit::SetInstrumentParam {
+        track_id: 1,
+        param_id: ROOT_NOTE,
+        value: 60.0,
+    };
+    assert_eq!(window.sent_commands(), [AudioCommand::Edit(reset.into())]);
     // The sample stays.
     assert!(window.shows("kick.wav") && window.shows("C4"));
 }

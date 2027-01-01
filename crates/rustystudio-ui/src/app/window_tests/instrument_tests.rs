@@ -134,8 +134,7 @@ fn sliders_change_the_parameters() {
     let gain = window.params(1).gain;
     assert!(commands.len() > 1 && gain < 0.75, "{gain}");
     assert!(window.shows(&format!("{gain:.2}")));
-    // Nothing to undo, and unsaved.
-    assert!(!window.app.view.can_undo && window.title.ends_with('*'));
+    assert!(window.app.view.can_undo && window.title.ends_with('*'));
     assert!(window.params(2).is_default());
 
     // The middle of the cutoff is the middle of the octaves, at 632 Hz.
@@ -175,10 +174,20 @@ fn the_defaults_can_be_brought_back() {
     window.frame(Vec::new());
     assert!(window.shows("Triangle") && window.shows("500 Hz"));
     window.click("Reset to defaults");
-    // Only what is different.
-    let expected = [set(1, WAVEFORM, 0.0), set(1, CUTOFF, 20_000.0)];
-    assert_eq!(window.carry_out(), expected);
+    // Only what is different, and as one step.
+    let set = |param_id, value| {
+        EditCommand::from(MixerEdit::SetInstrumentParam {
+            track_id: 1,
+            param_id,
+            value,
+        })
+    };
+    let expected = EditCommand::batch(vec![set(WAVEFORM, 0.0), set(CUTOFF, 20_000.0)]);
+    assert_eq!(window.carry_out(), [AudioCommand::Edit(expected)]);
     assert!(window.params(1).is_default() && window.shows("20.00 kHz"));
+    window.key(CTRL, Key::Z);
+    window.carry_out();
+    assert!(window.shows("Triangle") && window.shows("500 Hz"));
 }
 
 #[test]

@@ -22,7 +22,8 @@
 //! that stays, also with another instrument. See
 //! [`Arrangement::set_instrument`](crate::arrangement::Arrangement::set_instrument).
 //!
-//! None of these settings can be undone, like the gain and pan of a track.
+//! The source of a track can be undone, but arming and monitoring cannot: undoing something else must not
+//! open a microphone.
 
 use serde_derive::{Deserialize, Serialize};
 

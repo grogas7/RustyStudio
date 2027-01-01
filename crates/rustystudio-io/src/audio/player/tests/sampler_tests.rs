@@ -41,7 +41,7 @@ fn with_sampler(rates: &'static [u32], sample: &Path) -> Fixture {
     let mut fixture = player(rates);
     fixture.player.set_instrument(1, SAMPLER).unwrap();
     fixture.player.load_sample(1, sample).unwrap();
-    fixture.player.set_instrument_param(1, GAIN, 1.0);
+    fixture.player.set_instrument_param(1, GAIN, 1.0).unwrap();
     fixture.edit(EditCommand::AddMidiClip {
         track_id: 1,
         start_beat: 0.0,
@@ -101,15 +101,19 @@ fn a_sample_is_played_by_the_notes_of_a_track() {
     for step in 0..20 {
         let part = f64::from(step) / 20.0;
         fixture.player.edit_track(2, |track| track.set_pan(0.5));
-        fixture.player.set_instrument_param(1, RELEASE, 0.1 + part);
         fixture
             .player
-            .set_instrument_param(1, ROOT_NOTE, 60.0 + part);
+            .set_instrument_param(1, RELEASE, 0.1 + part)
+            .unwrap();
+        fixture
+            .player
+            .set_instrument_param(1, ROOT_NOTE, 60.0 + part)
+            .unwrap();
         fixture.player.add_track().unwrap();
         assert_sides(level(&mut fixture), expected);
         fixture.player.update();
     }
-    fixture.player.set_instrument_param(1, GAIN, 0.5);
+    fixture.player.set_instrument_param(1, GAIN, 0.5).unwrap();
     assert_sides(level(&mut fixture), expected.map(|side| side / 2.0));
     assert_eq!(fixture.player.instruments[&1].instance, instance);
 }
@@ -132,19 +136,21 @@ fn another_sample_ends_the_notes_and_is_heard_from_the_next_one_on() {
     assert!(largest_step(&fade) < 0.01 && fade[100].abs() < 0.01);
     fixture.settle();
     assert_sides(level(&mut fixture), [0.0; 2]);
-    // The audio thread has given the old one back, and nobody needs it any more.
+    // The audio thread has given the old one back. Only the history needs it.
+    assert_eq!(old.strong_count(), 1);
+    fixture.player.clear_history();
     assert_eq!(old.strong_count(), 0);
     fixture.run_to(4.0);
     assert_sides(level(&mut fixture), [centred(-0.25); 2]);
 
-    // The same when it is taken out, and nothing of this can be undone.
+    // The same when it is taken out. Undoing brings it back.
     fixture.player.clear_sample(1);
     fixture.settle();
     assert_sides(level(&mut fixture), [0.0; 2]);
     assert_eq!(settings(&fixture).sample, None);
     assert_eq!(settings(&fixture).gain, 1.0);
     fixture.player.undo().unwrap();
-    assert_eq!(settings(&fixture).sample, None);
+    assert_eq!(settings(&fixture).sample.unwrap().path, second);
 }
 
 /// A track has room for one instrument, so the new one has to wait until the old one has faded out.
@@ -220,7 +226,10 @@ fn samplers_are_saved_with_the_project() {
     fixture.player.set_instrument(2, SAMPLER).unwrap();
     fixture.player.load_sample(2, &file).unwrap();
     for (param_id, value) in [(GAIN, 0.6), (ROOT_NOTE, 57.0), (RELEASE, 0.4)] {
-        fixture.player.set_instrument_param(1, param_id, value);
+        fixture
+            .player
+            .set_instrument_param(1, param_id, value)
+            .unwrap();
     }
     let target = AutomationTarget::InstrumentParam {
         track_id: 1,
@@ -269,7 +278,10 @@ fn a_missing_sample_is_silent_and_stays_in_the_project() {
     let folder = TestFolder::new("sampler-missing");
     let file = stereo(&folder, "a.wav", [0.5; 2], RATE);
     let mut fixture = with_sampler(&[RATE], &file);
-    fixture.player.set_instrument_param(1, ROOT_NOTE, 50.0);
+    fixture
+        .player
+        .set_instrument_param(1, ROOT_NOTE, 50.0)
+        .unwrap();
     let project = folder.file("song.rustudio");
     fixture
         .with_audio(|player| player.save_project(&project))

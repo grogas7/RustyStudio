@@ -111,7 +111,7 @@ fn another_effect_joins_the_first_one() {
     assert_eq!(fixture.player.arrangement().effects(track).len(), 2);
 
     // Unloading one leaves the other one.
-    fixture.player.unload_plugin(first);
+    fixture.player.unload_plugin(first).unwrap();
     assert_eq!(instances(&fixture.player), before[1..]);
     assert!(fixture.player.plugin_status(first).is_none());
     assert!(fixture.player.plugin_status(second).is_some());
@@ -133,7 +133,10 @@ fn there_is_room_for_a_limited_number_of_effects() {
         assert!(error.to_string().contains("at most 8 effects"), "{error}");
         assert_eq!(*fixture.player.arrangement(), before);
         // There is room again after one is gone.
-        fixture.player.unload_plugin(PluginPlace::new(strip, 3));
+        fixture
+            .player
+            .unload_plugin(PluginPlace::new(strip, 3))
+            .unwrap();
         let place = fixture.player.load_plugin(strip, &half()).unwrap();
         assert_eq!(place.slot, 8);
     }

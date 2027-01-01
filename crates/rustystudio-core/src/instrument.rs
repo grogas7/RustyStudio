@@ -11,7 +11,7 @@
 //!
 //! The values that the user has set are in the [`Track`](crate::arrangement::Track), as
 //! [`SynthParams`] or [`SamplerSettings`]. Like its gain and pan, they are saved with the project, and changing them
-//! cannot be undone. The audio thread gets them in the same way as those of plugins:
+//! is an edit. The audio thread gets them in the same way as those of plugins:
 //!
 //! - The processor is created with all values. After that, the control thread sends every change
 //!   through the lock-free queue of the [`InstrumentControl`]. No snapshot is involved, so a

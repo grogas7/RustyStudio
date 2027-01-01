@@ -6,8 +6,9 @@ use egui::{
     Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape, ViewportEvent, vec2,
 };
 use rustystudio_core::arrangement::{Clip, TimeSelection};
-use rustystudio_core::edit::EditCommand;
+use rustystudio_core::edit::{EditCommand, EditError, MixerEdit};
 use rustystudio_core::message::{CommandReceiver, EventSender, TelemetryWriter};
+use rustystudio_core::mixer::Bus;
 use rustystudio_core::plugin::{PluginError, PluginFormat};
 use rustystudio_core::undo::UndoStack;
 
@@ -315,126 +316,70 @@ impl Window {
     fn carry_out(&mut self) -> Vec<AudioCommand> {
         let commands: Vec<AudioCommand> = self.commands.try_iter().collect();
         for command in &commands {
-            let arrangement = &mut self.arrangement;
-            let result = match command {
-                AudioCommand::AddBus { name } => {
-                    self.next_bus_id += 1;
-                    arrangement.add_bus(self.next_bus_id - 1, name)
+            let is_limited = matches!(
+                command,
+                AudioCommand::AddBus { .. } | AudioCommand::AddSend { .. }
+            );
+            match self.obey(command) {
+                Err(error) if is_limited => {
+                    let error = AudioEvent::Error(error.to_string());
+                    self.events.send(error).unwrap();
                 }
-                AudioCommand::AddSend { track_id, bus_id } => {
-                    arrangement.add_send(*track_id, *bus_id)
-                }
-                _ => Ok(()),
-            };
-            if let Err(error) = result {
-                let error = AudioEvent::Error(error.to_string());
-                self.events.send(error).unwrap();
-            }
-            match command {
-                AudioCommand::Edit(command) => self.history.push(command, arrangement).unwrap(),
-                AudioCommand::Undo => {
-                    self.history.undo(arrangement).unwrap();
-                }
-                AudioCommand::Redo => {
-                    self.history.redo(arrangement).unwrap();
-                }
-                AudioCommand::AddTrack => {
-                    let id = arrangement.tracks.last().map_or(1, |track| track.id + 1);
-                    let insert = EditCommand::InsertTrack {
-                        index: arrangement.tracks.len(),
-                        track: Box::new(arrangement.new_track(id)),
-                        clips: Vec::new(),
-                        automation: Vec::new(),
-                    };
-                    self.history.push(&insert, arrangement).unwrap();
-                }
-                AudioCommand::SetMasterGain(gain) => arrangement.master.set_gain(*gain),
-                AudioCommand::SetLimiter(on) => arrangement.master.limiter = *on,
-                AudioCommand::SetTrackGain { track_id, gain } => {
-                    arrangement.track_mut(*track_id).unwrap().set_gain(*gain);
-                }
-                AudioCommand::SetTrackPan { track_id, pan } => {
-                    arrangement.track_mut(*track_id).unwrap().set_pan(*pan);
-                }
-                AudioCommand::SetTrackMute { track_id, mute } => {
-                    arrangement.track_mut(*track_id).unwrap().mute = *mute;
-                }
-                AudioCommand::SetTrackSolo { track_id, solo } => {
-                    arrangement.track_mut(*track_id).unwrap().solo = *solo;
-                }
-                AudioCommand::SetTrackArmed { track_id, armed } => {
-                    arrangement.track_mut(*track_id).unwrap().set_armed(*armed);
-                }
-                AudioCommand::SetTrackInputSource { track_id, source } => {
-                    let track = arrangement.track_mut(*track_id).unwrap();
-                    track.set_input_source(*source);
-                }
-                AudioCommand::SetTrackMonitor { track_id, monitor } => {
-                    arrangement.track_mut(*track_id).unwrap().monitor = *monitor;
-                }
-                AudioCommand::SetTrackHeight { track_id, height } => {
-                    arrangement
-                        .track_mut(*track_id)
-                        .unwrap()
-                        .set_height(*height);
-                }
-                AudioCommand::SetTrackInstrument {
-                    track_id,
-                    instrument,
-                } => {
-                    arrangement.set_instrument(*track_id, *instrument);
-                }
-                AudioCommand::SetInstrumentParam {
-                    track_id,
-                    param_id,
-                    value,
-                } => {
-                    let track = arrangement.track_mut(*track_id).unwrap();
-                    assert!(track.set_instrument_param(*param_id, *value));
-                }
-                AudioCommand::RemoveEffect { place } => {
-                    arrangement.remove_effect(*place).unwrap();
-                }
-                AudioCommand::BypassEffect { place, bypass } => {
-                    assert!(arrangement.set_bypass(*place, *bypass));
-                }
-                AudioCommand::MoveEffect { place, index } => {
-                    assert!(arrangement.move_effect(*place, *index));
-                }
-                AudioCommand::RemoveBus { bus_id } => {
-                    arrangement.remove_bus(*bus_id).unwrap();
-                }
-                AudioCommand::RenameBus { bus_id, name } => {
-                    arrangement.bus_mut(*bus_id).unwrap().set_name(name);
-                }
-                AudioCommand::SetBusGain { bus_id, gain_db } => {
-                    arrangement.bus_mut(*bus_id).unwrap().set_gain_db(*gain_db);
-                }
-                AudioCommand::SetBusPan { bus_id, pan } => {
-                    arrangement.bus_mut(*bus_id).unwrap().set_pan(*pan);
-                }
-                AudioCommand::SetBusMute { bus_id, mute } => {
-                    arrangement.bus_mut(*bus_id).unwrap().mute = *mute;
-                }
-                AudioCommand::SetBusSolo { bus_id, solo } => {
-                    arrangement.bus_mut(*bus_id).unwrap().solo = *solo;
-                }
-                AudioCommand::SetSend {
-                    track_id,
-                    bus_id,
-                    level_db,
-                    enabled,
-                } => arrangement.set_send(*track_id, *bus_id, *level_db, *enabled),
-                AudioCommand::RemoveSend { track_id, bus_id } => {
-                    arrangement.remove_send(*track_id, *bus_id).unwrap();
-                }
-                _ => {}
+                result => result.unwrap(),
             }
         }
         self.report();
         self.frame(Vec::new());
         self.frame(Vec::new());
         commands
+    }
+
+    fn obey(&mut self, command: &AudioCommand) -> Result<(), EditError> {
+        let (history, arrangement) = (&mut self.history, &mut self.arrangement);
+        let edit = match command {
+            AudioCommand::Undo => return history.undo(arrangement).map(|_| ()),
+            AudioCommand::Redo => return history.redo(arrangement).map(|_| ()),
+            AudioCommand::SetTrackArmed { track_id, armed } => {
+                arrangement.track_mut(*track_id).unwrap().set_armed(*armed);
+                return Ok(());
+            }
+            AudioCommand::SetTrackMonitor { track_id, monitor } => {
+                arrangement.track_mut(*track_id).unwrap().monitor = *monitor;
+                return Ok(());
+            }
+            AudioCommand::SetTrackHeight { track_id, height } => {
+                let track = arrangement.track_mut(*track_id).unwrap();
+                track.set_height(*height);
+                return Ok(());
+            }
+            AudioCommand::AddBus { name } => {
+                let mut bus = Bus::new(self.next_bus_id, arrangement.new_bus_name());
+                bus.set_name(name);
+                self.next_bus_id += 1;
+                let (sends, automation) = (Vec::new(), Vec::new());
+                MixerEdit::InsertBus {
+                    index: arrangement.buses.len(),
+                    bus: Box::new(bus),
+                    sends,
+                    automation,
+                }
+                .into()
+            }
+            AudioCommand::AddTrack => {
+                let id = arrangement.tracks.last().map_or(1, |track| track.id + 1);
+                EditCommand::InsertTrack {
+                    index: arrangement.tracks.len(),
+                    track: Box::new(arrangement.new_track(id)),
+                    clips: Vec::new(),
+                    automation: Vec::new(),
+                }
+            }
+            other => match other.as_edit() {
+                Some(edit) => edit,
+                None => return Ok(()),
+            },
+        };
+        history.push(&edit, arrangement)
     }
 
     /// The commands since the last call, without carrying them out.
@@ -915,8 +860,15 @@ fn the_master_row_controls_gain_and_limiter() {
     // The field keeps as many decimals as it shows.
     assert!((gain - 0.5).abs() < 2e-3, "{commands:?}");
     assert!(window.shows("-6.0 dB"));
-    // Not something to undo.
-    assert!(!window.app.view.can_undo);
+    window.key(CTRL, Key::Z);
+    window.carry_out();
+    assert!(window.shows("+0.0 dB"));
+    // The limiter was turned on and off.
+    for _ in 0..2 {
+        window.key(CTRL, Key::Z);
+        window.carry_out();
+    }
+    assert!(!window.app.view.can_undo && window.app.view.can_redo);
 }
 
 #[test]

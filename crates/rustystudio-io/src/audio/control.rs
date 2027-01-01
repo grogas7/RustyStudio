@@ -417,7 +417,6 @@ impl Control {
                 self.announce_inputs();
                 Ok(())
             }
-            AudioCommand::Edit(command) => self.player.edit(&command),
             AudioCommand::Undo => self.player.undo(),
             AudioCommand::Redo => self.player.redo(),
             AudioCommand::AddTrack => self.player.add_track(),
@@ -429,32 +428,11 @@ impl Control {
                 .player
                 .import_clip(track_id, &path, start_beat)
                 .map(|_| ()),
-            AudioCommand::SetTrackGain { track_id, gain } => {
-                self.player
-                    .edit_track(track_id, |track| track.set_gain(gain));
-                Ok(())
-            }
-            AudioCommand::SetTrackPan { track_id, pan } => {
-                self.player.edit_track(track_id, |track| track.set_pan(pan));
-                Ok(())
-            }
-            AudioCommand::SetTrackMute { track_id, mute } => {
-                self.player.edit_track(track_id, |track| track.mute = mute);
-                Ok(())
-            }
-            AudioCommand::SetTrackSolo { track_id, solo } => {
-                self.player.edit_track(track_id, |track| track.solo = solo);
-                Ok(())
-            }
             AudioCommand::SetTrackArmed { track_id, armed } => {
                 self.player.arm_track(track_id, armed)
             }
-            AudioCommand::SetTrackInputSource { track_id, source } => {
-                self.player.set_input_source(track_id, source)
-            }
             AudioCommand::SetTrackMonitor { track_id, monitor } => {
-                self.player
-                    .edit_track(track_id, |track| track.monitor = monitor);
+                self.player.set_monitor(track_id, monitor);
                 Ok(())
             }
             AudioCommand::SetTrackHeight { track_id, height } => {
@@ -473,86 +451,20 @@ impl Control {
             AudioCommand::SetInstrumentPlugin { track_id, plugin } => {
                 self.load_plugin(StripId::Instrument(track_id), &plugin)
             }
-            AudioCommand::SetInstrumentParam {
-                track_id,
-                param_id,
-                value,
-            } => {
-                self.player.set_instrument_param(track_id, param_id, value);
-                Ok(())
-            }
             AudioCommand::LoadSample { track_id, path } => self.player.load_sample(track_id, &path),
-            AudioCommand::ClearSample { track_id } => {
-                self.player.clear_sample(track_id);
-                Ok(())
-            }
             AudioCommand::StartRecord => self.player.start_recording(),
             AudioCommand::SetMidiInputPort { port } => {
                 let result = self.player.select_midi_input(port.as_deref());
                 self.announce_midi_inputs();
                 result
             }
-            AudioCommand::SetMasterGain(gain) => {
-                self.player.edit_master(|master| master.set_gain(gain));
-                Ok(())
-            }
-            AudioCommand::SetLimiter(on) => {
-                self.player.edit_master(|master| master.limiter = on);
-                Ok(())
-            }
             AudioCommand::AddBus { name } => self.player.add_bus(&name).map(|_| ()),
-            AudioCommand::RemoveBus { bus_id } => {
-                self.player.remove_bus(bus_id);
-                Ok(())
-            }
-            AudioCommand::RenameBus { bus_id, name } => {
-                self.player.edit_bus(bus_id, |bus| bus.set_name(&name));
-                Ok(())
-            }
-            AudioCommand::SetBusGain { bus_id, gain_db } => {
-                self.player.edit_bus(bus_id, |bus| bus.set_gain_db(gain_db));
-                Ok(())
-            }
-            AudioCommand::SetBusPan { bus_id, pan } => {
-                self.player.edit_bus(bus_id, |bus| bus.set_pan(pan));
-                Ok(())
-            }
-            AudioCommand::SetBusMute { bus_id, mute } => {
-                self.player.edit_bus(bus_id, |bus| bus.mute = mute);
-                Ok(())
-            }
-            AudioCommand::SetBusSolo { bus_id, solo } => {
-                self.player.edit_bus(bus_id, |bus| bus.solo = solo);
-                Ok(())
-            }
-            AudioCommand::AddSend { track_id, bus_id } => self.player.add_send(track_id, bus_id),
-            AudioCommand::SetSend {
-                track_id,
-                bus_id,
-                level_db,
-                enabled,
-            } => {
-                self.player.set_send(track_id, bus_id, level_db, enabled);
-                Ok(())
-            }
-            AudioCommand::RemoveSend { track_id, bus_id } => {
-                self.player.remove_send(track_id, bus_id);
-                Ok(())
-            }
             AudioCommand::ScanPlugins => self.scan_plugins(),
             AudioCommand::AddEffect { strip, plugin } => self.load_plugin(strip, &plugin),
             AudioCommand::RemoveEffect { place } => {
-                self.player.unload_plugin(place);
+                let result = self.player.unload_plugin(place);
                 self.announce_plugin(place);
-                Ok(())
-            }
-            AudioCommand::BypassEffect { place, bypass } => {
-                self.player.bypass_effect(place, bypass);
-                Ok(())
-            }
-            AudioCommand::MoveEffect { place, index } => {
-                self.player.move_effect(place, index);
-                Ok(())
+                result
             }
             AudioCommand::SetPluginParam {
                 place,
@@ -611,9 +523,14 @@ impl Control {
                 self.player.set_preferences(preferences);
                 Ok(())
             }
-            other => match other.real_time() {
-                Some(command) => self.player.engine_mut().send(command),
-                None => Ok(()),
+            // What these are about should be there. For the others, it does not matter if it has been
+            // removed in the meantime.
+            AudioCommand::Edit(command) => self.player.edit(&command),
+            AudioCommand::AddSend { track_id, bus_id } => self.player.add_send(track_id, bus_id),
+            other => match (other.as_edit(), other.real_time()) {
+                (Some(command), _) => self.player.change(&command),
+                (None, Some(command)) => self.player.engine_mut().send(command),
+                (None, None) => Ok(()),
             },
         };
         self.announce_changes();
@@ -669,6 +586,13 @@ impl Control {
         if self.player.take_arrangement_changed() {
             let arrangement = self.player.arrangement().clone();
             self.emit(AudioEvent::ArrangementChanged(arrangement));
+        }
+        for (place, param_id, value) in self.player.take_changed_params() {
+            self.emit(AudioEvent::PluginParamChanged {
+                place,
+                param_id,
+                value,
+            });
         }
         let history = self.player.history();
         if self.history != history {

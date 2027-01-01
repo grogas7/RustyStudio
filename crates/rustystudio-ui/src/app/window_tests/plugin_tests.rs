@@ -784,7 +784,13 @@ fn the_menu_of_a_chip_changes_the_chain() {
     // At once, and the others stay.
     assert_eq!(window.effects(TRACK), "CcBb");
     assert!(!window.shows("Aa") && window.shows("Bb"));
-    assert!(!window.app.view.can_undo);
+    // One step after the other.
+    for chain in ["CcAaBb", "CcAaBb", "CcAaBb", "AaCcBb", "AaBbCc"] {
+        window.key(CTRL, Key::Z);
+        window.carry_out();
+        assert_eq!(window.effects(TRACK), chain);
+    }
+    assert!(!window.app.view.can_undo && window.app.view.can_redo);
 }
 
 /// The button next to the instrument, and the bus, which has no instrument.

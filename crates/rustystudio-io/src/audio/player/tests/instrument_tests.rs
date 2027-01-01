@@ -254,7 +254,7 @@ fn effects_and_instruments_have_their_own_places() {
     fixture.play();
     fixture.run_to(3.5);
     assert_near(last(&mut fixture), level(0.25));
-    fixture.player.unload_plugin(OnTrack(1));
+    fixture.player.unload_plugin(OnTrack(1)).unwrap();
     fixture.settle();
     assert!(last(&mut fixture) > 0.3);
 }
@@ -516,7 +516,7 @@ fn several_editors_are_open_at_once() {
     assert_eq!(open(&mut fixture), [false, true, true, true]);
     assert!(fixture.player.plugin_status(OnTrack(1)).is_some());
     assert_eq!(editor_windows(), 3);
-    fixture.player.unload_plugin(OnTrack(2));
+    fixture.player.unload_plugin(OnTrack(2)).unwrap();
     assert_eq!(open(&mut fixture), [false, false, true, true]);
     let remove = EditCommand::RemoveTrack { track_id: 3 };
     fixture.player.edit(&remove).unwrap();
@@ -547,8 +547,8 @@ fn several_editors_are_open_at_once() {
     let places = [OnTrack(1), OnTrack(2)];
     let open_both = |fixture: &mut Fixture| {
         for strip in places {
-            fixture.player.load_plugin(strip, &descriptor).unwrap();
-            fixture.player.open_plugin_editor(strip).unwrap();
+            let place = fixture.player.load_plugin(strip, &descriptor).unwrap();
+            fixture.player.open_plugin_editor(place).unwrap();
         }
         fixture.settle();
         assert_eq!(editor_windows(), 2);

@@ -181,6 +181,14 @@ impl Vst3Slot {
             .collect()
     }
 
+    /// See [`PluginSlot::param_value`](super::PluginSlot::param_value).
+    pub fn param_value(&self, param_id: u32) -> Option<f64> {
+        let mut params = self.params.iter();
+        let param = params.find(|param| param.info.id == param_id)?;
+        let value = unsafe { self.instance.controller.getParamNormalized(param_id) };
+        Some(param.steps.to_plain(value))
+    }
+
     /// See [`PluginSlot::latency`](super::PluginSlot::latency). Every plugin says something, and
     /// zero can also mean that it does not know.
     pub fn latency(&self) -> u32 {

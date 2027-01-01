@@ -1,10 +1,11 @@
 //! The history of edits.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 
 use crate::arrangement::Arrangement;
 use crate::automation::AutomationTarget;
 use crate::edit::{EditCommand, EditError};
+use crate::mixer::PluginPlace;
 
 /// Carries out [`EditCommand`]s and remembers how to undo them.
 ///
@@ -12,9 +13,9 @@ use crate::edit::{EditCommand, EditError};
 /// takes its inverse in turn, so that redoing restores exactly the same state, including the
 /// IDs of clips, which later commands may refer to.
 ///
-/// This only works as long as nothing else edits clips or removes tracks in between. If
-/// something has to, [`clear`](Self::clear) the history. Other settings may change freely,
-/// such as the gain of a track.
+/// This only works as long as nothing else makes changes in between that are edits. If something has to,
+/// [`clear`](Self::clear) the history, or let it [forget](Self::forget_plugin) what is gone. What no edit is
+/// about may change freely, such as whether a track is armed.
 #[derive(Debug, Default)]
 pub struct UndoStack {
     /// What undoes the last command is at the end.
@@ -42,16 +43,45 @@ impl UndoStack {
         if inverse == *command {
             return Ok(());
         }
-        self.redo.clear();
         let is_tempo = |command: &EditCommand| matches!(command, EditCommand::SetBpm { .. });
         if is_tempo(command) && self.undo.back().is_some_and(is_tempo) {
+            self.redo.clear();
             return Ok(());
         }
+        self.add(inverse);
+        Ok(())
+    }
+
+    /// Adds a step for a change that was carried out already, given the command that undoes it. Several
+    /// changes in a row can become a single step like this. If that command would not change anything,
+    /// there is nothing to undo, and no step.
+    pub fn push_done(
+        &mut self,
+        inverse: EditCommand,
+        arrangement: &Arrangement,
+    ) -> Result<(), EditError> {
+        if inverse.inverse(arrangement)? != inverse {
+            self.add(inverse);
+        }
+        Ok(())
+    }
+
+    fn add(&mut self, inverse: EditCommand) {
+        self.redo.clear();
         if self.undo.len() == Self::CAPACITY {
             self.undo.pop_front();
         }
         self.undo.push_back(inverse);
-        Ok(())
+    }
+
+    /// The command that [`undo`](Self::undo) will carry out.
+    pub fn next_undo(&self) -> Option<&EditCommand> {
+        self.undo.back()
+    }
+
+    /// The command that [`redo`](Self::redo) will carry out.
+    pub fn next_redo(&self) -> Option<&EditCommand> {
+        self.redo.last()
     }
 
     /// Undoes the last step. Returns whether there was one. If that does not work, it remains
@@ -101,6 +131,20 @@ impl UndoStack {
             .collect();
     }
 
+    /// Forgets everything that is only about a plugin that is gone and cannot be restored, given its
+    /// [identity](Arrangement::plugin_identity). Its automation is a matter of
+    /// [`forget_automation`](Self::forget_automation).
+    pub fn forget_plugin(&mut self, identity: PluginPlace) {
+        let undo = std::mem::take(&mut self.undo).into_iter();
+        self.undo = undo
+            .filter_map(|command| command.without_plugin(identity))
+            .collect();
+        let redo = std::mem::take(&mut self.redo).into_iter();
+        self.redo = redo
+            .filter_map(|command| command.without_plugin(identity))
+            .collect();
+    }
+
     /// Forgets everything.
     pub fn clear(&mut self) {
         self.undo.clear();
@@ -115,13 +159,14 @@ impl UndoStack {
         !self.redo.is_empty()
     }
 
-    /// Whether undoing or redoing could bring back a track that is not there now.
-    pub fn can_restore_track(&self, track_id: u64) -> bool {
-        let restores = |command: &EditCommand| match command {
-            EditCommand::InsertTrack { track, .. } => track.id == track_id,
-            _ => false,
-        };
-        self.undo.iter().chain(&self.redo).any(restores)
+    /// The [identities](Arrangement::plugin_identity) of all plugins that undoing or redoing could bring
+    /// back. Some of them may be there at the moment.
+    pub fn plugins(&self) -> BTreeSet<PluginPlace> {
+        let mut plugins = BTreeSet::new();
+        for command in self.undo.iter().chain(&self.redo) {
+            command.add_plugins(&mut plugins);
+        }
+        plugins
     }
 }
 
@@ -305,27 +350,33 @@ mod tests {
         assert_eq!((state.bpm, state.clips[0].start_beat), (60.0, 3.0));
     }
 
+    /// Many small changes, such as those of a drag, can become one step afterwards.
     #[test]
-    fn knows_which_tracks_can_come_back() {
+    fn changes_that_were_made_already_can_become_a_step() {
+        use crate::edit::MixerEdit;
+        let gain =
+            |gain: f32| -> EditCommand { MixerEdit::SetTrackGain { track_id: 1, gain }.into() };
         let mut state = arrangement();
         let mut history = UndoStack::default();
-        let remove = EditCommand::RemoveTrack { track_id: 1 };
-        history.push(&remove, &mut state).unwrap();
-        assert!(history.can_restore_track(1) && !history.can_restore_track(2));
+        history.push(&move_to(1, 5.0), &mut state).unwrap();
         history.undo(&mut state).unwrap();
-        assert!(!history.can_restore_track(1));
-
-        let insert = EditCommand::InsertTrack {
-            index: 2,
-            track: Box::new(state.new_track(3)),
-            clips: Vec::new(),
-            automation: Vec::new(),
-        };
-        history.push(&insert, &mut state).unwrap();
-        assert!(!history.can_restore_track(3));
+        let inverse = gain(0.9).inverse(&state).unwrap();
+        for value in [0.9, 0.5, 0.25] {
+            gain(value).apply(&mut state).unwrap();
+        }
+        history.push_done(inverse.clone(), &state).unwrap();
+        assert!(!history.can_redo());
+        assert_eq!(history.next_undo(), Some(&inverse));
         history.undo(&mut state).unwrap();
-        assert!(history.can_restore_track(3));
-        history.push(&move_to(1, 1.0), &mut state).unwrap();
-        assert!(!history.can_restore_track(3));
+        assert_eq!((state.tracks[0].gain, history.can_undo()), (1.0, false));
+        assert_eq!(history.next_redo(), Some(&gain(0.25)));
+        history.redo(&mut state).unwrap();
+        assert_eq!(state.tracks[0].gain, 0.25);
+        // Back to where it was: nothing has changed, so there is no step.
+        let inverse = gain(0.5).inverse(&state).unwrap();
+        history.undo(&mut state).unwrap();
+        gain(0.25).apply(&mut state).unwrap();
+        history.push_done(inverse, &state).unwrap();
+        assert!(!history.can_undo() && history.can_redo());
     }
 }

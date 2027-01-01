@@ -50,10 +50,11 @@ pub enum StripId {
 }
 
 /// Where a plugin is. It stays the same as long as the plugin is loaded, whatever happens to the others.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct PluginPlace {
     pub strip: StripId,
-    /// The [`Effect::slot`]. Always 0 for an instrument.
+    /// The [`Effect::slot`]. Always 0 for an instrument, except where
+    /// [`Arrangement::plugin_identity`] says otherwise.
     pub slot: u32,
 }
 
@@ -82,8 +83,8 @@ impl From<StripId> for PluginPlace {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Effect {
     /// Tells it apart from the others on the same track or bus, and says nothing about their order: it
-    /// stays the same when they are moved. Only files have them in order, see
-    /// [`project`](crate::project).
+    /// stays the same when they are moved, and is not used again when one is unloaded, because undoing can
+    /// bring that back. Only files have them in order, see [`project`](crate::project).
     pub slot: u32,
     pub plugin: PluginRef,
     /// Whether the sound goes past it.
@@ -205,8 +206,13 @@ pub enum MixerError {
     SendExists,
     TrackNotFound,
     BusNotFound,
+    SendNotFound,
     /// On a single track or bus.
     TooManyEffects,
+    /// An effect, or a plugin that is an instrument.
+    PluginNotFound,
+    /// The track has no instrument with this parameter, or none that plays samples.
+    InstrumentNotFound,
 }
 
 impl fmt::Display for MixerError {
@@ -224,6 +230,9 @@ impl fmt::Display for MixerError {
             Self::SendExists => write!(f, "the track already sends to this bus"),
             Self::TrackNotFound => write!(f, "the track does not exist"),
             Self::BusNotFound => write!(f, "the bus does not exist"),
+            Self::SendNotFound => write!(f, "the track does not send to this bus"),
+            Self::PluginNotFound => write!(f, "the plugin is not there any more"),
+            Self::InstrumentNotFound => write!(f, "the track has another instrument by now"),
             Self::TooManyEffects => write!(
                 f,
                 "a track or bus can have at most {MAX_EFFECTS_PER_STRIP} effects. Unload one of them \
@@ -265,6 +274,15 @@ impl Arrangement {
         Ok(())
     }
 
+    /// Puts a bus at an index among the others, or at the end.
+    pub(crate) fn insert_bus(&mut self, index: usize, bus: Bus) -> Result<(), MixerError> {
+        if self.buses.len() >= MAX_BUSES {
+            return Err(MixerError::TooManyBuses);
+        }
+        self.buses.insert(index.min(self.buses.len()), bus);
+        Ok(())
+    }
+
     /// The first of `Bus 1`, `Bus 2` and so on that no bus has.
     pub fn new_bus_name(&self) -> String {
         (self.buses.len() + 1..)
@@ -289,6 +307,17 @@ impl Arrangement {
 
     /// Lets a track send to a bus, at 0 dB.
     pub fn add_send(&mut self, track_id: u64, bus_id: u64) -> Result<(), MixerError> {
+        self.insert_send(track_id, usize::MAX, Send::new(bus_id))
+    }
+
+    /// Puts a send at an index among the others of the track, or at the end.
+    pub(crate) fn insert_send(
+        &mut self,
+        track_id: u64,
+        index: usize,
+        send: Send,
+    ) -> Result<(), MixerError> {
+        let bus_id = send.bus_id;
         if self.bus(bus_id).is_none() {
             return Err(MixerError::BusNotFound);
         }
@@ -303,7 +332,7 @@ impl Arrangement {
         if total >= MAX_SENDS_TOTAL {
             return Err(MixerError::TooManySendsInTotal);
         }
-        track.sends.push(Send::new(bus_id));
+        track.sends.insert(index.min(track.sends.len()), send);
         Ok(())
     }
 
@@ -404,7 +433,22 @@ impl Arrangement {
         Ok(())
     }
 
-    /// Adds an effect after all others, and returns its place.
+    /// Puts an effect at an index among those of a track or bus, or at the end. Its slot has to be a new one.
+    pub(crate) fn insert_effect(
+        &mut self,
+        strip: StripId,
+        index: usize,
+        effect: Effect,
+    ) -> Result<(), MixerError> {
+        self.check_new_effect(strip)?;
+        if let Some(effects) = self.effects_mut(strip) {
+            effects.insert(index.min(effects.len()), effect);
+        }
+        Ok(())
+    }
+
+    /// Adds an effect after all others, and returns its place. Its slot is not that of any other one that is
+    /// there now. Whoever keeps a history has to care about those of the past.
     pub fn add_effect(
         &mut self,
         strip: StripId,
@@ -464,6 +508,29 @@ impl Arrangement {
             Some(track_id) => self.track(track_id)?.instrument_plugin.as_ref(),
             None => self.effect(place).map(|effect| &effect.plugin),
         }
+    }
+
+    /// What tells the plugin at a place apart from all others that have ever been there. For an effect, that
+    /// is the place itself. The instruments of a track come one after the other at the same place, so this
+    /// has another slot for each of them, see [`Track::instrument_slot`].
+    pub fn plugin_identity(&self, place: PluginPlace) -> Option<PluginPlace> {
+        match place.instrument_of() {
+            Some(track_id) => {
+                let track = self.track(track_id)?;
+                track.instrument_plugin.as_ref()?;
+                Some(PluginPlace::new(place.strip, track.instrument_slot))
+            }
+            None => self.effect(place).map(|_| place),
+        }
+    }
+
+    /// Where a plugin is now, given its [identity](Self::plugin_identity). `None` if it is not there.
+    pub fn place_of(&self, identity: PluginPlace) -> Option<PluginPlace> {
+        let place = match identity.instrument_of() {
+            Some(_) => identity.strip.into(),
+            None => identity,
+        };
+        (self.plugin_identity(place) == Some(identity)).then_some(place)
     }
 
     /// Replaces what is known about the plugin at a place, if there is one.
@@ -652,8 +719,8 @@ mod tests {
         assert!(arrangement.buses.is_empty() && arrangement.tracks[0].sends.is_empty());
     }
 
-    /// Buses and sends are not part of the history, so they may have changed since a track was
-    /// removed.
+    /// The history undoes one change after the other, so that everything is there again. If something has
+    /// changed past it, a restored track still gets along with that.
     #[test]
     fn restored_tracks_fit_in() {
         let sends = MAX_SENDS_PER_TRACK as u64;

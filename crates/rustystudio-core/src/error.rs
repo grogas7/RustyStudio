@@ -134,6 +134,11 @@ pub enum AudioError {
     /// There is no such track or bus, or a limit is reached.
     MixerError(MixerError),
     PluginError(PluginError),
+    /// A plugin is not as it was, although the change that removed it was undone.
+    PluginNotRestored {
+        name: String,
+        reason: String,
+    },
     /// There is no track to record to.
     NothingArmed,
     /// A MIDI input could not be opened, or was disconnected.
@@ -170,6 +175,9 @@ impl fmt::Display for AudioError {
             Self::SampleRateMismatch(error) => error.fmt(f),
             Self::TrackNotFound => write!(f, "the track does not exist"),
             Self::EditError(error) => error.fmt(f),
+            Self::PluginNotRestored { name, reason } => {
+                write!(f, "{name} could not be restored completely: {reason}")
+            }
             Self::MixerError(error) => error.fmt(f),
             Self::PluginError(error) => error.fmt(f),
             Self::NothingArmed => write!(f, "no track is armed to record audio or MIDI"),
@@ -188,6 +196,7 @@ impl Error for AudioError {
             Self::PluginError(error) => Some(error),
             Self::ProjectError(error) => Some(error),
             Self::DeviceNotFound
+            | Self::PluginNotRestored { .. }
             | Self::StreamError(_)
             | Self::BufferSizeNotSupported { .. }
             | Self::WavDecodeError(_)

@@ -2,9 +2,8 @@
 //! other tracks. They float above the edit, so that they get along with the mixer and the notes at
 //! the bottom.
 //!
-//! Like the faders and the parameters of plugins, these cannot be undone. While automation has a
-//! parameter, its slider shows what automation does. Moving the slider then changes the value that
-//! returns afterwards.
+//! While automation has a parameter, its slider shows what automation does. Moving the slider then
+//! changes the value that returns afterwards.
 
 use std::collections::BTreeSet;
 
@@ -14,6 +13,7 @@ use egui::{
 };
 use rustystudio_core::arrangement::Track;
 use rustystudio_core::automation::AutomationTarget;
+use rustystudio_core::edit::{EditCommand, MixerEdit};
 use rustystudio_core::instrument::{InstrumentKind, InstrumentParamInfo, Sample, plugin_param_id};
 use rustystudio_core::message::AudioCommand;
 use rustystudio_core::mixer::StripId;
@@ -135,7 +135,7 @@ fn show_header(
             .accessible_name("Instrument");
         if instrument == InstrumentKind::Plugin {
             // Only the plugin knows its defaults, so there is no button for these.
-            let hint = "Unloads the plugin with its automation. Cannot be undone";
+            let hint = "Unloads the plugin with its automation";
             if ui.button("Remove instrument").on_hover_text(hint).clicked() {
                 commands.push(AudioCommand::SetTrackInstrument {
                     track_id: track.id,
@@ -149,14 +149,18 @@ fn show_header(
         let button = Button::new("Reset to defaults");
         if ui
             .add_enabled(changed.clone().next().is_some(), button)
-            .on_hover_text("Cannot be undone")
+            .on_hover_text("Sets all parameters to what they were at first")
             .clicked()
         {
-            commands.extend(changed.map(|info| AudioCommand::SetInstrumentParam {
-                track_id: track.id,
-                param_id: info.id,
-                value: info.default,
-            }));
+            // All of them are one step to undo.
+            let edits = changed.map(|info| {
+                EditCommand::from(MixerEdit::SetInstrumentParam {
+                    track_id: track.id,
+                    param_id: info.id,
+                    value: info.default,
+                })
+            });
+            commands.push(AudioCommand::Edit(EditCommand::batch(edits.collect())));
         }
     });
 }
@@ -170,7 +174,7 @@ fn show_sample(
 ) {
     let sample = track.sampler.sample.as_ref();
     ui.horizontal(|ui| {
-        let hint = "Choose a WAV file. Cannot be undone";
+        let hint = "Choose a WAV file";
         if ui.button("Load sample…").on_hover_text(hint).clicked() {
             actions.push(Action::LoadSample(track.id));
         }
@@ -180,11 +184,7 @@ fn show_sample(
         };
         let clear = Button::new("Clear");
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui
-                .add(clear)
-                .on_hover_text("Take the sample out. Cannot be undone")
-                .clicked()
-            {
+            if ui.add(clear).on_hover_text("Take the sample out").clicked() {
                 commands.push(AudioCommand::ClearSample { track_id: track.id });
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
@@ -295,6 +295,7 @@ fn show_plugin_param(
     ui.spacing_mut().interact_size = vec2(60.0, size.y);
     let slider = Slider::new(&mut value, param.min..=param.max)
         .step_by(if param.stepped { 1.0 } else { 0.0 })
+        .update_while_editing(false)
         .custom_formatter(|value, _| format_value(param, value))
         .custom_parser(|text| parse_value(param, text));
     if ui.add(slider).accessible_name(&param.name).changed() {
@@ -383,6 +384,7 @@ fn show_param(
             .logarithmic(info.logarithmic)
             .smallest_positive(info.min.max(0.001))
             .step_by(if info.stepped { 1.0 } else { 0.0 })
+            .update_while_editing(false)
             .custom_formatter(|value, _| format(info, value))
             .custom_parser(|text| parse(info, text));
         ui.add(slider).accessible_name(info.name);

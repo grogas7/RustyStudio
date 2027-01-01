@@ -9,13 +9,11 @@ use std::borrow::Cow;
 use rustystudio_core::arrangement::Arrangement;
 use rustystudio_core::mixer::{Bus, PluginPlace, Send};
 
-use super::LoadedPlugin;
-
 #[derive(Default)]
 pub(super) struct Leaving {
     buses: Vec<Bus>,
-    /// Those of `buses`.
-    plugins: Vec<(PluginPlace, LoadedPlugin)>,
+    /// The places and instance numbers of those on `buses`. The audio thread has them.
+    plugins: Vec<(PluginPlace, u64)>,
     /// With the IDs of their tracks.
     sends: Vec<(u64, Send)>,
     /// The tracks and the instance numbers of instruments.
@@ -27,9 +25,11 @@ impl Leaving {
     pub fn add_bus(
         &mut self,
         bus: Bus,
-        sends: Vec<(u64, Send)>,
-        plugins: impl IntoIterator<Item = (PluginPlace, LoadedPlugin)>,
+        sends: impl IntoIterator<Item = (u64, Send)>,
+        plugins: impl IntoIterator<Item = (PluginPlace, u64)>,
     ) {
+        // It may have come back and gone again since the last snapshot.
+        self.buses.retain(|other| other.id != bus.id);
         self.plugins.extend(plugins);
         self.buses.push(bus);
         self.sends.extend(sends);
@@ -43,6 +43,11 @@ impl Leaving {
         self.instruments.push((track_id, instance));
     }
 
+    /// An instrument has come back, so it does not fade out.
+    pub fn keep_instrument(&mut self, instance: u64) {
+        self.instruments.retain(|(_, leaving)| *leaving != instance);
+    }
+
     /// The tracks and the instance numbers of instruments.
     pub fn instruments(&self) -> impl Iterator<Item = (u64, u64)> {
         self.instruments.iter().copied()
@@ -52,19 +57,14 @@ impl Leaving {
         self.buses.is_empty() && self.sends.is_empty() && self.instruments.is_empty()
     }
 
-    pub fn plugins_mut(&mut self) -> impl Iterator<Item = (&PluginPlace, &mut LoadedPlugin)> {
-        self.plugins
-            .iter_mut()
-            .map(|(place, plugin)| (&*place, plugin))
+    /// The places and the instance numbers of plugins on buses.
+    pub fn plugins(&self) -> impl Iterator<Item = (PluginPlace, u64)> {
+        self.plugins.iter().copied()
     }
 
-    /// Forgets everything, and returns the plugins, which have to be closed.
-    pub fn clear(&mut self) -> Vec<LoadedPlugin> {
-        self.buses.clear();
-        self.sends.clear();
-        self.instruments.clear();
-        let plugins = std::mem::take(&mut self.plugins).into_iter();
-        plugins.map(|(_, plugin)| plugin).collect()
+    /// Forgets everything.
+    pub fn clear(&mut self) {
+        *self = Self::default();
     }
 
     /// The arrangement together with everything that has been removed from it, but silent.
@@ -73,9 +73,12 @@ impl Leaving {
             return Cow::Borrowed(arrangement);
         }
         let mut arrangement = arrangement.clone();
+        // The others have come back in the meantime.
+        let gone = |bus: &&Bus| arrangement.bus(bus.id).is_none();
+        let buses: Vec<Bus> = self.buses.iter().filter(gone).cloned().collect();
         for (track_id, send) in &self.sends {
             // What leads to a bus that fades goes on until then. Fading twice would be uneven.
-            let bus_fades = self.buses.iter().any(|bus| bus.id == send.bus_id);
+            let bus_fades = buses.iter().any(|bus| bus.id == send.bus_id);
             if let Some(track) = arrangement.track_mut(*track_id)
                 // The same send may have been added again in the meantime.
                 && track.send(send.bus_id).is_none()
@@ -87,10 +90,10 @@ impl Leaving {
             }
         }
         // At the end, so that all others keep their places.
-        arrangement.buses.extend(self.buses.iter().map(|bus| Bus {
+        arrangement.buses.extend(buses.into_iter().map(|bus| Bus {
             mute: true,
             solo: false,
-            ..bus.clone()
+            ..bus
         }));
         Cow::Owned(arrangement)
     }

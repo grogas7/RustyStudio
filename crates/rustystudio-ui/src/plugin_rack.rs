@@ -362,6 +362,7 @@ fn show_param(
         } else {
             (param.max - param.min) / 400.0
         })
+        .update_while_editing(false)
         .custom_formatter(|value, _| format_value(param, value))
         .custom_parser(|text| parse_value(param, text));
     ui.style_mut().override_font_id = Some(FontId::proportional(11.5));

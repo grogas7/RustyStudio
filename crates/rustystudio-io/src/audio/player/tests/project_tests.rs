@@ -125,7 +125,7 @@ fn fill(fixture: &mut Fixture, audio: &Path) -> u64 {
         .set_instrument(2, Some(InstrumentKind::Synth))
         .unwrap();
     for (param_id, value) in [(WAVEFORM, 1.0), (CUTOFF, 900.0), (RESONANCE, 0.4)] {
-        player.set_instrument_param(2, param_id, value);
+        player.set_instrument_param(2, param_id, value).unwrap();
     }
     player.edit_track(2, |track| track.armed = true);
     let add = EditCommand::AddMidiClip {
@@ -534,7 +534,7 @@ fn everything_that_would_be_lost_counts_as_a_change() {
         (
             "input source",
             Box::new(|player| {
-                player.set_input_source(1, InputSource::Audio).unwrap();
+                player.set_input_source(1, InputSource::Midi).unwrap();
             }),
         ),
         (
@@ -557,11 +557,11 @@ fn everything_that_would_be_lost_counts_as_a_change() {
         ),
         (
             "instrument parameter",
-            Box::new(|player| player.set_instrument_param(2, CUTOFF, 440.0)),
+            Box::new(|player| player.set_instrument_param(2, CUTOFF, 440.0).unwrap()),
         ),
         (
             "no plugin",
-            Box::new(|player| player.unload_plugin(OnTrack(1))),
+            Box::new(|player| player.unload_plugin(OnTrack(1)).unwrap()),
         ),
         (
             "plugin",

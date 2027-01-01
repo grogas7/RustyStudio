@@ -609,6 +609,8 @@ pub(crate) fn gain_field(ui: &mut Ui, rect: Rect, name: &str, gain: f32) -> Opti
     let value = DragValue::new(&mut db)
         .range(SILENCE_DB..=MAX_DB)
         .speed(0.1)
+        // A typed value is one step to undo, and not one for each key.
+        .update_while_editing(false)
         .custom_formatter(|db, _| {
             if db <= f64::from(SILENCE_DB) {
                 "silent".into()

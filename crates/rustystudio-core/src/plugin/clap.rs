@@ -272,6 +272,13 @@ impl ClapSlot {
             .collect()
     }
 
+    /// See [`PluginSlot::param_value`](super::PluginSlot::param_value).
+    pub fn param_value(&mut self, param_id: u32) -> Option<f64> {
+        let plugin = self.instance.plugin_handle();
+        let extension = plugin.get_extension::<PluginParams>()?;
+        extension.get_value(&plugin, ClapId::from_raw(param_id)?)
+    }
+
     /// See [`PluginSlot::latency`](super::PluginSlot::latency).
     pub fn latency(&mut self) -> Option<u32> {
         let plugin = self.instance.plugin_handle();
