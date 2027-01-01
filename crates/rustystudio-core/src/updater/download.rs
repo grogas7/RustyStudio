@@ -223,7 +223,7 @@ pub fn clean_old_updates(folder: &Path) {
 mod tests {
     use std::cell::Cell;
 
-    use super::super::tests::{MSI, Reply, Server, Stop, release_json};
+    use super::super::tests::{API, MSI, Reply, Server, Stop, redirect_to_tag, release_json};
     use super::super::{CHECKSUMS, UpdateAvailable};
     use super::*;
 
@@ -243,7 +243,7 @@ mod tests {
             let mut assets = vec![(MSI, size)];
             assets.extend(sums.as_ref().map(|sums| (CHECKSUMS, sums.len() as u64)));
             let mut replies = vec![
-                Reply::ok("/latest", release_json(address, "v0.5.0", &assets)),
+                Reply::ok(API, release_json(address, "v0.5.0", &assets)),
                 msi,
             ];
             replies.extend(sums.map(|sums| Reply::ok("/SHA256SUMS.txt", sums)));
@@ -328,6 +328,38 @@ mod tests {
         );
         assert_eq!(count(), 2);
         assert_eq!(fs::read(&update.path).unwrap(), contents());
+    }
+
+    /// Only the tag is known, because the API has not answered.
+    #[test]
+    fn an_installer_with_the_usual_name_is_verified_as_well() {
+        let server = |sums: Option<String>| {
+            let sums = sums.map(|sums| Reply::ok("/releases/download/v0.5.0/SHA256SUMS.txt", sums));
+            let path = "/releases/download/v0.5.0/RustyStudio-0.5.0-windows-x64.msi";
+            let mut replies = vec![redirect_to_tag("v0.5.0"), Reply::ok(path, contents())];
+            replies.extend(sums);
+            let server = Server::new(|_| replies);
+            let UpdateAvailable { release, .. } = server.updater().check().unwrap().unwrap();
+            (server, release)
+        };
+        let folder = tempfile::tempdir().unwrap();
+        let (right, release) = server(Some(format!("{}  {MSI}\n", sum(&contents()))));
+        let update = download(&right, &release, folder.path()).unwrap();
+        assert!(update.verified);
+        assert_eq!(fs::read(&update.path).unwrap(), contents());
+
+        let wrong = Some(format!("{}  {MSI}\n", sum(b"original")));
+        for (sums, error) in [
+            (wrong, UpdateError::WrongChecksum),
+            // Every release has the list, so nothing is installed without it.
+            (None, UpdateError::Http(404)),
+        ] {
+            let folder = tempfile::tempdir().unwrap();
+            let (server, release) = server(sums);
+            let result = download(&server, &release, folder.path());
+            assert_eq!(result, Err(error));
+            assert!(files(folder.path()).is_empty());
+        }
     }
 
     #[test]
@@ -425,6 +457,17 @@ mod tests {
             assert!(matches!(result, Err(UpdateError::InvalidResponse(_))));
             assert!(files(folder.path()).is_empty());
         }
+    }
+
+    /// Files do not come from the API, so its limit has nothing to do with this.
+    #[test]
+    fn too_many_downloads_are_not_blamed_on_the_api() {
+        let folder = tempfile::tempdir().unwrap();
+        let busy = Reply::status(MSI_PATH, "429 Too Many Requests", "");
+        let (server, release) = server(busy, None);
+        let error = download(&server, &release, folder.path()).unwrap_err();
+        assert_eq!(error, UpdateError::TooManyRequests);
+        assert!(!error.to_string().contains("API"), "{error}");
     }
 
     #[test]

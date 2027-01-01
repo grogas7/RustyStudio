@@ -2,6 +2,15 @@
 
 What has changed in each version of RustyStudio, for its users. Until version 0.5.0, it was called TrackRust.
 
+## Unreleased
+
+### Fixed
+
+- **Checking for updates no longer runs into the limit of GitHub for requests from one network.** RustyStudio now looks
+  at the page of the latest release, which has no such limit. It only asks the limited service if that does not work, or
+  for what is new in a version that it offers.
+- If that limit is reached nevertheless, the message says what happens next and when to try again.
+
 ## 0.7.0 (2027-01-01)
 
 A Welcome page to begin with, and an editor for the colours of the whole window. There is an installer for Windows, but

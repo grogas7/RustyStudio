@@ -364,7 +364,10 @@ fn check_now_tells_the_result_in_the_settings() {
 
     *service.check.lock().unwrap() = Err(UpdateError::RateLimited);
     window.click("Check now");
-    window.wait("the error", |window| window.shows_part("any more requests"));
+    window.wait_for(
+        "Could not check for updates: GitHub API rate limit exceeded. The next check will happen \
+         automatically later. You can try again in about an hour.",
+    );
 
     // Not for this system.
     let mut update = available();
@@ -504,14 +507,16 @@ fn cancelling_a_download_deletes_the_file() {
     );
     let (sender, stop) = std::sync::mpsc::channel::<()>();
     let server = thread::spawn(move || {
-        for (length, body) in [
-            (json.len(), json.into_bytes()),
-            (2_000_000, vec![7; 500_000]),
+        let redirect = "302 Found\r\nLocation: /releases/tag/v99.0.0";
+        for (status, length, body) in [
+            (redirect, 0, Vec::new()),
+            ("200 OK", json.len(), json.into_bytes()),
+            ("200 OK", 2_000_000, vec![7; 500_000]),
         ] {
             let (mut stream, _) = listener.accept().unwrap();
             let mut request = [0; 4096];
             assert!(stream.read(&mut request).unwrap() > 0);
-            let head = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length:";
+            let head = format!("HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length:");
             write!(stream, "{head} {length}\r\n\r\n").unwrap();
             stream.write_all(&body).unwrap();
             if length > body.len() {
@@ -529,7 +534,7 @@ fn cancelling_a_download_deletes_the_file() {
     };
     let mut window = Window::new();
     let service = GitHubUpdates {
-        updater: Updater::for_tests(format!("{address}/latest"), "0.4.0"),
+        updater: Updater::for_tests(&address, "0.4.0"),
         folder: updates.clone(),
     };
     // Whatever system this is, there is something to download.

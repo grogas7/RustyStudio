@@ -1,14 +1,22 @@
 //! Finds out whether there is a newer version of the program, [downloads](download) its installer, and
 //! [starts](install) that.
 //!
-//! The versions are the releases of the repository on GitHub, whose API is asked for the latest one. All
-//! of this blocks, so it must run on a thread of its own: neither on the one of the window nor on the
-//! control thread, and least of all in the audio callback.
+//! The versions are the releases of the repository on GitHub. All of this blocks, so it must run on a
+//! thread of its own: neither on the one of the window nor on the control thread, and least of all in the
+//! audio callback.
 //!
-//! **Rate limit:** Without an account, GitHub answers 60 requests per hour for each IP address, and
-//! everybody in the same network shares them. So the program only asks by itself if the last answer is
-//! older than [`CHECK_INTERVAL`], no matter how often it is started. The time of that answer is one of
-//! the user's settings. See [`is_check_due`].
+//! **Rate limit:** Without an account, the API of GitHub answers 60 requests per hour for each IP address,
+//! and everybody in the same network shares them. The pages for people do not have this limit. So the
+//! program asks for the page of the latest release. GitHub answers with a redirect to an address that ends
+//! with the [tag](tag_in) of that release, which is not followed. The API is only asked
+//!
+//! - if that does not work, or
+//! - if there is a newer version, for what is new and the sizes of its files. Without an answer, the
+//!   [usual](Updater::usual_release) names of the files are good enough.
+//!
+//! In addition, the program only asks by itself if the last answer is older than [`CHECK_INTERVAL`], no
+//! matter how often it is started. The time of that answer is one of the user's settings. See
+//! [`is_check_due`].
 //!
 //! **Pre-releases** such as `1.0.0-beta.1` are never offered, see [`OFFER_PRE_RELEASES`].
 
@@ -23,8 +31,9 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use reqwest::StatusCode;
-use reqwest::blocking::{Client, Response};
-use reqwest::header::ACCEPT;
+use reqwest::blocking::{Client, ClientBuilder, Response};
+use reqwest::header::{ACCEPT, LOCATION, RETRY_AFTER};
+use reqwest::redirect::Policy;
 use semver::Version;
 use serde_derive::Deserialize;
 
@@ -44,13 +53,17 @@ pub const CHECK_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 /// release if they are marked there.
 pub const OFFER_PRE_RELEASES: bool = false;
 
-/// The repository is the one in `Cargo.toml`, which a test makes sure of.
-const LATEST_RELEASE: &str = "https://api.github.com/repos/grogas7/RustyStudio/releases/latest";
+/// The pages with the releases. The repository is the one in `Cargo.toml`, which a test makes sure of, as for
+/// the next one.
+const RELEASES: &str = "https://github.com/grogas7/RustyStudio/releases";
+
+/// The same from the API, which has a limit.
+const LATEST_RELEASE_API: &str = "https://api.github.com/repos/grogas7/RustyStudio/releases/latest";
 
 /// GitHub refuses requests without a name.
 const USER_AGENT: &str = concat!("RustyStudio/", env!("CARGO_PKG_VERSION"));
 
-/// How long a check may take at most.
+/// How long each of the two requests of a check may take at most.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Far more than a description of a release has. Protects the memory from anything else.
@@ -99,8 +112,10 @@ pub enum UpdateError {
     Timeout,
     /// GitHub has answered with this status.
     Http(u16),
-    /// There were too many requests from this network.
+    /// There were too many requests to the API from this network.
     RateLimited,
+    /// The same for anything that is not the API.
+    TooManyRequests,
     /// The answer is not what it should be.
     InvalidResponse(String),
     /// The release has no installer for this system.
@@ -127,6 +142,11 @@ impl fmt::Display for UpdateError {
             ),
             Self::Http(status) => write!(f, "GitHub has answered with the error {status}"),
             Self::RateLimited => write!(
+                f,
+                "GitHub API rate limit exceeded. The next check will happen automatically later. You \
+                 can try again in about an hour"
+            ),
+            Self::TooManyRequests => write!(
                 f,
                 "GitHub does not answer any more requests from this network for now. Try again in an \
                  hour"
@@ -198,7 +218,18 @@ fn parse_version(text: &str) -> Result<Version, UpdateError> {
         .map_err(|error| UpdateError::InvalidResponse(format!("{text} is no version: {error}")))
 }
 
-/// What GitHub says about a release, as far as it matters here.
+/// The tag at the end of the address of a release, such as `https://github.com/…/releases/tag/v0.7.0`. An error
+/// if there is none, as in a repository without releases, or if it is not a version.
+fn tag_in(location: &str) -> Result<&str, UpdateError> {
+    let (_, tag) = location.split_once("/releases/tag/").ok_or_else(|| {
+        UpdateError::InvalidResponse(format!("{location} is not the address of a release"))
+    })?;
+    let tag = tag.split(['?', '#']).next().unwrap_or(tag);
+    parse_version(tag)?;
+    Ok(tag)
+}
+
+/// What the API says about a release, as far as it matters here.
 #[derive(Deserialize)]
 struct Answer {
     tag_name: String,
@@ -211,7 +242,7 @@ struct Answer {
     assets: Vec<AssetInfo>,
 }
 
-/// Reads the answer of GitHub. The second value is whether it is marked as a pre-release.
+/// Reads the answer of the API. The second value is whether it is marked as a pre-release.
 fn parse_release(json: &str) -> Result<(ReleaseInfo, bool), UpdateError> {
     let answer: Answer = serde_json::from_str(json)
         .map_err(|error| UpdateError::InvalidResponse(error.to_string()))?;
@@ -301,8 +332,10 @@ impl UpdateService for GitHubUpdates {
 /// Asks GitHub.
 #[derive(Debug, Clone)]
 pub struct Updater {
-    /// Where to ask for the latest release.
-    latest_release: String,
+    /// The pages with the releases, see [`RELEASES`].
+    releases: String,
+    /// Where to ask if these do not help, see [`LATEST_RELEASE_API`].
+    api: String,
     current: String,
     check_timeout: Duration,
     /// Only the tests do without encryption.
@@ -312,7 +345,8 @@ pub struct Updater {
 impl Default for Updater {
     fn default() -> Self {
         Self {
-            latest_release: LATEST_RELEASE.into(),
+            releases: RELEASES.into(),
+            api: LATEST_RELEASE_API.into(),
             current: CURRENT_VERSION.into(),
             check_timeout: CHECK_TIMEOUT,
             https_only: true,
@@ -321,44 +355,121 @@ impl Default for Updater {
 }
 
 impl Updater {
-    /// Asks a server on this computer instead, and pretends to be another version. Only for tests, because
-    /// nothing is encrypted.
+    /// Asks a server on this computer instead, and pretends to be another version. The server has the pages in
+    /// `/releases` and the API in `/api`. Only for tests, because nothing is encrypted.
     #[doc(hidden)]
-    pub fn for_tests(latest_release: String, current: &str) -> Self {
+    pub fn for_tests(address: &str, current: &str) -> Self {
         Self {
-            latest_release,
+            releases: format!("{address}/releases"),
+            api: format!("{address}/api"),
             current: current.into(),
             https_only: false,
             ..Self::default()
         }
     }
 
-    /// Looks for a newer version. `None` if this is the latest one. Takes [`CHECK_TIMEOUT`] at most.
+    /// Looks for a newer version. `None` if this is the latest one. Takes twice the [`CHECK_TIMEOUT`] at most.
     pub fn check(&self) -> Result<Option<UpdateAvailable>, UpdateError> {
-        let deadline = Instant::now() + self.check_timeout;
-        let request = self.client(self.check_timeout)?.get(&self.latest_release);
-        let response = request
-            .header(ACCEPT, "application/vnd.github+json")
-            .header("X-GitHub-Api-Version", "2022-11-28")
-            .send()?;
-        let (release, is_pre_release) = parse_release(&read_text(response, deadline)?)?;
-        let is_wanted = !is_pre_release || OFFER_PRE_RELEASES;
-        let is_update = is_wanted && is_newer(&release.version, &self.current);
-        Ok(is_update.then(|| UpdateAvailable {
+        let release = match self.latest_tag() {
+            Ok(tag) if !is_newer(&tag, &self.current) => return Ok(None),
+            Ok(tag) => {
+                // Nice to have, but no reason to fail. The API may also lag behind for a moment.
+                let details = self.ask_api().ok().map(|(release, _)| release);
+                match details.filter(|release| release.tag_name == tag) {
+                    Some(release) => release,
+                    None => self.usual_release(tag)?,
+                }
+            }
+            Err(error) => {
+                eprintln!("could not find out the latest release, asking the API instead: {error}");
+                let (release, is_pre_release) = self.ask_api()?;
+                let is_wanted = !is_pre_release || OFFER_PRE_RELEASES;
+                if !is_wanted || !is_newer(&release.version, &self.current) {
+                    return Ok(None);
+                }
+                release
+            }
+        };
+        Ok(Some(UpdateAvailable {
             current: self.current.clone(),
             release,
         }))
     }
 
+    /// The tag of the latest release. GitHub sends browsers to its page, and the address is all that matters.
+    fn latest_tag(&self) -> Result<String, UpdateError> {
+        let client = self.client_builder(self.check_timeout);
+        let client = client.redirect(Policy::none()).build()?;
+        let response = client.get(format!("{}/latest", self.releases)).send()?;
+        let status = response.status();
+        let location = response.headers().get(LOCATION);
+        match location.and_then(|location| location.to_str().ok()) {
+            Some(location) if status.is_redirection() => tag_in(location).map(Into::into),
+            _ => Err(UpdateError::InvalidResponse(format!(
+                "{status} is not a redirect to a release"
+            ))),
+        }
+    }
+
+    /// Asks the API for the latest release. The second value is whether it is marked as a pre-release.
+    fn ask_api(&self) -> Result<(ReleaseInfo, bool), UpdateError> {
+        let deadline = Instant::now() + self.check_timeout;
+        let request = self.client(self.check_timeout)?.get(&self.api);
+        let response = request
+            .header(ACCEPT, "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .send()?;
+        if is_rate_limited(&response) {
+            return Err(UpdateError::RateLimited);
+        }
+        parse_release(&read_text(response, deadline)?)
+    }
+
+    /// A release of which only the tag is known. `release.yml` gives all of them the same files, whose names
+    /// never change.
+    fn usual_release(&self, tag: String) -> Result<ReleaseInfo, UpdateError> {
+        let version = parse_version(&tag)?.to_string();
+        let asset = |name: String| AssetInfo {
+            browser_download_url: format!("{}/download/{tag}/{name}", self.releases),
+            name,
+            size: None,
+        };
+        Ok(ReleaseInfo {
+            msi_asset: Some(asset(format!("RustyStudio-{version}-windows-x64.msi"))),
+            sums_asset: Some(asset(CHECKSUMS.into())),
+            html_url: format!("{}/tag/{tag}", self.releases),
+            notes: String::new(),
+            published_at: String::new(),
+            version,
+            tag_name: tag,
+        })
+    }
+
     /// `timeout` is for connecting, and then for every single wait.
     fn client(&self, timeout: Duration) -> Result<Client, UpdateError> {
-        let client = Client::builder()
+        Ok(self.client_builder(timeout).build()?)
+    }
+
+    fn client_builder(&self, timeout: Duration) -> ClientBuilder {
+        Client::builder()
             .user_agent(USER_AGENT)
             .https_only(self.https_only)
             .connect_timeout(self.check_timeout)
             .timeout(timeout)
-            .build()?;
-        Ok(client)
+    }
+}
+
+/// Whether the API refuses to answer because there were too many requests. It is also forbidden to ask for other
+/// reasons.
+fn is_rate_limited(response: &Response) -> bool {
+    let headers = response.headers();
+    let remaining = headers.get("x-ratelimit-remaining");
+    match response.status() {
+        StatusCode::TOO_MANY_REQUESTS => true,
+        StatusCode::FORBIDDEN => {
+            remaining.is_some_and(|remaining| remaining == "0") || headers.contains_key(RETRY_AFTER)
+        }
+        _ => false,
     }
 }
 
@@ -368,11 +479,8 @@ fn successful(response: Response) -> Result<Response, UpdateError> {
     if status.is_success() {
         return Ok(response);
     }
-    let remaining = response.headers().get("x-ratelimit-remaining");
-    let is_used_up = remaining.is_some_and(|remaining| remaining == "0");
     Err(match status {
-        StatusCode::TOO_MANY_REQUESTS => UpdateError::RateLimited,
-        StatusCode::FORBIDDEN if is_used_up => UpdateError::RateLimited,
+        StatusCode::TOO_MANY_REQUESTS => UpdateError::TooManyRequests,
         _ => UpdateError::Http(status.as_u16()),
     })
 }

@@ -225,13 +225,15 @@ Updates (`rustystudio-core/src/updater.rs`) come from the releases on GitHub. Th
 on a thread of its own through the trait `UpdateService`, which the tests replace. Read `updater/install.rs`
 before changing how an update is installed.
 
-- **GitHub is asked at most once in 24 hours**, unless the user wants it, because it limits requests per network.
+- **GitHub is asked at most once in 24 hours**, unless the user wants it.
+- **The redirect of `releases/latest` is asked first**, because the API limits requests per network. The API is the
+  fallback, and has the details of a newer version. Without them, `Updater::usual_release` makes them from the tag.
 - **Nothing is installed while the program runs.** A copy of it waits for its end. So `main.rs` has to keep the
   options `--install-update`, `--restart-after-update` and `--update-failed`.
-- **The names of the installer and of `SHA256SUMS.txt` are how older versions find them.** Never change them in
-  `build-msi.ps1` or `release.yml`. That happened once, with the new name of the program, and TrackRust 0.5.0 cannot
-  update itself since then.
-- **The repository is in `Cargo.toml` and in `LATEST_RELEASE`.** A test fails if they differ.
+- **The names of the installer and of `SHA256SUMS.txt` are how older versions find them**, and `usual_release` has them
+  as well. Never change them in `build-msi.ps1` or `release.yml`. That happened once, with the new name of the program,
+  and TrackRust 0.5.0 cannot update itself since then.
+- **The repository is in `Cargo.toml`, `RELEASES` and `LATEST_RELEASE_API`.** A test fails if they differ.
 - **Tests use neither the network nor the installer.**
 
 Errors (`rustystudio-core/src/error.rs`): every module has its own type, and `RustyStudioError` wraps them
