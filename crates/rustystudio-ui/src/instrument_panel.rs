@@ -25,6 +25,7 @@ use crate::automation::automation_button;
 use crate::piano_roll::{pitch_name, pitch_of};
 use crate::plugin_rack::{editor_button, format_value, parse_value};
 use crate::theme::colors;
+use crate::touch::Movement;
 
 /// Where the first window opens: above the panel on the left, so that the clips and the automation
 /// of the track can still be seen. The entry for saving is right above it.
@@ -298,13 +299,13 @@ fn show_plugin_param(
         .update_while_editing(false)
         .custom_formatter(|value, _| format_value(param, value))
         .custom_parser(|text| parse_value(param, text));
-    if ui.add(slider).accessible_name(&param.name).changed() {
-        commands.push(AudioCommand::SetPluginParam {
-            place: plugin_place,
-            param_id: param.id,
-            value,
-        });
-    }
+    let response = ui.add(slider).accessible_name(&param.name);
+    let set = |value| AudioCommand::SetPluginParam {
+        place: plugin_place,
+        param_id: param.id,
+        value,
+    };
+    Movement::of(&response, response.changed().then_some(value)).send(target, set, commands);
 }
 
 /// Lists all instruments: those of the program, and then all plugins. Returns a command if the user
@@ -377,7 +378,7 @@ fn show_param(
     let shown = view.automated_value(target).or(manual);
     let old = info.limited(shown.unwrap_or(info.default));
     let mut value = old;
-    if info.choices.is_empty() {
+    let movement = if info.choices.is_empty() {
         ui.spacing_mut().slider_width = SLIDER_WIDTH;
         ui.spacing_mut().interact_size = vec2(74.0, ui.spacing().interact_size.y);
         let slider = Slider::new(&mut value, info.min..=info.max)
@@ -387,8 +388,9 @@ fn show_param(
             .update_while_editing(false)
             .custom_formatter(|value, _| format(info, value))
             .custom_parser(|text| parse(info, text));
-        ui.add(slider).accessible_name(info.name);
+        let response = ui.add(slider).accessible_name(info.name);
         value = rounded(value);
+        Movement::of(&response, None::<f64>)
     } else {
         ComboBox::from_id_salt(info.id)
             .selected_text(format(info, value))
@@ -400,14 +402,15 @@ fn show_param(
             })
             .response
             .accessible_name(info.name);
-    }
-    if value != rounded(old) {
-        commands.push(AudioCommand::SetInstrumentParam {
-            track_id: track.id,
-            param_id: info.id,
-            value: info.limited(value),
-        });
-    }
+        Movement::default()
+    };
+    let changed = (value != rounded(old)).then(|| info.limited(value));
+    let set = |value| AudioCommand::SetInstrumentParam {
+        track_id: track.id,
+        param_id: info.id,
+        value,
+    };
+    movement.with(changed).send(target, set, commands);
 }
 
 /// More digits than these cannot be told apart, and would only fill project files.

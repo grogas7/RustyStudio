@@ -20,6 +20,7 @@ use crate::app::{LoadedPlugin, ViewState};
 use crate::automation::automation_button;
 use crate::shell::Pane;
 use crate::theme::colors;
+use crate::touch::Movement;
 use crate::widgets::icon;
 
 pub(crate) const WIDTH: f32 = 300.0;
@@ -288,28 +289,30 @@ fn show_params(
     for param in plugin.params.get_mut(first..end).unwrap_or_default() {
         // Names may repeat, IDs do not.
         ui.push_id(param.id, |ui| {
-            if let Some(value) = show_param(ui, view, place, param, actions) {
+            let target = AutomationTarget::param(place, param.id);
+            let movement = show_param(ui, view, target, param, actions);
+            let set = |value| {
                 param.current = value;
-                commands.push(AudioCommand::SetPluginParam {
+                AudioCommand::SetPluginParam {
                     place,
                     param_id: param.id,
                     value,
-                });
-            }
+                }
+            };
+            movement.send(target, set, commands);
         });
     }
     ui.add_space((count - end) as f32 * ROW_HEIGHT + 4.0);
 }
 
-/// Name, slider, value and the button for automation. Returns a new value if the user changes it.
+/// Name, slider, value and the button for automation. Returns what the user does to the value.
 fn show_param(
     ui: &mut Ui,
     view: &ViewState,
-    place: PluginPlace,
+    target: AutomationTarget,
     param: &ParamInfo,
     actions: &mut Vec<Action>,
-) -> Option<f64> {
-    let target = AutomationTarget::param(place, param.id);
+) -> Movement<f64> {
     // What automation does is only shown. The value set by hand returns.
     let mut value = view.automated_value(target).unwrap_or(param.current);
     let range = param.min..=param.max;
@@ -334,12 +337,8 @@ fn show_param(
     let painter = ui.painter_at(label);
     painter.galley(position, galley, colors().text);
     if is_cut_off {
-        ui.interact(
-            label,
-            Id::unique("name").with((place, param.id)),
-            Sense::hover(),
-        )
-        .on_hover_text(&param.name);
+        ui.interact(label, Id::unique("name").with(target), Sense::hover())
+            .on_hover_text(&param.name);
     }
 
     ui.spacing_mut().slider_width = SLIDER_WIDTH;
@@ -350,10 +349,7 @@ fn show_param(
     } else {
         handle
     };
-    let mut changed = ui
-        .put(slider, handle)
-        .accessible_name(&param.name)
-        .changed();
+    let handle = ui.put(slider, handle).accessible_name(&param.name);
 
     let number = DragValue::new(&mut value)
         .range(range)
@@ -366,17 +362,17 @@ fn show_param(
         .custom_formatter(|value, _| format_value(param, value))
         .custom_parser(|text| parse_value(param, text));
     ui.style_mut().override_font_id = Some(FontId::proportional(11.5));
-    changed |= ui
+    let number = ui
         .put(field, number)
-        .accessible_name(format!("Value of {}", param.name))
-        .changed();
+        .accessible_name(format!("Value of {}", param.name));
+    let response = handle.union(number);
     ui.spacing_mut().interact_size = button.size();
     ui.spacing_mut().button_padding = vec2(2.0, 0.0);
     let layout = Layout::centered_and_justified(egui::Direction::TopDown);
     ui.scope_builder(UiBuilder::new().max_rect(button).layout(layout), |ui| {
         automation_button(ui, view, target, &param.name, actions);
     });
-    changed.then_some(value)
+    Movement::of(&response, response.changed().then_some(value))
 }
 
 /// Whether the parameter can only be on or off.

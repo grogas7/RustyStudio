@@ -341,6 +341,15 @@ impl EditCommand {
         }
     }
 
+    /// The parameter whose value the command sets, if that is all it does. Those of plugins are missing here,
+    /// because only whoever knows the plugin can tell what automation calls them.
+    pub fn target(&self) -> Option<AutomationTarget> {
+        match *self {
+            Self::Mixer(ref edit) => edit.target(),
+            _ => None,
+        }
+    }
+
     /// All parameters of plugins that the command changes: the [identity](Arrangement::plugin_identity) of
     /// the plugin, the ID and the new value. They are not a part of the arrangement, so whoever carries out
     /// the command has to send them to the plugin.

@@ -13,7 +13,15 @@
 //! - **Buses, sends and instruments** that are gone fade out first, see [`Leaving`](super::leaving).
 //! - **A recording** ends the notes of tracks that do not get MIDI any more.
 //!
-//! The audio thread gets a snapshot, as after any other change. If nothing but parameters of
+//! # Dragging
+//!
+//! While the user holds a fader or a slider, every movement changes the arrangement and is heard, but none
+//! of them is a step of the history. All of them together become one when the user lets go. Whatever needs
+//! the history before that, such as undoing or another edit, makes a step of what has happened so far.
+//!
+//! # The audio thread
+//!
+//! It gets a snapshot, as after any other change. If nothing but parameters of
 //! instruments or plugins have changed, it does not even get that. Either way, only the notes of
 //! tracks end whose clips or instrument have changed, see [`mixer`](rustystudio_core::mixer).
 
@@ -40,6 +48,13 @@ use crate::audio::{AudioError, load_sample};
 /// hundreds of megabytes.
 pub(super) const MAX_PARKED: usize = 16;
 
+/// A control that the user holds.
+pub(super) struct Touch {
+    target: AutomationTarget,
+    /// What undoes everything that the user has done with it. `None` as long as that is nothing.
+    before: Option<EditCommand>,
+}
+
 /// A plugin that was shut down although undoing can bring it back.
 pub(super) struct PutAway {
     descriptor: PluginDescriptor,
@@ -56,8 +71,14 @@ struct Before {
 }
 
 impl Player {
-    /// Carries out a command and makes it a step that can be undone.
+    /// Carries out a command and makes it a step that can be undone, unless it is a part of a longer
+    /// movement.
     pub fn edit(&mut self, command: &EditCommand) -> Result<(), AudioError> {
+        let target = self.target_of(command);
+        if self.touch.as_ref().map(|touch| touch.target) == target && target.is_some() {
+            return self.drag(command);
+        }
+        self.settle();
         self.transition(is_only_about_params(command), |player| {
             player.history.push(command, &mut player.arrangement)?;
             if let Err(error) = player.check_clips(&player.arrangement.clips) {
@@ -67,6 +88,64 @@ impl Player {
             Ok(())
         })?;
         self.send_params(&command.plugin_params())
+    }
+
+    /// The parameter that a command sets, if that is all it does.
+    fn target_of(&mut self, command: &EditCommand) -> Option<AutomationTarget> {
+        match command {
+            EditCommand::Mixer(MixerEdit::SetPluginParam {
+                plugin, param_id, ..
+            }) => {
+                let place = self.arrangement.place_of(*plugin)?;
+                self.param_target(place, *param_id)
+            }
+            _ => command.target(),
+        }
+    }
+
+    /// The user takes hold of the control of a parameter. `again` is whether this goes on with what the last
+    /// step was about.
+    pub fn touch(&mut self, target: AutomationTarget, again: bool) {
+        self.release();
+        // Only these have a target, apart from parameters of plugins, which no double click resets.
+        let is_same = |command: &EditCommand| command.target() == Some(target);
+        let before = match again {
+            true => self.history.take_last(is_same),
+            false => None,
+        };
+        self.touch = Some(Touch { target, before });
+    }
+
+    /// The user lets go of the control, so what has happened to the parameter becomes a step.
+    pub fn release(&mut self) {
+        self.settle();
+        self.touch = None;
+    }
+
+    /// Carries out a command that is a part of a longer movement.
+    fn drag(&mut self, command: &EditCommand) -> Result<(), AudioError> {
+        let inverse = command.inverse(&self.arrangement)?;
+        if inverse == *command {
+            return Ok(());
+        }
+        self.transition(is_only_about_params(command), |player| {
+            Ok(command.apply(&mut player.arrangement)?)
+        })?;
+        self.send_params(&command.plugin_params())?;
+        if let Some(touch) = &mut self.touch {
+            goes_on(touch.before.get_or_insert(inverse), command);
+        }
+        Ok(())
+    }
+
+    /// Makes a step of what the user has done with a control so far.
+    fn settle(&mut self) {
+        let before = self.touch.as_mut().and_then(|touch| touch.before.take());
+        if let Some(before) = before {
+            // What it is about may have been removed in the meantime. Then there is nothing to undo.
+            let _ = self.history.push_done(before, &self.arrangement);
+            self.forget_plugins();
+        }
     }
 
     /// The same, but does nothing if what the command is about has been removed in the meantime, or if the
@@ -89,6 +168,7 @@ impl Player {
 
     /// Takes back the last edit, if there is one.
     pub fn undo(&mut self) -> Result<(), AudioError> {
+        self.settle();
         let Some(command) = self.history.next_undo() else {
             return Ok(());
         };
@@ -106,6 +186,7 @@ impl Player {
 
     /// Repeats the edit that was undone last, if there is one.
     pub fn redo(&mut self) -> Result<(), AudioError> {
+        self.settle();
         let Some(command) = self.history.next_redo() else {
             return Ok(());
         };
@@ -123,10 +204,17 @@ impl Player {
 
     /// Whether there is something to undo and to redo.
     pub fn history(&self) -> (bool, bool) {
+        let touch = self.touch.as_ref();
+        if touch.is_some_and(|touch| touch.before.is_some()) {
+            return (true, false);
+        }
         (self.history.can_undo(), self.history.can_redo())
     }
 
     pub fn clear_history(&mut self) {
+        if let Some(touch) = &mut self.touch {
+            touch.before = None;
+        }
         self.history.clear();
         self.finish_edit(false);
     }
@@ -726,6 +814,18 @@ impl Player {
             Some(track_id) => self.set_instrument(track_id, None),
             None => self.change(&EditCommand::from(MixerEdit::RemoveEffect { place })),
         }
+    }
+}
+
+/// Adds another movement to what a command undoes. Only the values of plugins are not in the arrangement, so
+/// the command has to know what the last one is.
+fn goes_on(before: &mut EditCommand, movement: &EditCommand) {
+    if let (
+        EditCommand::Mixer(MixerEdit::SetPluginParam { from, .. }),
+        EditCommand::Mixer(MixerEdit::SetPluginParam { to, .. }),
+    ) = (before, movement)
+    {
+        *from = *to;
     }
 }
 

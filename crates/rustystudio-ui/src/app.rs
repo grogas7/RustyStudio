@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use egui::{CentralPanel, Color32, Context, Frame, Margin, Panel, Ui, ViewportCommand, Window};
 use rustystudio_core::arrangement::{Arrangement, Track, samples_to_beats};
+use rustystudio_core::automation::AutomationTarget;
 use rustystudio_core::edit::{EditCommand, MixerEdit};
 use rustystudio_core::files::AppFolders;
 use rustystudio_core::input::{InputDeviceInfo, InputStatus, estimated_latency_ms};
@@ -146,6 +147,8 @@ pub(crate) struct ViewState {
     /// The names of all MIDI inputs, and of the one that is open.
     pub midi_ports: Vec<String>,
     pub open_midi_port: Option<String>,
+    /// What the user holds the control of right now.
+    pub touched: Option<AutomationTarget>,
     pub error: Option<String>,
 }
 
@@ -440,7 +443,10 @@ impl RustyStudioApp {
         if commands.is_empty() {
             return;
         }
-        self.view.error = None;
+        // Letting go of a control does not change anything that the error could be about.
+        if commands != [AudioCommand::ReleaseControl] {
+            self.view.error = None;
+        }
         self.last_command = Some(Instant::now());
         for command in commands {
             if matches!(command, AudioCommand::Undo | AudioCommand::Redo) {
@@ -462,6 +468,8 @@ impl RustyStudioApp {
                     self.rate_chosen = Some(*rate);
                 }
                 AudioCommand::SetInputDevice { .. } => self.input_chosen = true,
+                AudioCommand::TouchControl { target, .. } => self.view.touched = Some(*target),
+                AudioCommand::ReleaseControl => self.view.touched = None,
                 _ => {}
             }
             self.view.preview(&command);
@@ -758,6 +766,10 @@ impl RustyStudioApp {
         self.steps.extend(self.projects.show(ui));
         self.make_way_for_questions(ui);
         self.send(commands);
+        // Usually, the control itself has noticed. It may have gone from the screen in the meantime.
+        if self.view.touched.is_some() && !ui.input(|input| input.pointer.any_down()) {
+            self.send(vec![AudioCommand::ReleaseControl]);
+        }
         for step in std::mem::take(&mut self.steps) {
             match step {
                 Step::Send(command) => self.send(vec![command]),

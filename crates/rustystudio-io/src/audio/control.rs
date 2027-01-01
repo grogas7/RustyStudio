@@ -471,6 +471,14 @@ impl Control {
                 param_id,
                 value,
             } => self.player.set_plugin_param(place, param_id, value),
+            AudioCommand::TouchControl { target, again } => {
+                self.player.touch(target, again);
+                Ok(())
+            }
+            AudioCommand::ReleaseControl => {
+                self.player.release();
+                Ok(())
+            }
             AudioCommand::OpenPluginEditor { place } => {
                 let result = self.player.open_plugin_editor(place);
                 self.announce_plugin(place);
@@ -651,6 +659,7 @@ mod tests {
     use std::fs;
 
     use rustystudio_core::arrangement::Arrangement;
+    use rustystudio_core::automation::AutomationTarget;
     use rustystudio_core::edit::EditCommand;
     use rustystudio_core::message::{DeviceInfo, EventReceiver, event_channel, telemetry_channel};
     use rustystudio_core::project::Project;
@@ -1219,6 +1228,66 @@ mod tests {
         )));
         let is_error = |event: &AudioEvent| matches!(event, AudioEvent::Error(_));
         assert!(!events.iter().any(is_error), "{events:?}");
+    }
+
+    /// The whole way of the commands that the UI sends, with everything that it gets to know.
+    #[test]
+    fn undoing_tells_the_ui_about_plugins_and_their_values() {
+        let (mut control, events) = control();
+        let (slot, processor) = rustystudio_core::plugin::test_plugin::slot::<2>(48_000, 512);
+        let strip = StripId::Track(1);
+        let place = control.player.install_effect(strip, slot, processor);
+        let place = place.unwrap();
+        let param_id = rustystudio_core::plugin::test_plugin::GAIN_ID;
+        let target = AutomationTarget::param(place, param_id);
+        let set = |value| AudioCommand::SetPluginParam {
+            place,
+            param_id,
+            value,
+        };
+        control.player.clear_history();
+        control.update();
+        events.try_iter().for_each(drop);
+
+        control.handle(AudioCommand::TouchControl {
+            target,
+            again: false,
+        });
+        for value in [0.75, 0.5, 0.25] {
+            control.handle(set(value));
+        }
+        control.handle(AudioCommand::ReleaseControl);
+        let changed = |value| AudioEvent::PluginParamChanged {
+            place,
+            param_id,
+            value,
+        };
+        let history = |can_undo, can_redo| AudioEvent::HistoryChanged { can_undo, can_redo };
+        let sent: Vec<AudioEvent> = events.try_iter().collect();
+        for event in [changed(0.25), history(true, false)] {
+            assert!(sent.contains(&event), "{event:?} is not in {sent:?}");
+        }
+        control.handle(AudioCommand::RemoveEffect { place });
+        assert!(
+            events
+                .try_iter()
+                .any(|event| event == AudioEvent::PluginUnloaded { place })
+        );
+        control.handle(AudioCommand::Undo);
+        control.update();
+        let is_loaded = |event: AudioEvent| match event {
+            AudioEvent::PluginLoaded { place: loaded, .. } => loaded == place,
+            _ => false,
+        };
+        assert!(events.try_iter().any(is_loaded));
+        // The first value, and not the last one of the drag.
+        control.handle(AudioCommand::Undo);
+        let sent: Vec<AudioEvent> = events.try_iter().collect();
+        for event in [changed(1.0), history(false, true)] {
+            assert!(sent.contains(&event), "{event:?} is not in {sent:?}");
+        }
+        control.handle(AudioCommand::Redo);
+        assert!(events.try_iter().any(|event| event == changed(0.25)));
     }
 
     /// Lets nobody create files in a folder while it exists.

@@ -458,12 +458,15 @@ fn show_strip(
         actions.extend(effect_chips::add_button(ui, add, id, view, strip.id));
     }
     let pan = pan_slider(ui, rows.pan, id.with("pan"), strip.name, strip.pan);
-    commands.extend(pan.map(|pan| strip.set_pan(pan)));
+    let target = AutomationTarget::pan(strip.id);
+    pan.send(target, |pan| strip.set_pan(pan), commands);
 
     let name = format!("Gain of {}", strip.name);
     let gain = gain_fader(ui, rows.fader, id.with("gain"), &name, strip.gain);
     let typed = gain_field(ui, rows.field, &name, strip.gain);
-    commands.extend(gain.or(typed).map(|gain| strip.set_gain(gain)));
+    let target = AutomationTarget::gain(strip.id);
+    gain.or(typed)
+        .send(target, |gain| strip.set_gain(gain), commands);
     for (target, control) in [
         (AutomationTarget::pan(strip.id), rows.pan),
         (AutomationTarget::gain(strip.id), rows.fader),
@@ -638,7 +641,7 @@ fn show_send(
         gain,
         send.enabled,
     );
-    commands.extend(new.map(|gain| set(gain_to_db(gain), send.enabled)));
+    new.send(target, |gain| set(gain_to_db(gain), send.enabled), commands);
     if view.is_automated(target) {
         mark_automated(ui, slider);
     }
@@ -760,7 +763,8 @@ fn show_master(
     if view.is_automated(target) {
         mark_automated(ui, rows.fader);
     }
-    commands.extend(gain.or(typed).map(AudioCommand::SetMasterGain));
+    gain.or(typed)
+        .send(target, AudioCommand::SetMasterGain, commands);
     paint_levels(ui, rows.levels, telemetry.master_levels);
     if master.limiter {
         paint_reduction(ui, rows.side, reduction);

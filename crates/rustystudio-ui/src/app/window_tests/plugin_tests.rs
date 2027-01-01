@@ -231,7 +231,9 @@ fn parameters_can_be_changed_and_automated() {
     window.sent_commands();
     let end = window.slider_end("Tone");
     window.click_at(end);
-    let commands = window.carry_out();
+    // This kind of slider is moved by pressing the button already.
+    let target = AutomationTarget::param(TRACK, 2);
+    let commands = dragged(target, window.carry_out());
     let Some(AudioCommand::SetPluginParam {
         place: PluginPlace {
             strip: TRACK,

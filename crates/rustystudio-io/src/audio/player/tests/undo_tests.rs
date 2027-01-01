@@ -536,3 +536,230 @@ fn undoing_ends_notes_that_are_being_recorded() {
     };
     assert!((note_start - 1.0).abs() < 0.05 && (note_length - 1.0).abs() < 0.05);
 }
+
+/// What the UI sends while the user drags a control.
+fn drag(fixture: &mut Fixture, target: AutomationTarget, edits: &[EditCommand]) {
+    fixture.player.touch(target, false);
+    for edit in edits {
+        fixture.edit(edit.clone());
+        fixture.run();
+        fixture.player.update();
+    }
+    fixture.player.release();
+}
+
+fn gain(track_id: u64, gain: f32) -> EditCommand {
+    MixerEdit::SetTrackGain { track_id, gain }.into()
+}
+
+#[test]
+fn a_drag_is_heard_at_once_and_becomes_one_step() {
+    let mut fixture = with_sound();
+    let target = AutomationTarget::TrackGain(1);
+    fixture.player.touch(target, false);
+    for step in 1..=20 {
+        fixture.edit(gain(1, 1.0 - step as f32 / 40.0));
+        assert_near(
+            peak(&mut fixture),
+            centred(0.4 * (1.0 - step as f32 / 40.0) + 0.1),
+        );
+        // The buttons know that there is something to undo.
+        assert_eq!(fixture.player.history(), (true, false));
+        assert!(!fixture.player.history.can_undo());
+    }
+    fixture.player.release();
+    undo(&mut fixture);
+    assert_near(peak(&mut fixture), centred(0.5));
+    assert_eq!(fixture.player.history(), (false, true));
+    redo(&mut fixture);
+    assert_near(peak(&mut fixture), centred(0.3));
+
+    // Back to where it was: there is nothing to undo, and what was undone can still be repeated.
+    undo(&mut fixture);
+    drag(&mut fixture, target, &[gain(1, 0.5), gain(1, 1.0)]);
+    assert_eq!(fixture.player.history(), (false, true));
+    // Touching alone does not change anything either.
+    drag(&mut fixture, target, &[]);
+    assert_eq!(fixture.player.history(), (false, true));
+}
+
+/// Every parameter that has a fader or a slider.
+#[test]
+fn drags_of_all_kinds_become_one_step() {
+    let mut fixture = player_with_plugins(&[RATE]);
+    let bus_id = fixture.add_bus();
+    fixture.add_synth(2, false);
+    let place = fixture.player.load_plugin(OnTrack(1), &half()).unwrap();
+    fixture.settle();
+    fixture.player.clear_history();
+    let (track_id, param_id) = (1, CUTOFF);
+    type Change = fn(f32) -> MixerEdit;
+    let changes: [(AutomationTarget, Change); 7] = [
+        (AutomationTarget::MasterGain, |part| {
+            MixerEdit::SetMasterGain { gain: part }
+        }),
+        (AutomationTarget::TrackGain(1), |part| {
+            MixerEdit::SetTrackGain {
+                track_id: 1,
+                gain: part,
+            }
+        }),
+        (AutomationTarget::TrackPan(1), |part| {
+            MixerEdit::SetTrackPan {
+                track_id: 1,
+                pan: part,
+            }
+        }),
+        (AutomationTarget::BusGain(1), |part| MixerEdit::SetBusGain {
+            bus_id: 1,
+            gain_db: -part,
+        }),
+        (AutomationTarget::BusPan(1), |part| MixerEdit::SetBusPan {
+            bus_id: 1,
+            pan: part,
+        }),
+        (
+            AutomationTarget::TrackSendLevel { track_id, bus_id },
+            |part| MixerEdit::SetSend {
+                track_id: 1,
+                bus_id: 1,
+                level_db: -part,
+                enabled: true,
+            },
+        ),
+        (
+            AutomationTarget::InstrumentParam {
+                track_id: 2,
+                param_id,
+            },
+            |part| MixerEdit::SetInstrumentParam {
+                track_id: 2,
+                param_id: CUTOFF,
+                value: f64::from(part) * 1_000.0,
+            },
+        ),
+    ];
+    let mut states = vec![fixture.player.arrangement().clone()];
+    for (target, change) in changes {
+        let edits = [0.9, 0.7, 0.5].map(|part| change(part).into());
+        drag(&mut fixture, target, &edits);
+        states.push(fixture.player.arrangement().clone());
+    }
+    // A plugin, whose values are not in the arrangement.
+    fixture
+        .player
+        .touch(AutomationTarget::param(place, GAIN_ID), false);
+    for value in [0.9, 0.7, 0.5] {
+        fixture
+            .player
+            .set_plugin_param(place, GAIN_ID, value)
+            .unwrap();
+        fixture.settle();
+    }
+    fixture.player.release();
+
+    for _ in 0..2 {
+        undo(&mut fixture);
+        fixture.settle();
+        assert_eq!(value(&mut fixture, place), 1.0);
+        for state in states.iter().rev().skip(1) {
+            undo(&mut fixture);
+            assert_eq!(fixture.player.arrangement(), state);
+        }
+        assert!(!fixture.player.history().0);
+        for state in &states[1..] {
+            redo(&mut fixture);
+            assert_eq!(fixture.player.arrangement(), state);
+        }
+        // To the last value, not the first one.
+        redo(&mut fixture);
+        fixture.settle();
+        assert_eq!(value(&mut fixture, place), 0.5);
+        assert!(!fixture.player.history().1);
+    }
+}
+
+/// The history stays in order, whatever happens while the user holds a fader.
+#[test]
+fn other_changes_during_a_drag_are_steps_of_their_own() {
+    let mut fixture = with_sound();
+    let gains = |fixture: &Fixture| {
+        let tracks = &fixture.player.arrangement().tracks;
+        [tracks[0].gain, tracks[1].gain]
+    };
+    fixture.player.touch(AutomationTarget::TrackGain(1), false);
+    fixture.edit(gain(1, 0.9));
+    fixture.edit(gain(1, 0.8));
+    // By a key, or something else that takes no pointer.
+    fixture.edit(gain(2, 0.5));
+    fixture.edit(gain(1, 0.7));
+    undo(&mut fixture);
+    assert_eq!(gains(&fixture), [0.8, 0.5]);
+    // The user is still dragging.
+    fixture.edit(gain(1, 0.6));
+    fixture.edit(gain(1, 0.4));
+    fixture.player.release();
+    for expected in [[0.8, 0.5], [0.8, 1.0], [1.0, 1.0]] {
+        undo(&mut fixture);
+        assert_eq!(gains(&fixture), expected);
+    }
+    assert_eq!(fixture.player.history(), (false, true));
+
+    // What it is about goes away in the middle of it.
+    fixture.player.touch(AutomationTarget::TrackGain(1), false);
+    fixture.edit(gain(1, 0.3));
+    fixture.edit(EditCommand::RemoveTrack { track_id: 1 });
+    assert_eq!(fixture.player.change(&gain(1, 0.2)), Ok(()));
+    fixture.player.release();
+    undo(&mut fixture);
+    assert_eq!(gains(&fixture)[0], 0.3);
+    undo(&mut fixture);
+    assert_eq!(gains(&fixture)[0], 1.0);
+
+    // Another control is touched although nobody has let go of the first one.
+    fixture.player.touch(AutomationTarget::TrackGain(1), false);
+    fixture.edit(gain(1, 0.3));
+    fixture.player.touch(AutomationTarget::TrackGain(2), false);
+    fixture.edit(gain(2, 0.3));
+    fixture.player.release();
+    undo(&mut fixture);
+    assert_eq!(gains(&fixture), [0.3, 1.0]);
+}
+
+/// The second click of a double click resets what the first one has changed.
+#[test]
+fn a_movement_can_go_on_with_the_last_step() {
+    let mut fixture = with_sound();
+    let target = AutomationTarget::TrackGain(1);
+    fixture.edit(gain(1, 0.25));
+    fixture.edit(gain(1, 0.7));
+    fixture.player.touch(target, true);
+    fixture.edit(gain(1, 1.0));
+    fixture.player.release();
+    undo(&mut fixture);
+    assert_eq!(fixture.player.arrangement().tracks[0].gain, 0.25);
+    redo(&mut fixture);
+    // The last step is about something else.
+    fixture.edit(gain(2, 0.5));
+    fixture.player.touch(target, true);
+    fixture.edit(gain(1, 0.1));
+    fixture.player.release();
+    undo(&mut fixture);
+    let tracks = &fixture.player.arrangement().tracks;
+    assert_eq!([tracks[0].gain, tracks[1].gain], [1.0, 0.5]);
+}
+
+/// Another project has nothing to do with what the user holds.
+#[test]
+fn a_drag_ends_with_its_project() {
+    let mut fixture = with_sound();
+    fixture.player.touch(AutomationTarget::TrackGain(1), false);
+    fixture.edit(gain(1, 0.3));
+    fixture.with_audio(Player::new_project);
+    assert_eq!(fixture.player.history(), (false, false));
+    fixture.edit(gain(1, 0.4));
+    fixture.player.release();
+    undo(&mut fixture);
+    assert_eq!(fixture.player.arrangement().tracks[0].gain, 1.0);
+    assert_eq!(fixture.player.history(), (false, true));
+}

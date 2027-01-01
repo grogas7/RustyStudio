@@ -66,6 +66,13 @@ impl UndoStack {
         Ok(())
     }
 
+    /// Takes the last step out again, so that something that follows can become a part of it, and returns the
+    /// command that undoes it. Only if it `belongs` to what follows, and nothing was undone since then.
+    pub fn take_last(&mut self, belongs: impl FnOnce(&EditCommand) -> bool) -> Option<EditCommand> {
+        let is_last = self.redo.is_empty() && self.undo.back().is_some_and(belongs);
+        is_last.then(|| self.undo.pop_back()).flatten()
+    }
+
     fn add(&mut self, inverse: EditCommand) {
         self.redo.clear();
         if self.undo.len() == Self::CAPACITY {

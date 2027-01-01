@@ -35,7 +35,7 @@ use super::tone::test_tone;
 use super::{AudioBackend, AudioCallback, AudioError, PlaybackEngine, load_wav};
 use crate::midi::MidiInputs;
 use capture::Capture;
-use edits::PutAway;
+use edits::{PutAway, Touch};
 use input::AudioInput;
 use leaving::Leaving;
 use project::{OpenProject, initial_arrangement};
@@ -68,6 +68,8 @@ pub struct Player {
     sample_rate: Option<u32>,
     arrangement: Arrangement,
     history: UndoStack,
+    /// The control that the user holds right now.
+    touch: Option<Touch>,
     /// The audio of every imported file that is still in use somewhere.
     samples: ClipSamples,
     /// Tells whether the audio with the same ID is still in use: every clip has a reference
@@ -189,6 +191,7 @@ impl Player {
             sample_rate: None,
             arrangement: initial_arrangement(&Preferences::default()),
             history: UndoStack::default(),
+            touch: None,
             samples: ClipSamples::new(),
             users: HashMap::new(),
             plugins: BTreeMap::new(),

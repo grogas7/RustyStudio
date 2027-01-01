@@ -178,7 +178,8 @@ fn show_master(
     let (field, button) = field.split_left_right_at_x(field.right() - 19.0);
     let field = field.with_max_x(field.right() - 2.0);
     let typed = track_controls::gain_field(ui, field, name, gain);
-    commands.extend(new.or(typed).map(AudioCommand::SetMasterGain));
+    new.or(typed)
+        .send(target, AudioCommand::SetMasterGain, commands);
     let name = "Automation of Master";
     let clicked = track_controls::toggle(ui, button, id.with("automation"), "A", name, automation);
     // The row has almost the same colour as the button.

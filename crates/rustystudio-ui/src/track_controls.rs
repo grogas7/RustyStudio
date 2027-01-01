@@ -19,6 +19,7 @@ use crate::effect_chips;
 use crate::icons;
 use crate::instrument_panel::choose_instrument;
 use crate::theme::{self, colors, text_on};
+use crate::touch::Movement;
 use crate::widgets::icon;
 
 pub(crate) const WIDTH: f32 = 268.0;
@@ -128,12 +129,11 @@ pub(crate) fn show(
         gain.split_top_bottom_at_y(gain.top() + PAN_HEIGHT.min(gain.height() * 0.22));
     let target = AutomationTarget::pan(strip);
     let pan = pan_now(view, target, track.pan);
-    if let Some(pan) = pan_slider(ui, pan_rect, id.with("pan"), &track.name, pan) {
-        commands.push(AudioCommand::SetTrackPan {
-            track_id: track.id,
-            pan,
-        });
-    }
+    let set_pan = |pan| AudioCommand::SetTrackPan {
+        track_id: track.id,
+        pan,
+    };
+    pan_slider(ui, pan_rect, id.with("pan"), &track.name, pan).send(target, set_pan, commands);
     if view.is_automated(target) {
         mark_automated(ui, pan_rect);
     }
@@ -141,12 +141,12 @@ pub(crate) fn show(
     let name = format!("Gain of {}", track.name);
     let target = AutomationTarget::gain(strip);
     let gain = gain_now(view, target, track.gain);
-    if let Some(gain) = gain_and_levels(ui, gain_rect, id.with("gain"), &name, gain, levels) {
-        commands.push(AudioCommand::SetTrackGain {
-            track_id: track.id,
-            gain,
-        });
-    }
+    let set_gain = |gain| AudioCommand::SetTrackGain {
+        track_id: track.id,
+        gain,
+    };
+    gain_and_levels(ui, gain_rect, id.with("gain"), &name, gain, levels)
+        .send(target, set_gain, commands);
     if view.is_automated(target) {
         mark_automated(ui, gain_rect);
     }
@@ -405,8 +405,8 @@ pub(crate) fn arm_button(ui: &Ui, rect: Rect, id: Id, track: &Track) -> Option<A
     })
 }
 
-/// Returns a new pan if the user changes it. `owner` is the name of the track or bus.
-pub(crate) fn pan_slider(ui: &Ui, rect: Rect, id: Id, owner: &str, pan: f32) -> Option<f32> {
+/// Returns what the user does to the pan. `owner` is the name of the track or bus.
+pub(crate) fn pan_slider(ui: &Ui, rect: Rect, id: Id, owner: &str, pan: f32) -> Movement<f32> {
     let response = ui
         .interact(rect, id, Sense::click_and_drag())
         .on_hover_and_drag_cursor(CursorIcon::ResizeHorizontal);
@@ -420,6 +420,7 @@ pub(crate) fn pan_slider(ui: &Ui, rect: Rect, id: Id, owner: &str, pan: f32) -> 
         if pan.abs() < 0.06 { 0.0 } else { pan }
     });
     let new = slider_change(ui, &response, pan, dragged, 0.0);
+    let movement = Movement::of(&response, new);
     let pan = new.unwrap_or(pan);
 
     ui.painter().rect_filled(rect, 2.0, colors().display);
@@ -433,11 +434,11 @@ pub(crate) fn pan_slider(ui: &Ui, rect: Rect, id: Id, owner: &str, pan: f32) -> 
         _ => "centre".into(),
     };
     show_slider_value(response, &format!("Pan: {position}"));
-    new
+    movement
 }
 
-/// Returns a new gain if the user changes it.
-pub(crate) fn gain_fader(ui: &Ui, rect: Rect, id: Id, name: &str, gain: f32) -> Option<f32> {
+/// Returns what the user does to the gain.
+pub(crate) fn gain_fader(ui: &Ui, rect: Rect, id: Id, name: &str, gain: f32) -> Movement<f32> {
     let response = ui
         .interact(rect, id, Sense::click_and_drag())
         .on_hover_and_drag_cursor(CursorIcon::ResizeVertical);
@@ -449,6 +450,7 @@ pub(crate) fn gain_fader(ui: &Ui, rect: Rect, id: Id, name: &str, gain: f32) -> 
         fader_gain(position)
     });
     let new = slider_change(ui, &response, gain, dragged, 1.0);
+    let movement = Movement::of(&response, new);
     let gain = new.unwrap_or(gain);
 
     let painter = ui.painter();
@@ -461,11 +463,10 @@ pub(crate) fn gain_fader(ui: &Ui, rect: Rect, id: Id, name: &str, gain: f32) -> 
         (2.0, colors().fader_line),
     );
     show_slider_value(response, &format!("Gain: {}", decibels(gain)));
-    new
+    movement
 }
 
-/// A gain with the levels of both sides below it, for rows. Returns a new gain if the user changes
-/// it.
+/// A gain with the levels of both sides below it, for rows. Returns what the user does to the gain.
 pub(crate) fn gain_and_levels(
     ui: &Ui,
     rect: Rect,
@@ -473,7 +474,7 @@ pub(crate) fn gain_and_levels(
     name: &str,
     gain: f32,
     levels: [f32; 2],
-) -> Option<f32> {
+) -> Movement<f32> {
     // Leaves enough for the gain in low rows.
     let levels_height = LEVELS_HEIGHT.min(rect.height() * 0.3);
     let (arrow, meter) = rect.split_top_bottom_at_y(rect.bottom() - levels_height);
@@ -487,7 +488,7 @@ pub(crate) fn gain_and_levels(
 
 /// The same as [`gain_fader`], but from left to right: an arrow that gets wider, and is filled up
 /// to the gain.
-fn gain_arrow(ui: &Ui, rect: Rect, id: Id, name: &str, gain: f32) -> Option<f32> {
+fn gain_arrow(ui: &Ui, rect: Rect, id: Id, name: &str, gain: f32) -> Movement<f32> {
     let response = ui
         .interact(rect, id, Sense::click_and_drag())
         .on_hover_and_drag_cursor(CursorIcon::ResizeHorizontal);
@@ -500,6 +501,7 @@ fn gain_arrow(ui: &Ui, rect: Rect, id: Id, name: &str, gain: f32) -> Option<f32>
         fader_gain(position)
     });
     let new = slider_change(ui, &response, gain, dragged, 1.0);
+    let movement = Movement::of(&response, new);
     let gain = new.unwrap_or(gain);
 
     // From the thin end to where the tip begins, and to the tip.
@@ -544,7 +546,7 @@ fn gain_arrow(ui: &Ui, rect: Rect, id: Id, name: &str, gain: f32) -> Option<f32>
     line(unity, height_at(unity), 1.0, colors().weak_text);
     line(x, height_at(x).max(4.0), 2.0, colors().fader_line);
     show_slider_value(response, &format!("Gain: {}", decibels(gain)));
-    new
+    movement
 }
 
 /// Brighter than that of faders, because there is less of it.
@@ -553,7 +555,7 @@ pub(crate) fn arrow_fill() -> Color32 {
 }
 
 /// The level of a send: like a fader, but from left to right and with `label` in it. Returns
-/// a new gain if the user changes it.
+/// what the user does to the gain.
 pub(crate) fn send_slider(
     ui: &Ui,
     rect: Rect,
@@ -562,7 +564,7 @@ pub(crate) fn send_slider(
     label: &str,
     gain: f32,
     enabled: bool,
-) -> Option<f32> {
+) -> Movement<f32> {
     let response = ui
         .interact(rect, id, Sense::click_and_drag())
         .on_hover_and_drag_cursor(CursorIcon::ResizeHorizontal);
@@ -574,6 +576,7 @@ pub(crate) fn send_slider(
         fader_gain(position)
     });
     let new = slider_change(ui, &response, gain, dragged, 1.0);
+    let movement = Movement::of(&response, new);
     let gain = new.unwrap_or(gain);
 
     let painter = ui.painter();
@@ -599,12 +602,12 @@ pub(crate) fn send_slider(
             text,
         );
     show_slider_value(response, &format!("{label}: {}", decibels(gain)));
-    new
+    movement
 }
 
-/// A gain in decibels, for exact values. It can be dragged as well. Returns a new gain if the
-/// user changes it.
-pub(crate) fn gain_field(ui: &mut Ui, rect: Rect, name: &str, gain: f32) -> Option<f32> {
+/// A gain in decibels, for exact values. It can be dragged as well. Returns what the user does to the
+/// gain.
+pub(crate) fn gain_field(ui: &mut Ui, rect: Rect, name: &str, gain: f32) -> Movement<f32> {
     let mut db = gain_to_db(gain);
     let value = DragValue::new(&mut db)
         .range(SILENCE_DB..=MAX_DB)
@@ -619,19 +622,17 @@ pub(crate) fn gain_field(ui: &mut Ui, rect: Rect, name: &str, gain: f32) -> Opti
             }
         })
         .custom_parser(|text| text.trim().trim_end_matches("dB").trim().parse().ok());
-    let mut changed = false;
-    ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
+    let scope = ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
         ui.style_mut().override_font_id = Some(FontId::proportional(11.0));
         ui.spacing_mut().button_padding.x = 1.0;
         // As high as it is given, even if that is less than usual.
         ui.spacing_mut().interact_size = rect.size();
-        changed = ui
-            .add_sized(rect.size(), value)
+        ui.add_sized(rect.size(), value)
             .accessible_name(format!("{name} in decibels"))
             .on_hover_text("Drag or click to change the gain")
-            .changed();
     });
-    changed.then(|| db_to_gain(db))
+    let response = scope.inner;
+    Movement::of(&response, response.changed().then(|| db_to_gain(db)))
 }
 
 /// Where the pointer is, if it is moving a slider.

@@ -128,13 +128,21 @@ fn faders_change_the_same_gain_as_the_timeline() {
     window.drag(fader.center_top(), vec2(0.0, 30.0));
     let gain = window.app.view.arrangement.tracks[1].gain;
     assert!((0.2..0.9).contains(&gain), "{gain}");
-    let commands = window.carry_out();
+    let commands = dragged(AutomationTarget::TrackGain(2), window.carry_out());
     // One for every step of the pointer, but none while it rests.
     assert!((1..=4).contains(&commands.len()), "{commands:?}");
     let expected = AudioCommand::SetTrackGain { track_id: 2, gain };
     assert_eq!(commands.last(), Some(&expected));
     assert_eq!(window.arrangement.tracks[1].gain, gain);
     assert_eq!(window.arrangement.tracks[0].gain, 1.0);
+    // All of it is one step.
+    window.key(CTRL, Key::Z);
+    window.carry_out();
+    assert_eq!(window.app.view.arrangement.tracks[1].gain, 1.0);
+    assert!(!window.app.view.can_undo && window.app.view.can_redo);
+    window.key(CTRL, Key::Y);
+    window.carry_out();
+    assert_eq!(window.app.view.arrangement.tracks[1].gain, gain);
     // The fader follows, and the value is below it.
     let moved = window.fader("Track 2");
     assert!((moved.top() - fader.top() - 30.0).abs() < 1.0);
@@ -182,7 +190,7 @@ fn the_gain_slider_of_a_row_goes_from_left_to_right() {
     assert!(start.width() > 2.0 * start.height());
     // At 0 dB, so there is room to the right.
     window.drag(start.right_center(), vec2(20.0, 0.0));
-    let commands = window.carry_out();
+    let commands = dragged(AutomationTarget::TrackGain(2), window.carry_out());
     let Some(AudioCommand::SetTrackGain { track_id: 2, gain }) = commands.last() else {
         panic!("{commands:?}");
     };
@@ -217,7 +225,7 @@ fn the_gain_slider_of_a_row_goes_from_left_to_right() {
         track_id: 2,
         gain: 1.0,
     };
-    assert_eq!(window.carry_out().last(), Some(&reset));
+    assert!(window.carry_out().contains(&reset));
     assert_eq!(arrow(&window), start);
 }
 
@@ -340,7 +348,7 @@ fn buses_get_strips_with_everything_that_tracks_have() {
 
     let fader = window.fader("Bus 1");
     window.drag(fader.center_top(), vec2(0.0, 40.0));
-    let commands = window.carry_out();
+    let commands = dragged(AutomationTarget::BusGain(1), window.carry_out());
     let Some(AudioCommand::SetBusGain { bus_id: 1, gain_db }) = commands.last() else {
         panic!("{commands:?}");
     };
@@ -420,7 +428,11 @@ fn sends_can_be_added_changed_and_removed() {
     // The level.
     let slider = window.faders("Track 2")[0];
     window.drag(slider.right_center(), vec2(-20.0, 0.0));
-    let commands = window.carry_out();
+    let target = AutomationTarget::TrackSendLevel {
+        track_id: 2,
+        bus_id: 1,
+    };
+    let commands = dragged(target, window.carry_out());
     let Some(AudioCommand::SetSend {
         track_id: 2,
         bus_id: 1,
@@ -616,7 +628,7 @@ fn the_master_strip_and_the_master_row_agree() {
     let fader = window.fader("Master");
     window.drag(fader.center_top(), vec2(0.0, 30.0));
     let gain = window.arrangement.master.gain;
-    let commands = window.carry_out();
+    let commands = dragged(AutomationTarget::MasterGain, window.carry_out());
     assert!(matches!(
         commands.last(),
         Some(AudioCommand::SetMasterGain(_))
@@ -681,4 +693,80 @@ fn small_windows_have_a_mixer_too() {
     window.frame(Vec::new());
     window.click_in_strip("Track 1", "M");
     assert_eq!(window.carry_out().len(), 1);
+}
+
+/// A double click resets a fader. Its first click has moved it already, but undoing skips that.
+#[test]
+fn resetting_a_fader_is_one_step() {
+    let mut window = Window::with_mixer();
+    window.arrangement.tracks[1].set_gain(0.25);
+    window.report();
+    window.frame(Vec::new());
+    let fader = window.fader("Track 2");
+    let gain = |window: &Window| window.app.view.arrangement.tracks[1].gain;
+    window.double_click_at(fader.center_top() + vec2(0.0, 20.0));
+    let commands = window.carry_out();
+    let target = AutomationTarget::TrackGain(2);
+    let expected = [
+        AudioCommand::TouchControl {
+            target,
+            again: true,
+        },
+        AudioCommand::SetTrackGain {
+            track_id: 2,
+            gain: 1.0,
+        },
+        AudioCommand::ReleaseControl,
+    ];
+    assert_eq!(commands[1..], expected);
+    assert!(matches!(commands[0], AudioCommand::SetTrackGain { .. }));
+    assert_eq!(gain(&window), 1.0);
+    window.key(CTRL, Key::Z);
+    window.carry_out();
+    assert_eq!(gain(&window), 0.25);
+    assert!(!window.app.view.can_undo);
+
+    // A click alone is a step of its own, without touching anything for longer.
+    window.click_at(fader.center_top() + vec2(0.0, 20.0));
+    let commands = window.carry_out();
+    assert_eq!(commands.len(), 1, "{commands:?}");
+}
+
+/// The control may be gone from the screen before the user lets go of it.
+#[test]
+fn nothing_stays_touched() {
+    let mut window = Window::with_mixer();
+    let fader = window.fader("Track 2").center_top();
+    let button = |pos, pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    window.frame(vec![Event::PointerMoved(fader)]);
+    window.frame(vec![button(fader, true)]);
+    for step in 1..=3 {
+        let pos = fader + vec2(0.0, 10.0 * step as f32);
+        window.frame(vec![Event::PointerMoved(pos)]);
+    }
+    let target = AutomationTarget::TrackGain(2);
+    assert_eq!(window.app.view.touched, Some(target));
+    window.app.shell.mixer = false;
+    window.frame(Vec::new());
+    window.frame(Vec::new());
+    assert_eq!(window.app.view.touched, Some(target));
+    let error = "Something else went wrong";
+    window.app.report(error.into());
+    window.frame(vec![button(fader, false)]);
+    assert_eq!(window.app.view.touched, None);
+    let commands = dragged(target, window.carry_out());
+    assert!(matches!(
+        commands.last(),
+        Some(AudioCommand::SetTrackGain { track_id: 2, .. })
+    ));
+    // Letting go has nothing to do with the error.
+    assert!(window.shows(error));
+    window.key(CTRL, Key::Z);
+    window.carry_out();
+    assert_eq!(window.app.view.arrangement.tracks[1].gain, 1.0);
 }

@@ -119,7 +119,11 @@ fn sliders_change_the_parameters() {
     window.sent_commands();
     let slider = window.slider("Gain");
     window.drag(slider, vec2(40.0, 0.0));
-    let commands = window.carry_out();
+    let target = AutomationTarget::InstrumentParam {
+        track_id: 1,
+        param_id: GAIN,
+    };
+    let commands = dragged(target, window.carry_out());
     assert!(
         commands.iter().all(|command| matches!(
             command,
@@ -136,6 +140,10 @@ fn sliders_change_the_parameters() {
     assert!(window.shows(&format!("{gain:.2}")));
     assert!(window.app.view.can_undo && window.title.ends_with('*'));
     assert!(window.params(2).is_default());
+    // All of it is one step.
+    window.key(CTRL, Key::Z);
+    window.carry_out();
+    assert!(window.params(1).is_default() && !window.app.view.can_undo);
 
     // The middle of the cutoff is the middle of the octaves, at 632 Hz.
     let slider = window.slider("Cutoff");

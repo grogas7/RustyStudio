@@ -29,6 +29,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use crate::arrangement::{Arrangement, Snap};
+use crate::automation::AutomationTarget;
 use crate::edit::{EditCommand, MixerEdit};
 use crate::input::{InputDeviceInfo, InputSource, InputStatus, LatencyCompensation};
 use crate::instrument::InstrumentKind;
@@ -237,6 +238,16 @@ pub enum AudioCommand {
         param_id: u32,
         value: f64,
     },
+    /// The user takes hold of a fader, a slider or the like. Everything that it does to the parameter until
+    /// [`ReleaseControl`](Self::ReleaseControl) is one step to undo.
+    TouchControl {
+        target: AutomationTarget,
+        /// Whether this goes on with what was the last step, if that was about the same parameter. A double
+        /// click resets a fader, but its first click has moved it already.
+        again: bool,
+    },
+    /// The user lets go of it.
+    ReleaseControl,
     /// Opens the own window of a plugin, or brings it to the front.
     OpenPluginEditor {
         place: PluginPlace,
@@ -326,6 +337,8 @@ impl AudioCommand {
             | Self::ListInputDevices
             | Self::SelectPlugin { .. }
             | Self::ScanPlugins
+            | Self::TouchControl { .. }
+            | Self::ReleaseControl
             | Self::OpenPluginEditor { .. }
             | Self::ClosePluginEditor { .. }
             | Self::KeepEditorsInFront(_)
@@ -428,6 +441,8 @@ impl AudioCommand {
             | Self::ListInputDevices
             | Self::SetMidiInputPort { .. }
             | Self::ScanPlugins
+            | Self::TouchControl { .. }
+            | Self::ReleaseControl
             | Self::OpenPluginEditor { .. }
             | Self::ClosePluginEditor { .. }
             | Self::KeepEditorsInFront(_)

@@ -518,6 +518,24 @@ impl MixerEdit {
         })
     }
 
+    /// See [`EditCommand::target`].
+    pub(super) fn target(&self) -> Option<AutomationTarget> {
+        Some(match *self {
+            Self::SetTrackGain { track_id, .. } => AutomationTarget::TrackGain(track_id),
+            Self::SetTrackPan { track_id, .. } => AutomationTarget::TrackPan(track_id),
+            Self::SetMasterGain { .. } => AutomationTarget::MasterGain,
+            Self::SetBusGain { bus_id, .. } => AutomationTarget::BusGain(bus_id),
+            Self::SetBusPan { bus_id, .. } => AutomationTarget::BusPan(bus_id),
+            Self::SetSend {
+                track_id, bus_id, ..
+            } => AutomationTarget::TrackSendLevel { track_id, bus_id },
+            Self::SetInstrumentParam {
+                track_id, param_id, ..
+            } => AutomationTarget::InstrumentParam { track_id, param_id },
+            _ => return None,
+        })
+    }
+
     /// The automation that the command brings along.
     pub(super) fn automation_mut(&mut self) -> Option<&mut Vec<AutomationLane>> {
         match self {

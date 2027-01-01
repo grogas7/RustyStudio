@@ -33,6 +33,8 @@ struct Window {
     events: EventSender,
     telemetry: TelemetryWriter,
     history: UndoStack,
+    /// Whether the user holds a control, and what undoes everything since then.
+    touch: Option<Option<EditCommand>>,
     arrangement: Arrangement,
     next_bus_id: u64,
     size: egui::Vec2,
@@ -57,6 +59,17 @@ struct Window {
     close: bool,
 }
 
+/// What a control sends while the user drags it, between taking hold of it and letting go.
+#[track_caller]
+fn dragged(target: AutomationTarget, mut commands: Vec<AudioCommand>) -> Vec<AudioCommand> {
+    let again = false;
+    let touch = AudioCommand::TouchControl { target, again };
+    assert_eq!(commands.first(), Some(&touch), "{commands:?}");
+    assert_eq!(commands.pop(), Some(AudioCommand::ReleaseControl));
+    commands.remove(0);
+    commands
+}
+
 impl Window {
     /// Four tracks, with clips of 8 beats: 1 at beat 4 on the first and 2 at beat 20 on the
     /// second one.
@@ -73,6 +86,7 @@ impl Window {
             events,
             telemetry,
             history: UndoStack::default(),
+            touch: None,
             arrangement,
             next_bus_id: 1,
             size: SIZE,
@@ -337,6 +351,18 @@ impl Window {
     fn obey(&mut self, command: &AudioCommand) -> Result<(), EditError> {
         let (history, arrangement) = (&mut self.history, &mut self.arrangement);
         let edit = match command {
+            AudioCommand::TouchControl { target, again } => {
+                assert!(self.touch.is_none());
+                let is_same = |command: &EditCommand| *again && command.target() == Some(*target);
+                self.touch = Some(history.take_last(is_same));
+                return Ok(());
+            }
+            AudioCommand::ReleaseControl => {
+                return match self.touch.take().expect("a control was touched") {
+                    Some(before) => history.push_done(before, arrangement),
+                    None => Ok(()),
+                };
+            }
             AudioCommand::Undo => return history.undo(arrangement).map(|_| ()),
             AudioCommand::Redo => return history.redo(arrangement).map(|_| ()),
             AudioCommand::SetTrackArmed { track_id, armed } => {
@@ -379,6 +405,11 @@ impl Window {
                 None => return Ok(()),
             },
         };
+        if let Some(before) = &mut self.touch {
+            assert!(edit.target().is_some());
+            before.get_or_insert(edit.inverse(arrangement)?);
+            return edit.apply(arrangement);
+        }
         history.push(&edit, arrangement)
     }
 

@@ -150,7 +150,11 @@ fn the_parameters_can_be_changed_and_reset() {
     // The slider only knows whole notes.
     let slider = window.places("Root note").pop().unwrap() + vec2(120.0, 0.0);
     window.drag(slider, vec2(33.0, 0.0));
-    let commands = window.carry_out();
+    let target = AutomationTarget::InstrumentParam {
+        track_id: 1,
+        param_id: ROOT_NOTE,
+    };
+    let commands = dragged(target, window.carry_out());
     assert!(!commands.is_empty());
     for command in commands {
         let AudioCommand::SetInstrumentParam {

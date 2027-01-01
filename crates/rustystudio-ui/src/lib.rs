@@ -45,6 +45,7 @@ mod shell;
 mod theme;
 mod timeline;
 mod toolbar;
+mod touch;
 mod track_controls;
 mod transport;
 mod updates;

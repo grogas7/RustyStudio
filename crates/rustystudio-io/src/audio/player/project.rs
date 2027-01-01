@@ -328,6 +328,7 @@ impl Player {
         let _ = self.engine.send(RtCommand::Stop);
         // The loop of this project does not matter to the next one.
         let _ = self.engine.send(RtCommand::Seek(0));
+        self.touch = None;
         self.history.clear();
         self.arrangement = Arrangement::default();
         let plugins = std::mem::take(&mut self.plugins).into_values();
