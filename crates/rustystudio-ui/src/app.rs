@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use egui::{CentralPanel, Color32, Context, Frame, Margin, Panel, Ui, ViewportCommand, Window};
 use rustystudio_core::arrangement::{Arrangement, Track, samples_to_beats};
-use rustystudio_core::automation::AutomationTarget;
+use rustystudio_core::automation::{AutomationLane, AutomationTarget};
 use rustystudio_core::edit::{EditCommand, MixerEdit};
 use rustystudio_core::files::AppFolders;
 use rustystudio_core::input::{InputDeviceInfo, InputStatus, estimated_latency_ms};
@@ -149,6 +149,8 @@ pub(crate) struct ViewState {
     pub open_midi_port: Option<String>,
     /// What the user holds the control of right now.
     pub touched: Option<AutomationTarget>,
+    /// The lanes that are being written right now, as they are so far.
+    pub written: Vec<AutomationLane>,
     pub error: Option<String>,
 }
 
@@ -369,6 +371,7 @@ impl RustyStudioApp {
         self.instrument_panels = InstrumentPanels::default();
         self.reported_place = None;
         self.view.loaded_plugins.clear();
+        self.view.written.clear();
         self.view.track_colors = TrackColors::default();
         self.project_opened = true;
     }
@@ -1194,6 +1197,7 @@ impl ViewState {
             }
             AudioEvent::InputDevicesListed(inputs) => self.inputs = inputs,
             AudioEvent::ArrangementChanged(arrangement) => self.arrangement = arrangement,
+            AudioEvent::AutomationWritten(lanes) => self.written = lanes,
             AudioEvent::HistoryChanged { can_undo, can_redo } => {
                 (self.can_undo, self.can_redo) = (can_undo, can_redo);
             }

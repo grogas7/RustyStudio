@@ -16,7 +16,9 @@ use serde_derive::{Deserialize, Serialize};
 use crate::arrangement::{
     AnyClip, Arrangement, ClipRef, MIN_CLIP_BEATS, SnapGrid, TimeSelection, Track,
 };
-use crate::automation::{AutomationError, AutomationLane, AutomationTarget, MAX_AUTOMATION_LANES};
+use crate::automation::{
+    AutomationError, AutomationLane, AutomationMode, AutomationTarget, MAX_AUTOMATION_LANES,
+};
 use crate::midi::{MAX_NOTES_PER_CLIP, MAX_VELOCITY, MidiClip, MidiNote};
 use crate::mixer::{MixerError, PluginPlace, StripId};
 pub use mixer::{MixerEdit, PlacedSend, TrackInstrument};
@@ -155,14 +157,16 @@ pub enum EditCommand {
         beat: f64,
         value: f64,
     },
-    /// Without its last point, a parameter is not automated any more.
+    /// Without its last point, a parameter is not automated any more, unless its lane is there to be written.
     DeleteAutomationPoint {
         target: AutomationTarget,
         index: usize,
     },
-    SetAutomationEnabled {
+    /// A parameter that is not automated yet gets a lane without any points, which goes again if that is only
+    /// read.
+    SetAutomationMode {
         target: AutomationTarget,
-        enabled: bool,
+        mode: AutomationMode,
     },
     /// Removes all automation of a parameter.
     ClearAutomationLane {
@@ -281,7 +285,7 @@ impl EditCommand {
             Self::AddAutomationPoint { target, .. }
             | Self::MoveAutomationPoint { target, .. }
             | Self::DeleteAutomationPoint { target, .. }
-            | Self::SetAutomationEnabled { target, .. }
+            | Self::SetAutomationMode { target, .. }
             | Self::ClearAutomationLane { target }
             | Self::PutAutomationLane {
                 lane: AutomationLane { target, .. },
@@ -577,12 +581,25 @@ impl EditCommand {
                     return Err(AutomationError::PointNotFound.into());
                 }
                 lane.points.remove(*index);
-                if lane.points.is_empty() {
+                if lane.points.is_empty() && !lane.mode.writes() {
                     arrangement.remove_lane(*target)?;
                 }
             }
-            Self::SetAutomationEnabled { target, enabled } => {
-                arrangement.lane_mut(*target)?.enabled = *enabled;
+            Self::SetAutomationMode { target, mode } => {
+                let (target, mode) = (*target, *mode);
+                match arrangement.lane(target) {
+                    Some(lane) if lane.points.is_empty() && mode == AutomationMode::Read => {
+                        arrangement.remove_lane(target)?;
+                    }
+                    Some(_) => arrangement.lane_mut(target)?.mode = mode,
+                    None if mode == AutomationMode::Read => {
+                        return Err(AutomationError::LaneNotFound.into());
+                    }
+                    None => arrangement.put_lane(AutomationLane {
+                        mode,
+                        ..AutomationLane::new(target)
+                    })?,
+                }
             }
             Self::ClearAutomationLane { target } => arrangement.remove_lane(*target)?,
             Self::PutAutomationLane { lane } => arrangement.put_lane(lane.clone())?,
@@ -713,6 +730,7 @@ impl EditCommand {
                 grid: before.snap.grid,
             },
             Self::AddAutomationPoint { target, beat, .. } => match before.lane(*target) {
+                Some(lane) if lane.points.is_empty() => put_lane_back(*target)?,
                 Some(lane) => Self::DeleteAutomationPoint {
                     target: *target,
                     index: lane.index_for(beat.max(0.0)),
@@ -729,9 +747,13 @@ impl EditCommand {
                     value: point.value,
                 }
             }
-            Self::SetAutomationEnabled { target, .. } => Self::SetAutomationEnabled {
-                target: *target,
-                enabled: lane(*target)?.enabled,
+            Self::SetAutomationMode { target, .. } => match before.lane(*target) {
+                Some(lane) if lane.points.is_empty() => put_lane_back(*target)?,
+                Some(lane) => Self::SetAutomationMode {
+                    target: *target,
+                    mode: lane.mode,
+                },
+                None => Self::ClearAutomationLane { target: *target },
             },
             // The order of points at the same beat would be lost by adding one again.
             Self::DeleteAutomationPoint { target, .. } | Self::ClearAutomationLane { target } => {

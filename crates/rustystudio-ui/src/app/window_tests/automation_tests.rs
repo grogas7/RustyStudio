@@ -2,6 +2,7 @@
 
 use egui::pos2;
 use rustystudio_core::arrangement::beats_to_samples;
+use rustystudio_core::automation::AutomationMode;
 use rustystudio_core::automation::AutomationTarget::{self, MasterGain, TrackGain, TrackPan};
 
 use super::*;
@@ -281,9 +282,9 @@ fn lanes_can_be_turned_off_and_cleared() {
     window.frame(vec![Event::PointerMoved(Pos2::ZERO)]);
     assert!(accent(&window) && !window.marks(0.0).is_empty());
     window.click("On");
-    let expected = EditCommand::SetAutomationEnabled {
+    let expected = EditCommand::SetAutomationMode {
         target: TrackGain(1),
-        enabled: false,
+        mode: AutomationMode::Off,
     };
     assert_eq!(edit(window.carry_out()), expected);
     assert!(!accent(&window) && window.marks(0.0).is_empty());

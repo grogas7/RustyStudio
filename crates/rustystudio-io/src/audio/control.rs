@@ -375,6 +375,8 @@ impl Control {
     }
 
     fn handle(&mut self, command: AudioCommand) {
+        // It may move the playhead, and what was written belongs to where it was.
+        self.player.update_writing();
         if command.changes_project() {
             // The UI has assumed that this works, and has to know if it does not.
             self.project = None;
@@ -473,6 +475,10 @@ impl Control {
             } => self.player.set_plugin_param(place, param_id, value),
             AudioCommand::TouchControl { target, again } => {
                 self.player.touch(target, again);
+                Ok(())
+            }
+            AudioCommand::SetAutomationMode(mode) => {
+                self.player.set_automation_mode(mode);
                 Ok(())
             }
             AudioCommand::ReleaseControl => {
@@ -594,6 +600,10 @@ impl Control {
         if self.player.take_arrangement_changed() {
             let arrangement = self.player.arrangement().clone();
             self.emit(AudioEvent::ArrangementChanged(arrangement));
+        }
+        // After the arrangement, so that the curve never goes back to what it was.
+        if let Some(lanes) = self.player.take_written() {
+            self.emit(AudioEvent::AutomationWritten(lanes));
         }
         for (place, param_id, value) in self.player.take_changed_params() {
             self.emit(AudioEvent::PluginParamChanged {

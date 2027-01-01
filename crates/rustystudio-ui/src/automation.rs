@@ -15,7 +15,9 @@ use egui::{
     Sense, Shape, Stroke, Ui, UiBuilder, WidgetInfo, pos2, vec2,
 };
 use rustystudio_core::arrangement::{Arrangement, Track};
-use rustystudio_core::automation::{AutomationLane, AutomationPoint, AutomationTarget};
+use rustystudio_core::automation::{
+    AutomationLane, AutomationMode, AutomationPoint, AutomationTarget,
+};
 use rustystudio_core::edit::EditCommand;
 use rustystudio_core::instrument::{InstrumentKind, plugin_param_id};
 use rustystudio_core::message::AudioCommand;
@@ -270,7 +272,7 @@ impl AutomationLanes {
             paint_point(
                 &painter,
                 center,
-                lane.enabled,
+                lane.mode != AutomationMode::Off,
                 is_dragged || response.hovered(),
             );
             touched |= response.clicked() || is_dragged;
@@ -788,13 +790,15 @@ fn show_controls(
     let middle = rect.center().y;
     let switch = Rect::from_min_size(pos2(left, middle - 11.0), vec2(34.0, 22.0));
     let id = Id::unique("automation switch").with(target);
-    let text = if lane.enabled { "On" } else { "Off" };
+    let is_on = lane.mode != AutomationMode::Off;
+    let text = if is_on { "On" } else { "Off" };
     let hint = format!("Automation of {name} on");
-    if toggle(ui, switch, id, text, &hint, lane.enabled) {
-        edit(EditCommand::SetAutomationEnabled {
-            target,
-            enabled: !lane.enabled,
-        });
+    if toggle(ui, switch, id, text, &hint, is_on) {
+        let mode = match is_on {
+            true => AutomationMode::Off,
+            false => AutomationMode::Read,
+        };
+        edit(EditCommand::SetAutomationMode { target, mode });
     }
     let clear = Rect::from_min_size(pos2(left + 38.0, middle - 10.0), vec2(48.0, 20.0));
     let button = Button::new(RichText::new("Clear").size(11.0));
@@ -843,7 +847,7 @@ fn paint_curve(
     let mut line = vec![pos2(area.left().min(at(first).x), at(first).y)];
     line.extend(lane.points.iter().map(at));
     line.push(pos2(area.right().max(at(last).x), at(last).y));
-    let color = if lane.enabled {
+    let color = if lane.mode != AutomationMode::Off {
         colors().accent
     } else {
         colors().weak_text

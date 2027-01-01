@@ -38,7 +38,7 @@
 //! changes of tempo. The loop would do so as well, so it is ignored while recording.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -122,18 +122,16 @@ impl Loan {
     ///
     /// Runs on the audio thread: it does not allocate, lock, perform I/O or panic.
     fn apply(&mut self, state: &State, command: RtCommand) {
-        let before = state.playhead.load(Ordering::Relaxed);
+        let before = state.playhead.get();
         let was_recording = state.recording.load(Ordering::Relaxed);
         state.apply(command);
         if command == RtCommand::Stop && state.looping.load(Ordering::Relaxed) {
             let start = self.snapshot.loop_start().unwrap_or(0);
-            state.playhead.store(start, Ordering::Relaxed);
+            state.playhead.jump(start);
         }
         match (was_recording, state.recording.load(Ordering::Relaxed)) {
             (false, true) => {
-                let beat = self
-                    .snapshot
-                    .beat_at(state.playhead.load(Ordering::Relaxed));
+                let beat = self.snapshot.beat_at(state.playhead.get());
                 self.report(Recorded::Started { beat });
             }
             (true, false) => {
@@ -222,11 +220,53 @@ impl Loan {
     }
 }
 
+/// The position of playback, together with how often it has been moved somewhere else. Both are a single
+/// number, so nobody ever sees the one without the other.
+#[derive(Default)]
+struct Playhead(AtomicU64);
+
+/// The rest counts. At 48 kHz, this is enough for centuries.
+const POSITION_BITS: u32 = 48;
+
+impl Playhead {
+    const MAX: u64 = (1 << POSITION_BITS) - 1;
+
+    fn get(&self) -> usize {
+        self.read().0
+    }
+
+    /// The position, and a number that is another one after each jump. It begins again at some point.
+    fn read(&self) -> (usize, u16) {
+        let both = self.0.load(Ordering::Relaxed);
+        let position = usize::try_from(both & Self::MAX).unwrap_or(usize::MAX);
+        (position, (both >> POSITION_BITS) as u16)
+    }
+
+    /// Goes on by playing, which includes starting over with the loop.
+    fn go_on(&self, position: usize) {
+        let (_, jumps) = self.read();
+        self.write(position, jumps);
+    }
+
+    /// Goes somewhere else.
+    fn jump(&self, position: usize) {
+        let (_, jumps) = self.read();
+        self.write(position, jumps.wrapping_add(1));
+    }
+
+    /// Nobody else writes at the same time, see [`State`].
+    fn write(&self, position: usize, jumps: u16) {
+        let position = u64::try_from(position).unwrap_or(Self::MAX).min(Self::MAX);
+        let both = position | u64::from(jumps) << POSITION_BITS;
+        self.0.store(both, Ordering::Relaxed);
+    }
+}
+
 /// Playback state that outlives individual streams. Only the audio callback changes
 /// the playback fields while a stream is open, and only the engine does otherwise.
 #[derive(Default)]
 struct State {
-    playhead: AtomicUsize,
+    playhead: Playhead,
     looping: AtomicBool,
     playing: AtomicBool,
     recording: AtomicBool,
@@ -253,7 +293,7 @@ impl State {
             RtCommand::Stop => {
                 self.playing.store(false, Ordering::Relaxed);
                 self.end_recording();
-                self.playhead.store(0, Ordering::Relaxed);
+                self.playhead.jump(0);
             }
             RtCommand::Record { audio } => {
                 self.playing.store(true, Ordering::Relaxed);
@@ -267,7 +307,7 @@ impl State {
             RtCommand::Seek(sample) => {
                 let sample = usize::try_from(sample).unwrap_or(usize::MAX);
                 self.end_recording();
-                self.playhead.store(sample, Ordering::Relaxed);
+                self.playhead.jump(sample);
             }
             RtCommand::ReleaseNotes | RtCommand::SelectPlugin(_) => {}
         }
@@ -290,7 +330,7 @@ impl State {
     fn transport(&self) -> Transport {
         let recording = self.recording.load(Ordering::Relaxed);
         Transport {
-            position: self.playhead.load(Ordering::Relaxed),
+            position: self.playhead.get(),
             playing: self.playing.load(Ordering::Relaxed),
             looping: self.looping.load(Ordering::Relaxed) && !recording,
         }
@@ -310,7 +350,7 @@ impl State {
         let master = *snapshot.master();
         let plugin = selected.and_then(|place| Some((place, snapshot.plugin(place)?)));
         Telemetry {
-            position: self.playhead.load(Ordering::Relaxed),
+            position: self.playhead.get(),
             latency_ms: f32::from_bits(self.latency_ms.load(Ordering::Relaxed)),
             playing: self.playing.load(Ordering::Relaxed),
             looping: self.looping.load(Ordering::Relaxed),
@@ -586,7 +626,7 @@ impl PlaybackEngine {
     ) -> Box<dyn AudioBackend> {
         // A device being replaced may well have failed already.
         let _ = self.stop();
-        self.state.playhead.store(position, Ordering::Relaxed);
+        self.state.playhead.jump(position);
         self.state.playing.store(playing, Ordering::Relaxed);
         let old = std::mem::replace(&mut self.device, device);
         self.device_changed();
@@ -600,7 +640,13 @@ impl PlaybackEngine {
 
     /// The next sample of the arrangement to be rendered.
     pub fn position(&self) -> usize {
-        self.state.playhead.load(Ordering::Relaxed)
+        self.state.playhead.get()
+    }
+
+    /// The same together with a number that is another one after each jump of the playhead. The loop is no
+    /// jump.
+    pub fn playhead(&self) -> (usize, u16) {
+        self.state.playhead.read()
     }
 
     pub fn is_playing(&self) -> bool {
@@ -730,7 +776,7 @@ impl EngineCallback {
                 continue;
             };
             let position = snapshot.render_live(state.transport(), input, master);
-            state.playhead.store(position, Ordering::Relaxed);
+            state.playhead.go_on(position);
             state.count_recorded(frames);
             for (frame, sides) in block.chunks_mut(self.channels).zip(master.chunks(2)) {
                 peak = sides.iter().fold(peak, |peak, side| peak.max(side.abs()));

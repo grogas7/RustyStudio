@@ -29,7 +29,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use crate::arrangement::{Arrangement, Snap};
-use crate::automation::AutomationTarget;
+use crate::automation::{AutomationLane, AutomationMode, AutomationTarget};
 use crate::edit::{EditCommand, MixerEdit};
 use crate::input::{InputDeviceInfo, InputSource, InputStatus, LatencyCompensation};
 use crate::instrument::InstrumentKind;
@@ -248,6 +248,9 @@ pub enum AudioCommand {
     },
     /// The user lets go of it.
     ReleaseControl,
+    /// What happens when the user moves the control of a parameter that has no automation yet. If the mode is one
+    /// that writes, a lane with that mode is created while playing. It is no part of the project.
+    SetAutomationMode(AutomationMode),
     /// Opens the own window of a plugin, or brings it to the front.
     OpenPluginEditor {
         place: PluginPlace,
@@ -339,6 +342,7 @@ impl AudioCommand {
             | Self::ScanPlugins
             | Self::TouchControl { .. }
             | Self::ReleaseControl
+            | Self::SetAutomationMode(_)
             | Self::OpenPluginEditor { .. }
             | Self::ClosePluginEditor { .. }
             | Self::KeepEditorsInFront(_)
@@ -443,6 +447,7 @@ impl AudioCommand {
             | Self::ScanPlugins
             | Self::TouchControl { .. }
             | Self::ReleaseControl
+            | Self::SetAutomationMode(_)
             | Self::OpenPluginEditor { .. }
             | Self::ClosePluginEditor { .. }
             | Self::KeepEditorsInFront(_)
@@ -777,6 +782,9 @@ pub enum AudioEvent {
     InputDevicesListed(Vec<InputDeviceInfo>),
     /// The arrangement as it is now. Sent after every change.
     ArrangementChanged(Arrangement),
+    /// The lanes that are being written at the moment, as they are so far. They only become a part of the
+    /// arrangement when that ends. Sent regularly in the meantime, and without any lanes at the end.
+    AutomationWritten(Vec<AutomationLane>),
     /// Whether there is something to undo and to redo. Sent when that changes.
     HistoryChanged { can_undo: bool, can_redo: bool },
     /// The names of all MIDI inputs, and of the one that is open. Sent when either changes.

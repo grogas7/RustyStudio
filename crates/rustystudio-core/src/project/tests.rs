@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use super::*;
 use crate::arrangement::{Snap, SnapGrid, TimeSelection};
-use crate::automation::{AutomationLane, AutomationPoint, AutomationTarget};
+use crate::automation::{AutomationLane, AutomationMode, AutomationPoint, AutomationTarget};
 use crate::files::tests::TestFolder;
 use crate::input::InputSource;
 use crate::instrument::synth::CUTOFF;
@@ -117,12 +117,12 @@ fn arrangement(audio: PathBuf) -> Arrangement {
         AutomationLane {
             target: AutomationTarget::MasterGain,
             points: vec![point(0.0, -6.0), point(2.0, 0.1)],
-            enabled: true,
+            mode: AutomationMode::Read,
         },
         AutomationLane {
             target: AutomationTarget::param(StripId::Bus(2), 7),
             points: vec![point(1.0, 12_345.678)],
-            enabled: false,
+            mode: AutomationMode::Off,
         },
         AutomationLane {
             target: AutomationTarget::InstrumentParam {
@@ -130,7 +130,7 @@ fn arrangement(audio: PathBuf) -> Arrangement {
                 param_id: CUTOFF,
             },
             points: vec![point(0.0, 200.0), point(8.0, 12_000.0)],
-            enabled: true,
+            mode: AutomationMode::Latch,
         },
     ];
     arrangement.unused_clip_id = 7;

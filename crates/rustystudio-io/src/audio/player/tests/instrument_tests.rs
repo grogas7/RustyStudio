@@ -330,9 +330,9 @@ fn parameters_follow_automation_and_return() {
         .unwrap();
     fixture.run_to(6.0);
     assert!((last(&mut fixture) - level(0.75)).abs() < 0.02);
-    fixture.edit(EditCommand::SetAutomationEnabled {
+    fixture.edit(EditCommand::SetAutomationMode {
         target: target(1),
-        enabled: false,
+        mode: AutomationMode::Off,
     });
     fixture.settle();
     assert_near(last(&mut fixture), level(0.125));
@@ -373,9 +373,9 @@ fn instruments_come_back_with_the_project() {
             .unwrap();
         fixture.edit(point(target(place), 6.0, 1.0));
         fixture.edit(point(target(place), 6.5, 0.0));
-        fixture.edit(EditCommand::SetAutomationEnabled {
+        fixture.edit(EditCommand::SetAutomationMode {
             target: target(place),
-            enabled: false,
+            mode: AutomationMode::Off,
         });
         fixture.settle();
         let file = save(&mut fixture, &folder);

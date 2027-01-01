@@ -7,6 +7,7 @@ mod input;
 mod leaving;
 mod project;
 mod recording;
+mod writing;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -40,6 +41,7 @@ use input::AudioInput;
 use leaving::Leaving;
 use project::{OpenProject, initial_arrangement};
 use recording::Take;
+use writing::Writing;
 
 const INITIAL_TRACKS: u64 = 4;
 
@@ -70,6 +72,7 @@ pub struct Player {
     history: UndoStack,
     /// The control that the user holds right now.
     touch: Option<Touch>,
+    writing: Writing,
     /// The audio of every imported file that is still in use somewhere.
     samples: ClipSamples,
     /// Tells whether the audio with the same ID is still in use: every clip has a reference
@@ -192,6 +195,7 @@ impl Player {
             arrangement: initial_arrangement(&Preferences::default()),
             history: UndoStack::default(),
             touch: None,
+            writing: Writing::default(),
             samples: ClipSamples::new(),
             users: HashMap::new(),
             plugins: BTreeMap::new(),
@@ -578,6 +582,7 @@ impl Player {
     /// regularly. Returns the places whose [`plugin_status`](Self::plugin_status) may
     /// have changed.
     pub fn update(&mut self) -> Vec<PluginPlace> {
+        self.update_writing();
         self.sync();
         self.update_input();
         // Usually there is nothing left to do, unless a queue was full.
@@ -654,6 +659,7 @@ impl Player {
         self.update_instruments(sample_rate);
         self.remember_manual_params();
         let arrangement = self.leaving.with_what_fades(&self.arrangement);
+        let arrangement = self.without_written(arrangement);
         let mut snapshot = ArrangementSnapshot::new(&arrangement, &self.samples, sample_rate)?;
         for (track_id, instance) in self.leaving.instruments() {
             snapshot.set_instrument(track_id, instance, None, true);
@@ -985,10 +991,12 @@ mod tests {
     mod recording_tests;
     mod sampler_tests;
     mod undo_tests;
+    mod writing_tests;
 
     use super::StripId::{Bus as OnBus, Track as OnTrack};
     use super::*;
     use crate::audio::input::{InputBackend, InputCallback};
+    use rustystudio_core::automation::AutomationMode;
     use rustystudio_core::edit::{Clipboard, EditError, MixerEdit};
     use rustystudio_core::input::InputSource;
     use rustystudio_core::input::{InputDeviceInfo, LatencyCompensation};
@@ -2658,9 +2666,9 @@ mod tests {
         assert!((change(&mut fixture, &mut reference) - half).abs() < 0.1);
         fixture.player.set_instrument_param(1, GAIN, 0.2).unwrap();
         assert!((change(&mut fixture, &mut reference) - half).abs() < 0.1);
-        fixture.edit(EditCommand::SetAutomationEnabled {
+        fixture.edit(EditCommand::SetAutomationMode {
             target: param(1, GAIN),
-            enabled: false,
+            mode: AutomationMode::Off,
         });
         assert!((change(&mut fixture, &mut reference) - 2.0 * half).abs() < 0.1);
         let params = fixture.player.arrangement().tracks[0].instrument_params;

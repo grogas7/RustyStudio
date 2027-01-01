@@ -1,6 +1,6 @@
 use super::*;
 use crate::arrangement::{TimeSelection, samples_to_beats};
-use crate::automation::AutomationTarget;
+use crate::automation::{AutomationMode, AutomationTarget};
 use crate::edit::EditCommand;
 use crate::master::LIMITER_CEILING;
 use crate::undo::UndoStack;
@@ -642,7 +642,14 @@ fn the_manual_value_returns_when_playback_stops() {
     next(&mut mixer, &input);
     assert_all_near(block(&mut mixer, 8, true), [0.1; 4]);
     // Turning the lane off does, and so would removing it. Again without a jump.
-    let enable = |enabled| EditCommand::SetAutomationEnabled { target, enabled };
+    let enable = |on| EditCommand::SetAutomationMode {
+        target,
+        mode: if on {
+            AutomationMode::Read
+        } else {
+            AutomationMode::Off
+        },
+    };
     enable(false).apply(&mut input.0).unwrap();
     next(&mut mixer, &input);
     let faded = [0.275, 0.45, 0.625, 0.8];

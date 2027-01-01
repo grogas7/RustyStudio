@@ -14,7 +14,7 @@ use assert_no_alloc::{AllocDisabler, assert_no_alloc};
 use rustystudio_core::arrangement::{
     Arrangement, Clip, DEFAULT_BPM, TimeSelection, samples_to_beats,
 };
-use rustystudio_core::automation::AutomationTarget;
+use rustystudio_core::automation::{AutomationMode, AutomationTarget};
 use rustystudio_core::edit::{Clipboard, EditCommand};
 use rustystudio_core::input::InputSource;
 use rustystudio_core::instrument::{
@@ -47,6 +47,15 @@ const TRACKS: u64 = 6;
 
 /// Clips of 0.25 that overlap in several ways on every track but the last, which is empty.
 /// Tracks are panned hard left, so that they are played at full level there.
+/// The mode of a lane that is on or off.
+fn read_if(on: bool) -> AutomationMode {
+    if on {
+        AutomationMode::Read
+    } else {
+        AutomationMode::Off
+    }
+}
+
 fn arrangement() -> (Arrangement, ClipSamples) {
     let mut arrangement = Arrangement::default();
     let mut samples = ClipSamples::new();
@@ -586,7 +595,10 @@ fn automation_does_not_allocate() {
     let [lowest, highest] = [f64::min, f64::max].map(|f| values.iter().copied().reduce(f).unwrap());
     assert!(lowest < 0.6 && highest > 1.9, "{lowest} to {highest}");
 
-    let enable = |target, enabled| EditCommand::SetAutomationEnabled { target, enabled };
+    let enable = |target, on| EditCommand::SetAutomationMode {
+        target,
+        mode: read_if(on),
+    };
     for call in 0..CALLS {
         let (target, ..) = targets[call % targets.len()];
         let command = match call % 4 {
@@ -1043,9 +1055,9 @@ fn the_synthesizer_with_automation_does_not_allocate() {
         }
         control.send(&params.into());
         if call % 5 == 0 {
-            let switch = EditCommand::SetAutomationEnabled {
+            let switch = EditCommand::SetAutomationMode {
                 target: target(synth::CUTOFF),
-                enabled: call % 10 != 0,
+                mode: read_if(call % 10 != 0),
             };
             switch.apply(&mut input.0).unwrap();
             engine.set_snapshot(snapshot(&input, None, None));
@@ -1165,9 +1177,9 @@ fn the_sampler_with_automation_does_not_allocate() {
         }
         control.send(&settings);
         if call % 5 == 0 {
-            let switch = EditCommand::SetAutomationEnabled {
+            let switch = EditCommand::SetAutomationMode {
                 target: target(sampler::RELEASE),
-                enabled: call % 10 != 0,
+                mode: read_if(call % 10 != 0),
             };
             switch.apply(&mut input.0).unwrap();
             // The notes go on with the same sample.
@@ -1318,9 +1330,9 @@ fn play_instrument_plugin(mut slot: PluginSlot, instrument: Box<PluginProcessor>
         if call % 10 == 5 {
             // Nothing but values. The notes go on, so there is no moment of silence.
             input.0.tracks[0].set_pan(if call % 20 == 5 { -0.5 } else { -0.4 });
-            let switch = EditCommand::SetAutomationEnabled {
+            let switch = EditCommand::SetAutomationMode {
                 target: target(level),
-                enabled: call % 20 == 5,
+                mode: read_if(call % 20 == 5),
             };
             switch.apply(&mut input.0).unwrap();
             engine.set_snapshot(snapshot(&input, None, None));

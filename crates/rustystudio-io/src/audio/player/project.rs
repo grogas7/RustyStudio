@@ -173,6 +173,9 @@ impl Player {
 
     /// Saves the project to a file, which is the one of the project from now on.
     pub fn save_project(&mut self, path: &Path) -> Result<(), AudioError> {
+        // Automation that is being written is a part of it as far as it has got.
+        self.update_writing();
+        self.finish_passes();
         let project = self.capture();
         project.save(path)?;
         self.project.forget_copy();
@@ -195,10 +198,10 @@ impl Player {
     /// Saves a copy if it is time for that. The time begins with the first change after the last
     /// copy, so nothing happens as long as there are no changes. To be called regularly.
     ///
-    /// A recording is not interrupted, neither by the work nor by plugins that are silent for a moment.
-    /// The copy is made afterwards.
+    /// A recording is not interrupted, neither by the work nor by plugins that are silent for a moment, and
+    /// automation that is being written is not divided into several steps. The copy is made afterwards.
     pub fn autosave_if_due(&mut self) -> Result<(), AudioError> {
-        if self.is_recording() {
+        if self.is_recording() || self.is_writing() {
             return Ok(());
         }
         let project = &mut self.project;
@@ -329,6 +332,7 @@ impl Player {
         // The loop of this project does not matter to the next one.
         let _ = self.engine.send(RtCommand::Seek(0));
         self.touch = None;
+        self.writing.reset();
         self.history.clear();
         self.arrangement = Arrangement::default();
         let plugins = std::mem::take(&mut self.plugins).into_values();

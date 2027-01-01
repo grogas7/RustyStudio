@@ -17,7 +17,9 @@
 //!
 //! While the user holds a fader or a slider, every movement changes the arrangement and is heard, but none
 //! of them is a step of the history. All of them together become one when the user lets go. Whatever needs
-//! the history before that, such as undoing or another edit, makes a step of what has happened so far.
+//! the history before that, such as undoing or another edit, makes a step of what has happened so far. If
+//! automation is being written in the meantime, all of that is a part of the same step, see
+//! [`writing`](super::writing).
 //!
 //! # The audio thread
 //!
@@ -53,6 +55,8 @@ pub(super) struct Touch {
     target: AutomationTarget,
     /// What undoes everything that the user has done with it. `None` as long as that is nothing.
     before: Option<EditCommand>,
+    /// Whether the user has moved it. Only then does it count for automation.
+    has_moved: bool,
 }
 
 /// A plugin that was shut down although undoing can bring it back.
@@ -74,11 +78,13 @@ impl Player {
     /// Carries out a command and makes it a step that can be undone, unless it is a part of a longer
     /// movement.
     pub fn edit(&mut self, command: &EditCommand) -> Result<(), AudioError> {
-        let target = self.target_of(command);
-        if self.touch.as_ref().map(|touch| touch.target) == target && target.is_some() {
-            return self.drag(command);
+        if let Some(target) = self.target_of(command)
+            && (self.touched_target() == Some(target) || self.is_written_by(target))
+        {
+            return self.drag(target, command);
         }
         self.settle();
+        self.make_way_for(command);
         self.transition(is_only_about_params(command), |player| {
             player.history.push(command, &mut player.arrangement)?;
             if let Err(error) = player.check_clips(&player.arrangement.clips) {
@@ -99,6 +105,16 @@ impl Player {
                 let place = self.arrangement.place_of(*plugin)?;
                 self.param_target(place, *param_id)
             }
+            // Turning a send on or off is not about its level.
+            EditCommand::Mixer(MixerEdit::SetSend {
+                track_id,
+                bus_id,
+                enabled,
+                ..
+            }) => {
+                let send = self.arrangement.track(*track_id)?.send(*bus_id)?;
+                command.target().filter(|_| send.enabled == *enabled)
+            }
             _ => command.target(),
         }
     }
@@ -107,33 +123,70 @@ impl Player {
     /// step was about.
     pub fn touch(&mut self, target: AutomationTarget, again: bool) {
         self.release();
+        self.begin_movement();
         // Only these have a target, apart from parameters of plugins, which no double click resets.
         let is_same = |command: &EditCommand| command.target() == Some(target);
         let before = match again {
             true => self.history.take_last(is_same),
             false => None,
         };
-        self.touch = Some(Touch { target, before });
+        self.touch = Some(Touch {
+            target,
+            before,
+            has_moved: false,
+        });
     }
 
     /// The user lets go of the control, so what has happened to the parameter becomes a step.
     pub fn release(&mut self) {
+        // Up to here, it may have been written.
+        self.update_writing();
         self.settle();
         self.touch = None;
+        self.update_writing();
     }
 
-    /// Carries out a command that is a part of a longer movement.
-    fn drag(&mut self, command: &EditCommand) -> Result<(), AudioError> {
+    fn touched_target(&self) -> Option<AutomationTarget> {
+        self.touch.as_ref().map(|touch| touch.target)
+    }
+
+    /// The parameter that the user holds the control of, once it was moved.
+    pub(super) fn moved_target(&self) -> Option<AutomationTarget> {
+        let touch = self.touch.as_ref().filter(|touch| touch.has_moved);
+        touch.map(|touch| touch.target)
+    }
+
+    /// Nothing counts as moved until the user moves it again.
+    pub(super) fn forget_movement(&mut self) {
+        if let Some(touch) = &mut self.touch {
+            touch.has_moved = false;
+        }
+    }
+
+    /// Hands over what undoes the movement of a control so far, because it becomes a part of something else.
+    pub(super) fn take_movement(&mut self, target: AutomationTarget) -> Option<EditCommand> {
+        let touch = self.touch.as_mut();
+        touch.filter(|touch| touch.target == target)?.before.take()
+    }
+
+    /// Carries out a command that is a part of a longer movement, or of automation that is being written.
+    fn drag(&mut self, target: AutomationTarget, command: &EditCommand) -> Result<(), AudioError> {
+        self.update_writing();
         let inverse = command.inverse(&self.arrangement)?;
-        if inverse == *command {
-            return Ok(());
+        if let Some(touch) = self.touch.as_mut().filter(|touch| touch.target == target) {
+            touch.has_moved = true;
         }
         self.transition(is_only_about_params(command), |player| {
             Ok(command.apply(&mut player.arrangement)?)
         })?;
         self.send_params(&command.plugin_params())?;
-        if let Some(touch) = &mut self.touch {
-            goes_on(touch.before.get_or_insert(inverse), command);
+        let Some(inverse) = self.write_change(target, command, inverse) else {
+            return Ok(());
+        };
+        match self.touch.as_mut().filter(|touch| touch.target == target) {
+            Some(touch) => goes_on(touch.before.get_or_insert(inverse), command),
+            // It could not be written after all.
+            None => self.history.push_done(inverse, &self.arrangement)?,
         }
         Ok(())
     }
@@ -168,6 +221,7 @@ impl Player {
 
     /// Takes back the last edit, if there is one.
     pub fn undo(&mut self) -> Result<(), AudioError> {
+        self.stop_writing();
         self.settle();
         let Some(command) = self.history.next_undo() else {
             return Ok(());
@@ -186,6 +240,7 @@ impl Player {
 
     /// Repeats the edit that was undone last, if there is one.
     pub fn redo(&mut self) -> Result<(), AudioError> {
+        self.stop_writing();
         self.settle();
         let Some(command) = self.history.next_redo() else {
             return Ok(());
@@ -205,7 +260,7 @@ impl Player {
     /// Whether there is something to undo and to redo.
     pub fn history(&self) -> (bool, bool) {
         let touch = self.touch.as_ref();
-        if touch.is_some_and(|touch| touch.before.is_some()) {
+        if self.is_writing() || touch.is_some_and(|touch| touch.before.is_some()) {
             return (true, false);
         }
         (self.history.can_undo(), self.history.can_redo())
@@ -393,7 +448,7 @@ impl Player {
     }
 
     /// Shuts the plugins down that cannot come back any more.
-    fn forget_plugins(&mut self) {
+    pub(super) fn forget_plugins(&mut self) {
         if self.parked.is_empty() && self.put_away.is_empty() {
             return;
         }
@@ -494,7 +549,10 @@ impl Player {
     }
 
     /// The plugin and the ID of its parameter that automation is about, if it is about one.
-    fn automated_param(&mut self, target: AutomationTarget) -> Option<(PluginPlace, u32)> {
+    pub(super) fn automated_param(
+        &mut self,
+        target: AutomationTarget,
+    ) -> Option<(PluginPlace, u32)> {
         if let Some((track_id, index)) = target.instrument_plugin_param() {
             let place = StripId::Instrument(track_id).into();
             let id = self.param_ids(place)?.get(index).copied();
@@ -536,7 +594,7 @@ impl Player {
 
     /// The value of a parameter that the user has set. A plugin may take a moment to get to know it, and does
     /// not know it at all while the parameter follows automation.
-    fn param_value(&mut self, place: PluginPlace, param_id: u32) -> Option<f64> {
+    pub(super) fn param_value(&mut self, place: PluginPlace, param_id: u32) -> Option<f64> {
         let target = self.param_target(place, param_id)?;
         if let Some(manual) = self.manual_params.get(&target) {
             return Some(*manual);
@@ -819,7 +877,7 @@ impl Player {
 
 /// Adds another movement to what a command undoes. Only the values of plugins are not in the arrangement, so
 /// the command has to know what the last one is.
-fn goes_on(before: &mut EditCommand, movement: &EditCommand) {
+pub(super) fn goes_on(before: &mut EditCommand, movement: &EditCommand) {
     if let (
         EditCommand::Mixer(MixerEdit::SetPluginParam { from, .. }),
         EditCommand::Mixer(MixerEdit::SetPluginParam { to, .. }),

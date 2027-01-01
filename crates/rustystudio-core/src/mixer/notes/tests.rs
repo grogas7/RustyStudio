@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use super::*;
 use crate::arrangement::{Clip, TimeSelection, Track};
-use crate::automation::AutomationTarget;
+use crate::automation::{AutomationMode, AutomationTarget};
 use crate::edit::EditCommand;
 use crate::input::InputSource;
 use crate::instrument::synth::{CUTOFF, GAIN, Synth, WAVEFORM};
@@ -481,9 +481,9 @@ fn parameter_changes_leave_notes_alone() {
         },
         point(cutoff, 500.0),
         point(waveform, 2.0),
-        EditCommand::SetAutomationEnabled {
+        EditCommand::SetAutomationMode {
             target: waveform,
-            enabled: false,
+            mode: AutomationMode::Off,
         },
         EditCommand::ClearAutomationLane { target: cutoff },
     ] {
@@ -830,9 +830,9 @@ fn the_parameters_of_an_instrument_can_be_automated() {
     assert_eq!((player.held(), player.synth().count()), (vec![60], 1));
 
     // The value that the user has set returns with the end of the lane, and the note goes on.
-    let off = EditCommand::SetAutomationEnabled {
+    let off = EditCommand::SetAutomationMode {
         target,
-        enabled: false,
+        mode: AutomationMode::Off,
     };
     off.apply(&mut arrangement).unwrap();
     player.swap(&arrangement);

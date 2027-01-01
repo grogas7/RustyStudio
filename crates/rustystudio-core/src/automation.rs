@@ -5,18 +5,22 @@
 //! [`Arrangement`], are edited with [`EditCommand`](crate::edit::EditCommand)s, and are
 //! evaluated by the [`mixer`](crate::mixer) while it renders.
 //!
-//! # Only for reading
-//!
-//! In 0.1, automation is drawn by hand and then only read during playback. Recording the
-//! movements of a fader or knob as automation, which other programs call "write", "touch" or
-//! "latch", is out of scope.
-//!
 //! # Automation and manual values
 //!
-//! While playing, an enabled lane with at least one point replaces the value that the user has
+//! While playing, a lane with at least one point replaces the value that the user has
 //! set by hand. Moving the fader then only changes what comes back later. As soon as playback
 //! stops, or the lane is turned off or removed, the value set by hand applies again. Mute and
 //! solo are not affected: a silent track stays silent.
+//!
+//! # Writing
+//!
+//! Automation can be drawn, or recorded while playing by moving the control of the parameter. The
+//! [`AutomationMode`] of a lane decides when that happens. In the meantime, the parameter has the value that
+//! is being written, which is the one set by hand, and the lane does not have a say. The control thread
+//! writes, see [`write`]. The audio thread only ever reads lanes, and does not get those that are being
+//! written.
+
+pub mod write;
 
 use std::fmt;
 
@@ -204,13 +208,86 @@ pub struct AutomationPoint {
     pub value: f64,
 }
 
+/// What happens to a lane while playing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash, Serialize, Deserialize)]
+pub enum AutomationMode {
+    /// Nothing. The value set by hand applies.
+    Off,
+    /// The parameter follows it.
+    #[default]
+    Read,
+    /// The same, but it is written while the user drags the control of the parameter.
+    Touch,
+    /// It is written from the moment on at which the user moves the control for the first time.
+    Latch,
+    /// It is written all the time, whether anybody moves the control or not.
+    Write,
+}
+
+impl AutomationMode {
+    /// In the order to offer them.
+    pub const ALL: [Self; 5] = [Self::Off, Self::Read, Self::Touch, Self::Latch, Self::Write];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Read => "Read",
+            Self::Touch => "Touch",
+            Self::Latch => "Latch",
+            Self::Write => "Write",
+        }
+    }
+
+    /// Whether moving the control while playing writes to the lane.
+    pub fn writes(self) -> bool {
+        matches!(self, Self::Touch | Self::Latch | Self::Write)
+    }
+}
+
 /// The automation of one parameter.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(from = "SavedLane", into = "SavedLane")]
 pub struct AutomationLane {
     pub target: AutomationTarget,
     /// In the order of their beats. Two can be at the same beat, which makes the value jump.
     pub points: Vec<AutomationPoint>,
-    pub enabled: bool,
+    pub mode: AutomationMode,
+}
+
+/// A lane in a project file. Until version 0.7, it could only be on or off. The same is written for those
+/// two modes, and older versions read all others as being on, which comes closest.
+#[derive(Serialize, Deserialize)]
+#[serde(rename = "AutomationLane")]
+struct SavedLane {
+    target: AutomationTarget,
+    points: Vec<AutomationPoint>,
+    enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mode: Option<AutomationMode>,
+}
+
+impl From<SavedLane> for AutomationLane {
+    fn from(saved: SavedLane) -> Self {
+        Self {
+            target: saved.target,
+            points: saved.points,
+            mode: match (saved.enabled, saved.mode) {
+                (false, _) => AutomationMode::Off,
+                (true, mode) => mode.unwrap_or_default(),
+            },
+        }
+    }
+}
+
+impl From<AutomationLane> for SavedLane {
+    fn from(lane: AutomationLane) -> Self {
+        Self {
+            target: lane.target,
+            points: lane.points,
+            enabled: lane.mode != AutomationMode::Off,
+            mode: Some(lane.mode).filter(|mode| mode.writes()),
+        }
+    }
 }
 
 impl AutomationLane {
@@ -218,13 +295,13 @@ impl AutomationLane {
         Self {
             target,
             points: Vec::new(),
-            enabled: true,
+            mode: AutomationMode::default(),
         }
     }
 
-    /// Whether it changes anything.
+    /// Whether the parameter follows it while playing, unless it is being written.
     pub fn is_active(&self) -> bool {
-        self.enabled && !self.points.is_empty()
+        self.mode != AutomationMode::Off && !self.points.is_empty()
     }
 
     /// The value at a beat, on a straight line between the points around it. For parameters with a
@@ -479,7 +556,7 @@ mod tests {
                     value: *value,
                 })
                 .collect(),
-            enabled: true,
+            mode: AutomationMode::Read,
         }
     }
 
@@ -686,9 +763,9 @@ mod tests {
                 &[(0.0, 1.0), (4.0, -6.0)],
             ),
             (
-                EditCommand::SetAutomationEnabled {
+                EditCommand::SetAutomationMode {
                     target,
-                    enabled: false,
+                    mode: AutomationMode::Off,
                 },
                 &[(0.0, 1.0), (4.0, -6.0)],
             ),
@@ -736,7 +813,7 @@ mod tests {
         assert!(arrangement.lane(target).is_none());
         history.undo(&mut arrangement).unwrap();
         assert_eq!(arrangement, before);
-        assert!(!arrangement.lane(target).unwrap().enabled);
+        assert_eq!(arrangement.lane(target).unwrap().mode, AutomationMode::Off);
     }
 
     #[test]
@@ -751,9 +828,9 @@ mod tests {
                 beat: 1.0,
                 value: -3.0,
             },
-            EditCommand::SetAutomationEnabled {
+            EditCommand::SetAutomationMode {
                 target: MasterGain,
-                enabled: true,
+                mode: AutomationMode::Read,
             },
         ] {
             history.push(&command, &mut arrangement).unwrap();
@@ -777,9 +854,9 @@ mod tests {
         for command in [
             EditCommand::DeleteAutomationPoint { target, index },
             EditCommand::ClearAutomationLane { target },
-            EditCommand::SetAutomationEnabled {
+            EditCommand::SetAutomationMode {
                 target,
-                enabled: false,
+                mode: AutomationMode::Read,
             },
         ] {
             check(command, AutomationError::LaneNotFound);
@@ -842,6 +919,87 @@ mod tests {
         assert_eq!(arrangement, full);
         arrangement.remove_automation(|target| target == TrackPan(2));
         assert_eq!(history.undo(&mut arrangement), Ok(true));
+    }
+
+    /// A lane that is there to be written can be empty, but one that is only read makes no sense then.
+    #[test]
+    fn modes_can_be_chosen_before_there_is_a_curve() {
+        use AutomationMode::{Latch, Off, Read, Touch};
+        let mut arrangement = arrangement();
+        let mut history = UndoStack::default();
+        let target = TrackGain(1);
+        let set = |mode| EditCommand::SetAutomationMode { target, mode };
+        let delete = EditCommand::DeleteAutomationPoint { target, index: 0 };
+        let steps = [
+            (set(Touch), Some((Touch, 0))),
+            (set(Latch), Some((Latch, 0))),
+            (add(target, 1.0, 0.0), Some((Latch, 1))),
+            (delete.clone(), Some((Latch, 0))),
+            (set(Read), None),
+            (set(Off), Some((Off, 0))),
+            (add(target, 1.0, 0.0), Some((Off, 1))),
+            (set(Read), Some((Read, 1))),
+            (delete, None),
+        ];
+        let state = |arrangement: &Arrangement| {
+            let lane = arrangement.lane(target);
+            assert_eq!(
+                lane.is_some_and(AutomationLane::is_active),
+                lane.is_some_and(|lane| lane.mode != Off && !lane.points.is_empty())
+            );
+            lane.map(|lane| (lane.mode, lane.points.len()))
+        };
+        for (command, expected) in &steps {
+            history.push(command, &mut arrangement).unwrap();
+            assert_eq!(state(&arrangement), *expected, "{command:?}");
+        }
+        for (_, expected) in steps.iter().rev().skip(1) {
+            history.undo(&mut arrangement).unwrap();
+            assert_eq!(state(&arrangement), *expected);
+        }
+        history.undo(&mut arrangement).unwrap();
+        assert_eq!(state(&arrangement), None);
+        for (_, expected) in &steps {
+            history.redo(&mut arrangement).unwrap();
+            assert_eq!(state(&arrangement), *expected);
+        }
+    }
+
+    /// Files from before there were modes are read like before, and older versions of the program can read
+    /// what is written now.
+    #[test]
+    fn modes_are_saved_so_that_older_versions_understand() {
+        #[derive(Deserialize)]
+        struct Old {
+            target: AutomationTarget,
+            points: Vec<AutomationPoint>,
+            enabled: bool,
+        }
+        let saved = |mode| {
+            let lane = AutomationLane {
+                mode,
+                ..lane(MasterGain, &[(1.0, -3.0)])
+            };
+            let text = ron::to_string(&lane).unwrap();
+            let loaded: AutomationLane = ron::from_str(&text).unwrap();
+            assert_eq!(loaded, lane);
+            // What version 0.7 knows of it.
+            let old: Old = ron::from_str(&text).unwrap();
+            assert_eq!(old.target, MasterGain);
+            assert_eq!(old.points, lane.points);
+            assert_eq!(old.enabled, mode != AutomationMode::Off);
+            text
+        };
+        let rest = "(target:MasterGain,points:[(beat:1.0,value:-3.0)],enabled:";
+        for (mode, text) in [
+            (AutomationMode::Off, "false)"),
+            (AutomationMode::Read, "true)"),
+            (AutomationMode::Touch, "true,mode:Some(Touch))"),
+            (AutomationMode::Latch, "true,mode:Some(Latch))"),
+            (AutomationMode::Write, "true,mode:Some(Write))"),
+        ] {
+            assert_eq!(saved(mode), format!("{rest}{text}"));
+        }
     }
 
     /// Also if it is gone without the history knowing about it, such as a plugin that cannot be loaded.
