@@ -564,7 +564,7 @@ Not in scope: migrating anything from TrackRust, see above. An update from Track
 
 0.7 — Welcome page and colour schemes (M11)
 
-Status: finished on 2027-01-01, not released yet.
+Status: released on 2027-01-01 with the tag v0.7.0 (commit bd6956e), see https://github.com/grogas7/RustyStudio/releases/tag/v0.7.0. Windows only; macOS packaging still pending runner availability.
 
 Depends on: 0.6
 
@@ -580,7 +580,7 @@ Scope:
 
 - All colours are derived from a few values: hue, saturation, background, highlights, vividness and two accents. 16 colours for tracks follow from them as well, and can be changed one by one.
 
-- An editor with the controls of Waveform, which changes the whole window at once. Four schemes come with the program.
+- An editor for a colour scheme of one's own, with the controls of Waveform, which changes the whole window at once. Four schemes come with the program.
 
 - The scheme is in the settings and is applied before the first frame. It can be saved to a file and loaded again.
 
