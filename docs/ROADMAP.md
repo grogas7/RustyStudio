@@ -606,11 +606,11 @@ Recorded milestone by milestone. docs/KNOWN\_ISSUES.md has the same for users, b
 
 As of M1, all in the opt-in ASIO backend:
 
-- Locks in cpal: cpal's ASIO path takes two brief locks per audio callback. RustyStudio's own callback code takes none.
+- Locks in cpal: cpal's ASIO path takes two brief locks per audio callback, and a third one since the driver's input is used as well. RustyStudio's own callback code takes none.
 
 - Driver reset requests: ASIO4ALL's reset requests are ignored. Changes made in the driver's control panel during playback may need a restart to take effect.
 
-- 48 kHz WAV files: on the development machine ASIO4ALL is configured at 44.1 kHz and there is no resampling yet, so 48 kHz files cannot be imported while ASIO is in use. Only a file given on the command line falls back to WASAPI.
+- 48 kHz WAV files: on the development machine ASIO4ALL is configured at 44.1 kHz and there is no resampling yet, so 48 kHz files cannot be imported while ASIO is in use. After 0.6.0, the sample rate of the driver can be chosen instead, and a file given on the command line decides about it.
 
 As of M3a, in plugin hosting:
 
@@ -628,7 +628,7 @@ As of M3b, in VST3 hosting and editor windows:
 
 As of M4a, in arrangement and mixing:
 
-- The audio device sample rate cannot be changed while clips are loaded; 48 kHz WAV import is blocked while ASIO runs at 44.1 kHz.
+- The audio device sample rate cannot be changed while clips are loaded; 48 kHz WAV import is blocked while ASIO runs at 44.1 kHz. Without clips, the sample rate of an ASIO driver can be chosen after 0.6.0.
 
 As of M4b, in clip editing:
 
@@ -792,7 +792,7 @@ As of M9a, in audio input:
 
 - The input has to run at the sample rate of the output. Otherwise it is refused, with a message.
 
-- The input is always a WASAPI device in shared mode on Windows, also with ASIO as the output. The inputs of ASIO drivers are not used.
+- With WASAPI, the input is a device of its own in shared mode. With ASIO, it is that of the driver that plays, with the same sample rate and buffer size (after 0.6.0). Both streams are opened and closed together.
 
 - There is one input for all tracks, and all of its channels are averaged to a single one.
 

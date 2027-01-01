@@ -124,6 +124,7 @@ fn run_window(path: Option<PathBuf>, notice: Option<String>) -> Result<(), Rusty
         backend: settings.audio_backend.clone(),
         output: settings.output_device.clone(),
         buffer_frames: settings.buffer_frames,
+        sample_rate: settings.sample_rate,
         midi_input: settings.midi_input.clone(),
         audio_input: settings.input_device.clone(),
         preferences: settings.preferences(),

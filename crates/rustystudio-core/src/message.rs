@@ -55,6 +55,9 @@ pub enum AudioCommand {
     /// Moves the playhead to a frame of the source.
     Seek(u64),
     SetBufferSize(u32),
+    /// Lets the driver of the output run at another sample rate, one of [`DeviceInfo::sample_rates`]. Its
+    /// input follows, if it has one.
+    SetSampleRate(u32),
     /// Opens a MIDI input by its name, in place of the one that is open. `None` only closes that.
     SetMidiInputPort {
         port: Option<String>,
@@ -315,6 +318,7 @@ impl AudioCommand {
             | Self::SetLoop(_)
             | Self::Seek(_)
             | Self::SetBufferSize(_)
+            | Self::SetSampleRate(_)
             | Self::SetMidiInputPort { .. }
             | Self::SetBackend(_)
             | Self::SetOutputDevice { .. }
@@ -351,6 +355,7 @@ impl AudioCommand {
             // Needs an armed track.
             Self::StartRecord => None,
             Self::SetBufferSize(_)
+            | Self::SetSampleRate(_)
             | Self::SetBackend(_)
             | Self::SetOutputDevice { .. }
             | Self::ListOutputDevices
@@ -737,7 +742,7 @@ pub enum AudioEvent {
 }
 
 /// A description of the output device and how it is currently configured.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DeviceInfo {
     pub name: String,
     pub sample_rate: u32,
@@ -746,6 +751,13 @@ pub struct DeviceInfo {
     /// has been started.
     pub buffer_size: u32,
     pub backend_name: String,
+    /// The sample rates that can be chosen with [`AudioCommand::SetSampleRate`]. Empty if the rate is a matter
+    /// of the system.
+    pub sample_rates: Vec<u32>,
+    /// How many input channels the driver of the output has, if the audio input has to come from the same
+    /// driver. Then there is nothing to choose, and both share one sample rate and buffer size. `None` if
+    /// inputs are devices of their own.
+    pub driver_inputs: Option<u16>,
 }
 
 pub type CommandSender = crossbeam_channel::Sender<AudioCommand>;
@@ -875,6 +887,7 @@ mod tests {
             AudioCommand::SetLoop(true),
             AudioCommand::Seek(48_000),
             AudioCommand::SetBufferSize(256),
+            AudioCommand::SetSampleRate(48_000),
             AudioCommand::Edit(EditCommand::RemoveTrack { track_id: 1 }),
             AudioCommand::Undo,
             AudioCommand::Redo,
@@ -1016,6 +1029,7 @@ mod tests {
     fn stream_changes_are_not_real_time() {
         for command in [
             AudioCommand::SetBufferSize(256),
+            AudioCommand::SetSampleRate(48_000),
             AudioCommand::SetBackend(BackendKind::Wasapi),
             AudioCommand::Edit(EditCommand::ClearLoopRange),
             AudioCommand::Undo,

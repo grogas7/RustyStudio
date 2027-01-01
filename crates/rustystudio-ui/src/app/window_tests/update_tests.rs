@@ -157,7 +157,7 @@ impl Window {
         service
     }
 
-    fn shows_part(&self, part: &str) -> bool {
+    pub(super) fn shows_part(&self, part: &str) -> bool {
         self.texts.iter().any(|(text, _)| text.contains(part))
     }
 

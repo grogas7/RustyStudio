@@ -72,7 +72,9 @@ pub struct RustyStudioApp {
     editors_in_front: bool,
     /// Whether the user has just chosen a device or buffer size, which are remembered if they work.
     device_chosen: bool,
-    /// The same for the backend or its output.
+    /// The sample rate that the user has just chosen, which is remembered if the device runs at it.
+    rate_chosen: Option<u32>,
+    /// The same as `device_chosen` for the backend or its output.
     output_chosen: bool,
     /// The same for the audio input.
     input_chosen: bool,
@@ -183,6 +185,7 @@ impl RustyStudioApp {
             sent_preferences: settings.preferences(),
             editors_in_front: true,
             device_chosen: false,
+            rate_chosen: None,
             output_chosen: false,
             input_chosen: false,
             folders,
@@ -275,6 +278,11 @@ impl RustyStudioApp {
                     // Otherwise, the preferred one may only be missing today.
                     if std::mem::take(&mut self.output_chosen) {
                         settings.output_device.clone_from(output);
+                    }
+                    // Without the user, the rate may only be that of the clips in the project.
+                    let rate = self.rate_chosen.take();
+                    if rate == Some(info.sample_rate) {
+                        settings.sample_rate = rate;
                     }
                     settings.audio_backend = Some(backend.label().into());
                     settings.buffer_frames = (info.buffer_size > 0).then_some(info.buffer_size);
@@ -433,6 +441,10 @@ impl RustyStudioApp {
                     self.output_chosen = true;
                 }
                 AudioCommand::SetBufferSize(_) => self.device_chosen = true,
+                AudioCommand::SetSampleRate(rate) => {
+                    self.device_chosen = true;
+                    self.rate_chosen = Some(*rate);
+                }
                 AudioCommand::SetInputDevice { .. } => self.input_chosen = true,
                 _ => {}
             }
@@ -982,6 +994,14 @@ impl ViewState {
         let midi = track.takes_midi() && self.open_midi_port.is_some();
         let audio = track.takes_audio() && self.input.is_some();
         self.telemetry.recording && (midi || audio)
+    }
+
+    /// How many input channels the driver of the output has, if the audio input has to come from it. Then
+    /// there is no input to choose.
+    pub fn driver_inputs(&self) -> Option<u16> {
+        self.device
+            .as_ref()
+            .and_then(|(_, info)| info.driver_inputs)
     }
 
     /// How long it takes from the audio input to the output, in milliseconds.

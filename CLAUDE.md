@@ -58,6 +58,12 @@ driver can be loaded, and restores it if the new one does not work.
 The audio input is a stream of its own, next to the output. `player/input.rs` keeps it open and opens it again
 only if the output has another sample rate or buffer size.
 
+With ASIO, it comes from the driver of the output instead (`DeviceInfo::driver_inputs`), and the sample rate can be
+chosen (`DeviceInfo::sample_rates`).
+
+- **The streams of an ASIO driver are opened and closed together**, by `CpalBackend`. As long as one is open, cpal
+  keeps the buffers and the sample rate of the driver, and ignores what the other one asks for.
+- **The code asks the device, not for `BackendKind::Asio`**, which most builds and tests do not have.
 - **The audio thread gets another input through a queue and gives the old one back**, like a snapshot.
 - **There is no resampling and nothing against drift**, so an input with another sample rate is an error.
 - **What arming means is decided by the source of a track** (`rustystudio-core/src/input.rs`). Ask
@@ -251,7 +257,7 @@ that can panic. Add new files of the audio path to it, and exceptions only with 
 `rt_safety.rs` aborts if the callback allocates or frees memory, in debug and release builds.
 
 Known exception: cpal's ASIO host takes two brief locks of its own around every
-callback. They are only contended while a stream is opened or closed. Our own code
+callback, and a third one for the input. They are only contended while a stream is opened or closed. Our own code
 takes none.
 
 ## Working method

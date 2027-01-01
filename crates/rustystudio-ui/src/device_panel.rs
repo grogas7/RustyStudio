@@ -2,7 +2,7 @@
 
 use egui::{ComboBox, DragValue, Grid, Label, Response, RichText, Sense, Ui, WidgetInfo, vec2};
 use rustystudio_core::input::LatencyCompensation;
-use rustystudio_core::message::{AudioCommand, BackendKind};
+use rustystudio_core::message::{AudioCommand, BackendKind, DeviceInfo};
 
 use crate::app::ViewState;
 use crate::theme::colors;
@@ -14,6 +14,11 @@ const OUTPUT_WIDTH: f32 = 340.0;
 const BUFFER_SIZES: [u32; 5] = [64, 128, 256, 512, 1024];
 
 const METER_WIDTH: f32 = 200.0;
+
+/// Enough for all rates that drivers usually support.
+const RATES_HEIGHT: f32 = 340.0;
+
+const NO_DRIVER_INPUTS: &str = "ASIO driver has no input channels";
 
 /// Whoever hears the input through loudspeakers next to the microphone will not forget it.
 const HEADPHONES: &str = "Tracks that are armed for audio play what the input picks up. \
@@ -49,18 +54,19 @@ pub(crate) fn show(ui: &mut Ui, view: &mut ViewState, commands: &mut Vec<AudioCo
         ui.end_row();
 
         let label = ui.label("Output device").id;
-        show_outputs(ui, view, backend, &info.name, commands).labelled_by(label);
+        show_outputs(ui, view, backend, &info, commands).labelled_by(label);
         ui.end_row();
 
         // Shows the size in use, which may be one that is not offered.
         let current = view.telemetry.buffer_frames;
+        let sample_rate = view.telemetry.sample_rate;
         let label = ui.label("Buffer size").id;
         ComboBox::from_id_salt("buffer size")
-            .selected_text(format!("{current} frames"))
+            .selected_text(buffer_label(current, sample_rate))
             .show_ui(ui, |ui| {
                 for frames in BUFFER_SIZES {
                     if ui
-                        .selectable_label(frames == current, format!("{frames} frames"))
+                        .selectable_label(frames == current, buffer_label(frames, sample_rate))
                         .clicked()
                     {
                         commands.push(AudioCommand::SetBufferSize(frames));
@@ -71,13 +77,20 @@ pub(crate) fn show(ui: &mut Ui, view: &mut ViewState, commands: &mut Vec<AudioCo
             .labelled_by(label);
         ui.end_row();
 
-        ui.label("Sample rate");
-        ui.label(format!("{} Hz", view.telemetry.sample_rate))
-            .on_hover_text("Set in the system or driver settings");
+        let label = ui.label("Sample rate").id;
+        show_sample_rate(ui, sample_rate, &info.sample_rates, commands).labelled_by(label);
         ui.end_row();
 
-        let label = ui.label("Input device").id;
-        show_inputs(ui, view, commands).labelled_by(label);
+        match info.driver_inputs {
+            None => {
+                let label = ui.label("Input device").id;
+                show_inputs(ui, view, commands).labelled_by(label);
+            }
+            Some(channels) => {
+                ui.label("Input");
+                show_driver_input(ui, &info.name, channels);
+            }
+        }
         ui.end_row();
         if let Some(problem) = &view.input_problem {
             ui.label("");
@@ -100,7 +113,60 @@ pub(crate) fn show(ui: &mut Ui, view: &mut ViewState, commands: &mut Vec<AudioCo
     });
 }
 
-/// None, and all audio inputs. They do not depend on the backend.
+/// A buffer size, and how long that is.
+fn buffer_label(frames: u32, sample_rate: u32) -> String {
+    if sample_rate == 0 {
+        return format!("{frames} frames");
+    }
+    let ms = f64::from(frames) / f64::from(sample_rate) * 1000.0;
+    format!("{frames} frames ({ms:.1} ms)")
+}
+
+/// The sample rate, with those to choose from if the driver leaves the choice.
+fn show_sample_rate(
+    ui: &mut Ui,
+    current: u32,
+    rates: &[u32],
+    commands: &mut Vec<AudioCommand>,
+) -> Response {
+    if rates.is_empty() {
+        return ui
+            .label(format!("{current} Hz"))
+            .on_hover_text("Set in the settings of the system");
+    }
+    ComboBox::from_id_salt("sample rate")
+        .height(RATES_HEIGHT)
+        .selected_text(format!("{current} Hz"))
+        .show_ui(ui, |ui| {
+            for rate in rates {
+                let is_current = *rate == current;
+                if ui
+                    .selectable_label(is_current, format!("{rate} Hz"))
+                    .clicked()
+                {
+                    commands.push(AudioCommand::SetSampleRate(*rate));
+                }
+            }
+        })
+        .response
+        .on_hover_text(
+            "Set on the driver, for its input and its output. Clips only play at their own sample rate.",
+        )
+}
+
+/// Where the input comes from if there is nothing to choose.
+fn show_driver_input(ui: &mut Ui, driver: &str, channels: u16) {
+    if channels == 0 {
+        ui.weak(NO_DRIVER_INPUTS);
+        return;
+    }
+    let text = format!("{driver}, the same driver as the output");
+    ui.label(text).on_hover_text(format!(
+        "Which devices the driver listens to is set in its own control panel. {HEADPHONES}"
+    ));
+}
+
+/// None, and all audio inputs that are devices of their own.
 fn show_inputs(ui: &mut Ui, view: &ViewState, commands: &mut Vec<AudioCommand>) -> Response {
     let open = view.input.as_ref().map(|input| &*input.name);
     let response = ComboBox::from_id_salt("input device")
@@ -196,18 +262,21 @@ fn show_input_latency(ui: &mut Ui, view: &mut ViewState, label: egui::Id) {
     });
 }
 
-/// The default output, and all others of the backend. `current` is the name of the device in use.
+/// The default output, and all others of the backend. `device` is the one in use.
 fn show_outputs(
     ui: &mut Ui,
     view: &ViewState,
     backend: BackendKind,
-    current: &str,
+    device: &DeviceInfo,
     commands: &mut Vec<AudioCommand>,
 ) -> Response {
     let default = backend.default_output_label();
     let chosen = view.output.as_deref();
+    let current = &*device.name;
     let text = match chosen {
         Some(name) => name.to_owned(),
+        // There is no such thing as a default driver, so the name says everything.
+        None if device.driver_inputs.is_some() => current.to_owned(),
         None => format!("{default}: {current}"),
     };
     let response = ComboBox::from_id_salt("output device")

@@ -101,6 +101,11 @@ pub enum AudioError {
     OutputNotFound,
     /// The ASIO driver cannot be changed while the program runs, for the given reason.
     DriverNotChanged(String),
+    /// The output goes on at the sample rate that it had before, for the given reason.
+    SampleRateNotChanged {
+        current: u32,
+        reason: String,
+    },
     /// The output stream could not be built, started or kept running.
     StreamError(String),
     /// The audio input that was asked for is not there, or was disconnected.
@@ -147,6 +152,9 @@ impl fmt::Display for AudioError {
                 "could not change the ASIO driver: {reason}. The current one stays in use. \
                  Another device has to be chosen in the ASIO control panel of the driver"
             ),
+            Self::SampleRateNotChanged { current, reason } => {
+                write!(f, "the sample rate stays at {current} Hz: {reason}")
+            }
             Self::StreamError(reason) => write!(f, "audio stream error: {reason}"),
             Self::InputNotFound => write!(f, "the audio input is not connected"),
             Self::InputSampleRateNotSupported { wanted, default } => write!(
@@ -187,6 +195,7 @@ impl Error for AudioError {
             | Self::NothingArmed
             | Self::OutputNotFound
             | Self::DriverNotChanged(_)
+            | Self::SampleRateNotChanged { .. }
             | Self::InputNotFound
             | Self::InputSampleRateNotSupported { .. }
             | Self::InputError(_)

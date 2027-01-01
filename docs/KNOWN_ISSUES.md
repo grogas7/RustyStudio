@@ -56,11 +56,15 @@ later. Please report anything else as an
   driver to be reset are ignored.
 - **There is no resampling.** Files must have the sample rate of the device to be imported. The rate
   cannot be changed while there are clips, and a project does not change it either. If a project is
-  opened with a device that does not fit, its clips are silent, with a warning.
+  opened with a device that does not fit, its clips are silent, with a warning. With ASIO, choose the right sample
+  rate in the settings then, and open the project again.
+- **The sample rate can only be chosen with ASIO**, and is the same for input and output, like the buffer size. Some
+  drivers only say that they do not support a rate when it is tried. Then the old one stays. This was only tested
+  with ASIO4ALL.
 - The latency at the top right does not include the latency of plugins. The panel with the plugins shows
   both.
 - The libraries for ASIO and for audio devices take two brief locks of their own around every audio
-  callback. RustyStudio itself takes none.
+  callback, and a third one for the input of an ASIO driver. RustyStudio itself takes none.
 
 ## Audio input
 
@@ -69,12 +73,16 @@ later. Please report anything else as an
 - **Use the same device for input and output if you can.** Different devices have different clocks. As
   nothing makes up for that, there may be a click every now and then, also in recordings. The meter in the
   settings tells how many samples were missing or dropped.
-- **Inputs always use WASAPI**, also while the output is an ASIO driver. The inputs of ASIO drivers cannot be
-  used. A driver such as ASIO4ALL may keep the device to itself, so that its input cannot be opened.
+- **With ASIO, the input is always that of the driver.** Other devices cannot be used at the same time. If the input
+  stays silent, look into the control panel of the driver: ASIO4ALL may listen to another microphone, or to none. A
+  driver whose input cannot be opened still plays, and the settings say why.
+- While RustyStudio plays through ASIO, the input of the driver is always open, so Windows shows that the microphone
+  is in use. Nothing is heard or recorded until a track is armed for it.
 - There is one input for all tracks. All of its channels are mixed to one, so a microphone on one of two
-  channels is half as loud.
+  channels is half as loud. An audio interface with many inputs makes it even quieter, because ASIO uses all of them.
 - What you hear is late by at least two buffers of the input and one of the output, which is about 30 ms with
-  WASAPI. One of these buffers, about 10 ms, is a reserve: without it, there would be gaps in the sound. Some
+  WASAPI. One of these buffers, about 10 ms, is a reserve: without it, there would be gaps in the sound. ASIO
+  does without the reserve, and its buffers can be much shorter. Some
   microphones and audio interfaces can play their input directly, without any of that.
 - **A track that is armed for audio always plays the input.** There is no button to turn only that off. Mute
   the track to record without hearing it. With loudspeakers there is feedback, so use headphones.

@@ -24,6 +24,11 @@
 //!   or buffer size now. There is a new queue. The sender goes to the new input stream, and the receiver
 //!   to the audio callback, which gives the old one back. Playback is not interrupted.
 //!
+//! With an ASIO driver, there is only one way: the input comes from the same [driver](DriverInput) as the
+//! output, and both are opened and closed together, with one sample rate and one buffer size. The queue is
+//! the same, but there is nothing to wait for and no drift, because the driver calls both callbacks on the same
+//! thread, one right after the other.
+//!
 //! # Waiting
 //!
 //! Buffers of the input do not arrive like clockwork. If the output always took the last one, the next
@@ -42,8 +47,8 @@
 //! would grow and never get shorter again. So the receiver skips the oldest ones as soon as there are
 //! more than two buffers left over, apart from the reserve. They count as dropped.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU32, AtomicUsize, Ordering};
+use std::sync::{Arc, mpsc};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{
@@ -55,8 +60,8 @@ use rustystudio_core::mixer::MAX_BLOCK_FRAMES;
 
 use super::AudioError;
 use super::backend::{
-    CONVERSION_FRAMES, FAILURE_DEVICE_LOST, FAILURE_NONE, flag_failure, name_of, supports_buffer,
-    tell_apart,
+    CALLBACK_RETURN_TIMEOUT, CONVERSION_FRAMES, FAILURE_DEVICE_LOST, FAILURE_NONE, flag_failure,
+    name_of, supports_buffer, tell_apart,
 };
 
 /// How many of the largest buffers there is room for in the queue.
@@ -256,8 +261,7 @@ fn info(name: String, config: &SupportedStreamConfig) -> InputDeviceInfo {
     }
 }
 
-/// Listens to an input device of the platform's default host. This is always WASAPI on Windows, also
-/// while the output is an ASIO driver.
+/// Listens to an input device of the platform's default host, which is WASAPI on Windows.
 pub struct CpalInput {
     device: cpal::Device,
     info: InputDeviceInfo,
@@ -353,20 +357,8 @@ impl InputBackend for CpalInput {
         };
         let failure = Arc::new(AtomicU8::new(FAILURE_NONE));
         let flag = Arc::clone(&failure);
-        let device = &self.device;
-        let stream = match format {
-            SampleFormat::F32 => build_f32(device, config, callback, flag),
-            SampleFormat::I16 => build_converted::<i16>(device, config, callback, flag),
-            SampleFormat::I24 => build_converted::<cpal::I24>(device, config, callback, flag),
-            SampleFormat::I32 => build_converted::<i32>(device, config, callback, flag),
-            SampleFormat::F64 => build_converted::<f64>(device, config, callback, flag),
-            other => Err(cpal::Error::with_message(
-                ErrorKind::UnsupportedConfig,
-                format!("sample format {other} is not supported"),
-            )),
-        }
-        .and_then(|stream| stream.play().map(|()| stream))
-        .map_err(|error| input_error(&error))?;
+        let stream = start_stream(&self.device, format, config, callback, flag)
+            .map_err(|error| input_error(&error))?;
         self.info.channels = config.channels;
         self.buffer_frames = match (stream.buffer_size(), config.buffer_size) {
             (Ok(frames), _) | (Err(_), BufferSize::Fixed(frames)) => frames,
@@ -403,6 +395,125 @@ impl InputBackend for CpalInput {
     }
 }
 
+/// The input of the driver that plays, which cannot be used without its output.
+///
+/// It gets its callback before the streams are opened, and keeps it when they are opened again, for example
+/// with another buffer size. So the queue behind it stays the same.
+pub(super) struct DriverInput {
+    channels: u16,
+    format: SampleFormat,
+    /// While no stream has it.
+    callback: Option<InputCallback>,
+    running: Option<DriverStream>,
+    problem: Option<AudioError>,
+}
+
+struct DriverStream {
+    stream: cpal::Stream,
+    returned: mpsc::Receiver<InputCallback>,
+}
+
+impl DriverInput {
+    /// Uses all input channels of the driver. It may have none at all.
+    #[cfg(all(windows, feature = "asio"))]
+    pub fn new(device: &cpal::Device) -> Self {
+        let config = device.default_input_config();
+        let (channels, format) = config.map_or((0, SampleFormat::F32), |config| {
+            (config.channels(), config.sample_format())
+        });
+        Self {
+            channels,
+            format,
+            callback: None,
+            running: None,
+            problem: None,
+        }
+    }
+
+    pub fn channels(&self) -> u16 {
+        self.channels
+    }
+
+    /// Why it is not open, although it could be.
+    pub fn problem(&self) -> Option<AudioError> {
+        self.problem.clone()
+    }
+
+    pub fn set_callback(&mut self, callback: InputCallback) {
+        self.callback = Some(callback);
+    }
+
+    /// Opens the stream with the sample rate and buffer size of `config`. False if that is not possible, or
+    /// if nobody wants to listen.
+    pub fn open(&mut self, device: &cpal::Device, config: StreamConfig) -> bool {
+        self.close(None);
+        if self.channels == 0 {
+            return false;
+        }
+        let Some(callback) = self.callback.take() else {
+            return false;
+        };
+        let (return_to, returned) = mpsc::channel();
+        let mut lent = LentCallback {
+            callback: Some(callback),
+            return_to,
+        };
+        let config = StreamConfig {
+            channels: self.channels,
+            ..config
+        };
+        let callback = Box::new(move |buffer: &[f32]| lent.call(buffer));
+        // If the driver fails, that is noticed by the output.
+        let failure = Arc::new(AtomicU8::new(FAILURE_NONE));
+        match start_stream(device, self.format, config, callback, failure) {
+            Ok(stream) => {
+                self.running = Some(DriverStream { stream, returned });
+                true
+            }
+            Err(error) => {
+                self.problem = Some(input_error(&error));
+                self.callback = returned.recv_timeout(CALLBACK_RETURN_TIMEOUT).ok();
+                false
+            }
+        }
+    }
+
+    /// Closes the stream if there is one. `problem` is why it cannot stay open.
+    pub fn close(&mut self, problem: Option<AudioError>) {
+        self.problem = problem;
+        if let Some(DriverStream { stream, returned }) = self.running.take() {
+            drop(stream);
+            self.callback = returned.recv_timeout(CALLBACK_RETURN_TIMEOUT).ok();
+        }
+    }
+}
+
+/// Owns the callback while a stream runs, and sends it back when that is closed, like
+/// `ReturnOnDrop` for the output.
+struct LentCallback {
+    callback: Option<InputCallback>,
+    return_to: mpsc::Sender<InputCallback>,
+}
+
+impl LentCallback {
+    /// Runs on the audio thread: it does not allocate, lock, perform I/O or panic.
+    fn call(&mut self, buffer: &[f32]) {
+        if let Some(callback) = &mut self.callback {
+            callback(buffer);
+        }
+    }
+}
+
+impl Drop for LentCallback {
+    // Runs when the stream is closed, never on the audio thread.
+    fn drop(&mut self) {
+        if let Some(callback) = self.callback.take() {
+            // Fails if nobody wants it back, in which case it is dropped.
+            let _ = self.return_to.send(callback);
+        }
+    }
+}
+
 /// The size to ask for. Without knowing the limits, asking for one could fail.
 fn buffer_size(supported: SupportedBufferSize, wanted: u32) -> BufferSize {
     match supported {
@@ -411,6 +522,29 @@ fn buffer_size(supported: SupportedBufferSize, wanted: u32) -> BufferSize {
         }
         _ => BufferSize::Default,
     }
+}
+
+/// Builds a stream for a device with any format that can be converted, and starts it.
+fn start_stream(
+    device: &cpal::Device,
+    format: SampleFormat,
+    config: StreamConfig,
+    callback: InputCallback,
+    failure: Arc<AtomicU8>,
+) -> Result<cpal::Stream, cpal::Error> {
+    let stream = match format {
+        SampleFormat::F32 => build_f32(device, config, callback, failure),
+        SampleFormat::I16 => build_converted::<i16>(device, config, callback, failure),
+        SampleFormat::I24 => build_converted::<cpal::I24>(device, config, callback, failure),
+        SampleFormat::I32 => build_converted::<i32>(device, config, callback, failure),
+        SampleFormat::F64 => build_converted::<f64>(device, config, callback, failure),
+        other => Err(cpal::Error::with_message(
+            ErrorKind::UnsupportedConfig,
+            format!("sample format {other} is not supported"),
+        )),
+    }?;
+    stream.play()?;
+    Ok(stream)
 }
 
 /// Builds a stream for a device that delivers `f32` samples.

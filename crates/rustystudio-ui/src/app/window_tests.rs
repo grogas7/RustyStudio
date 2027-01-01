@@ -443,6 +443,7 @@ impl Window {
                     channels: 2,
                     buffer_size: 480,
                     backend_name: "test".into(),
+                    ..DeviceInfo::default()
                 },
                 output: None,
             })

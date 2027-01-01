@@ -488,6 +488,7 @@ fn settings_survive_a_restart() {
             channels: 2,
             buffer_size,
             backend_name: "WASAPI".into(),
+            ..DeviceInfo::default()
         },
         output: None,
     };
@@ -530,6 +531,7 @@ fn the_output_can_be_chosen_and_is_remembered() {
             channels: 2,
             buffer_size: 480,
             backend_name: "WASAPI".into(),
+            ..DeviceInfo::default()
         },
         output: output.map(str::to_owned),
     };

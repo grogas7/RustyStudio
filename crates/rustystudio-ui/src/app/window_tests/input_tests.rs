@@ -143,6 +143,137 @@ fn the_input_can_be_chosen_and_is_remembered() {
     assert_eq!(window.carry_out().last(), Some(&choose(None)));
 }
 
+/// With ASIO, the driver of the output is that of the input as well. `channels` is how many it has for that.
+fn driver(sample_rate: u32, channels: u16) -> AudioEvent {
+    AudioEvent::DeviceOpened {
+        // Tests are also built without ASIO. What matters is what the device says about itself.
+        backend: BackendKind::Wasapi,
+        info: DeviceInfo {
+            name: "ASIO4ALL v2".into(),
+            sample_rate,
+            channels: 2,
+            buffer_size: 256,
+            backend_name: "ASIO".into(),
+            sample_rates: vec![44_100, 48_000, 96_000],
+            driver_inputs: Some(channels),
+        },
+        output: None,
+    }
+}
+
+impl Window {
+    /// What the audio thread reports about the device.
+    fn runs_at(&mut self, sample_rate: u32, buffer_frames: u32) {
+        self.telemetry.write(Telemetry {
+            sample_rate,
+            buffer_frames,
+            ..Telemetry::default()
+        });
+        self.frame(Vec::new());
+        self.frame(Vec::new());
+    }
+}
+
+#[test]
+fn an_asio_driver_is_its_own_input() {
+    let mut window = Window::new();
+    window.click("Settings");
+    window.click("Audio Devices");
+    window.open_device();
+    window.runs_at(48_000, 480);
+    assert!(window.shows("Input device") && window.shows("480 frames (10.0 ms)"));
+    assert!(window.shows("48000 Hz"));
+
+    window.tell(driver(44_100, 2));
+    window.tell(AudioEvent::InputDeviceChanged {
+        input: Some(InputStatus {
+            name: "ASIO4ALL v2".into(),
+            channels: 2,
+            sample_rate: 44_100,
+            buffer_frames: 256,
+        }),
+        problem: None,
+    });
+    window.runs_at(44_100, 256);
+    // Nothing to choose, and the name of the driver without anything in front of it.
+    assert!(!window.shows("Input device") && !window.shows("None"));
+    assert!(window.shows("ASIO4ALL v2, the same driver as the output"));
+    assert!(window.shows("2 channels mixed to one, 44100 Hz"));
+    assert!(window.shows("ASIO4ALL v2") && !window.shows_part("First ASIO driver"));
+    assert!(window.shows("256 frames (5.8 ms)"));
+    window.click("256 frames (5.8 ms)");
+    assert!(window.shows("512 frames (11.6 ms)"));
+    window.key(Modifiers::NONE, Key::Escape);
+
+    // Why there is no sound from it, although it has channels.
+    let problem = "audio input error: in use";
+    window.input_changed(None, Some(problem));
+    assert!(window.shows(problem) && window.shows("Off"));
+    window.input_changed(None, None);
+
+    window.tell(driver(44_100, 0));
+    assert!(window.shows("ASIO driver has no input channels") && window.shows("Off"));
+    assert!(!window.shows("Input device") && !window.shows_part("the same driver"));
+    // Choosing one in the settings would not help.
+    window.click("Edit 1");
+    window.arm(0);
+    let record = window.record_button();
+    window.click_at(record);
+    assert!(window.shows_part("The ASIO driver has no audio input"));
+
+    // Another backend has its own inputs again.
+    window.click("Settings");
+    window.open_device();
+    assert!(window.shows("Input device") && window.shows("System default: test"));
+}
+
+#[test]
+fn the_sample_rate_of_an_asio_driver_can_be_chosen() {
+    let folder = TestFolder::new("rate");
+    let mut window = Window::new();
+    window.app.folders = Some(folder.folders());
+    window.click("Settings");
+    window.click("Audio Devices");
+    let saved = || {
+        let (settings, _) = Settings::load(&folder.folders().settings_file());
+        settings.sample_rate
+    };
+    // Windows decides about this one.
+    window.open_device();
+    window.runs_at(48_000, 480);
+    window.click("48000 Hz");
+    assert!(window.sent_commands().is_empty() && !window.shows("96000 Hz"));
+
+    window.tell(driver(44_100, 2));
+    window.runs_at(44_100, 256);
+    window.click("44100 Hz");
+    assert!(window.shows("48000 Hz") && window.shows("96000 Hz"));
+    window.click("48000 Hz");
+    assert_eq!(
+        window.sent_commands(),
+        [AudioCommand::SetSampleRate(48_000)]
+    );
+    // Only once it works.
+    assert_eq!(saved(), None);
+    window.tell(driver(48_000, 2));
+    window.runs_at(48_000, 256);
+    assert_eq!(saved(), Some(48_000));
+    assert!(window.shows("256 frames (5.3 ms)"));
+
+    // The driver does not accept this one, and goes on as before.
+    window.click("48000 Hz");
+    window.click("96000 Hz");
+    window.tell(driver(48_000, 2));
+    const PROBLEM: &str = "the sample rate stays at 48000 Hz: the driver does not run at 96000 Hz";
+    window.tell(AudioEvent::Error(PROBLEM.into()));
+    assert!(window.shows(PROBLEM) && window.shows("48000 Hz"));
+    assert_eq!(saved(), Some(48_000));
+    // A rate that nobody has chosen, because of the clips in a project.
+    window.app.send(vec![AudioCommand::SetBufferSize(512)]);
+    window.tell(driver(44_100, 2));
+    assert_eq!(saved(), Some(48_000));
+}
+
 #[test]
 fn the_latency_is_estimated_or_entered() {
     let folder = TestFolder::new("latency");

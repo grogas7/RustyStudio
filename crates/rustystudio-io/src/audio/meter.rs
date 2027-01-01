@@ -179,6 +179,7 @@ impl AudioBackend for MeteredDevice {
             channels: CHANNELS,
             buffer_size: FRAMES,
             backend_name: "none".into(),
+            ..DeviceInfo::default()
         }
     }
 }

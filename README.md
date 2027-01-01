@@ -105,6 +105,9 @@ and in the other tabs. Entries that are greyed out do not exist yet.
 - The button at the top right opens the settings of the audio device. The **output device** can be
   changed while playing. It needs the same sample rate as the clips. If it is missing at the next
   start, RustyStudio says so and plays through the default one.
+- With **ASIO**, the **sample rate** can be chosen there as well. The list has what the driver supports. Input and
+  output always share one sample rate and one buffer size. Clips only play at their own sample rate, so it cannot be
+  changed while there are any with the old one. With WASAPI, the sample rate is set in the settings of Windows.
 - **Settings** has three colour schemes, options for clips and tracks, and more. They are saved at
   once, for all projects. Playback goes on while another tab is open.
 - The **Master** row above the tracks has the gain, the levels and the limiter of the sum of
@@ -252,8 +255,12 @@ changing the tempo ends it.
 
 1. **Put on headphones.** You hear the input as soon as a track is armed for it. With loudspeakers, the
    microphone picks up what they play, and it howls.
-2. Choose the **Input device** in **Settings**, **Audio Devices**. It needs the same sample rate as the
-   output, and is best the same device. The meter below it moves when it hears something.
+2. Look at **Settings**, **Audio Devices**. The meter there moves when the input hears something.
+   - With **WASAPI**, choose the **Input device**. It needs the same sample rate as the output, and is best the
+     same device.
+   - With **ASIO**, there is nothing to choose: the input comes from the same driver as the output. Which
+     microphone that is depends on the driver. For ASIO4ALL, turn it on in its control panel, which opens with a
+     click on its icon next to the clock.
 3. Arm a track with **R**, below its name. Its input, next to **R**, is **Audio** unless you have changed
    it or the track has an instrument. A small meter appears below these buttons.
 4. You now hear yourself through the effects, the fader and the sends of the track. That ends when you disarm
@@ -278,6 +285,7 @@ distance between the two clicks is the value to enter.
 
 **What you hear while monitoring is late as well.** One buffer of the input, about 10 ms, is always kept in
 reserve, because there would be gaps in the sound without it. It adds about 10 ms to the latency of monitoring.
+ASIO does not need this reserve.
 
 ### Plugins
 
@@ -359,8 +367,8 @@ is installed like any other, and the copy stays as it is.
 
 The most important ones:
 
-- Audio is recorded in mono, from one input for all tracks. The input always uses WASAPI, not an ASIO driver.
-  There is no recording in a loop, over a part of a clip, or in several takes.
+- Audio is recorded in mono, from one input for all tracks. There is no recording in a loop, over a part of a
+  clip, or in several takes.
 - The automatic compensation of the latency is often too small, see [Recording audio](#recording-audio).
 - There is no resampling. Files and the audio input need the sample rate of the output.
 - If the input and the output are different devices, their clocks drift apart, which may be heard as a click

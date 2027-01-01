@@ -220,6 +220,7 @@ impl AudioBackend for CapturingBackend {
             channels: 2,
             buffer_size: FRAMES as u32,
             backend_name: "test".into(),
+            ..DeviceInfo::default()
         }
     }
 }

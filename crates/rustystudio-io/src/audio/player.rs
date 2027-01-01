@@ -66,6 +66,8 @@ pub struct Player {
     backend: Option<BackendKind>,
     /// The output that was asked for, or `None` for the default one of the backend.
     output: Option<String>,
+    /// The sample rate that the user has chosen for outputs that leave the choice.
+    sample_rate: Option<u32>,
     arrangement: Arrangement,
     history: UndoStack,
     /// The audio of every imported file that is still in use somewhere.
@@ -166,6 +168,7 @@ impl Player {
             engine: PlaybackEngine::new(Box::new(NoDevice), nothing, telemetry, midi),
             backend: None,
             output: None,
+            sample_rate: None,
             arrangement: initial_arrangement(&Preferences::default()),
             history: UndoStack::default(),
             samples: ClipSamples::new(),
@@ -254,6 +257,49 @@ impl Player {
         let result = self.engine.set_buffer_size(frames);
         self.fit_input();
         result
+    }
+
+    /// The sample rate for outputs that are opened from now on, as far as they leave the choice. Clips that
+    /// are there already decide before that, because there is no resampling.
+    pub fn prefer_sample_rate(&mut self, sample_rate: Option<u32>) {
+        self.sample_rate = sample_rate;
+    }
+
+    /// Lets the driver of the output run at another sample rate, and its input as well. Both are closed for a
+    /// moment, and go on at the same time. If that does not work, everything is as before.
+    pub fn set_sample_rate(&mut self, sample_rate: u32) -> Result<(), AudioError> {
+        let backend = self.backend.ok_or(AudioError::DeviceNotFound)?;
+        let info = self.engine.device_info();
+        let current = info.sample_rate;
+        let not_changed = |reason| AudioError::SampleRateNotChanged { current, reason };
+        if !info.sample_rates.contains(&sample_rate) {
+            let reason = format!("the driver does not support {sample_rate} Hz");
+            return Err(not_changed(reason));
+        }
+        // Before the music stops for nothing.
+        if let Err(SampleRateMismatch { name, file, .. }) =
+            check_sample_rate(&self.arrangement.clips, sample_rate)
+        {
+            let reason = format!("{name} has {file} Hz, and there is no resampling yet");
+            return Err(not_changed(reason));
+        }
+        if sample_rate != current {
+            let output = self.output.clone();
+            let result = self.switch_output(backend, output.as_deref(), Some(sample_rate));
+            self.fit_input();
+            match result {
+                // The driver may have said yes and done something else.
+                Ok(()) if self.engine.device_info().sample_rate == sample_rate => {}
+                Ok(()) => return Err(not_changed("the driver has not accepted it".into())),
+                Err(error) if self.engine.is_open() => {
+                    let reason = format!("the driver does not run at {sample_rate} Hz ({error})");
+                    return Err(not_changed(reason));
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        self.sample_rate = Some(sample_rate);
+        Ok(())
     }
 
     /// The names of all outputs of the backend in use. This may take a moment.
@@ -1132,7 +1178,10 @@ impl Player {
     /// The plugins move along. If one of them cannot run at the new sample rate, that is an
     /// error too, and it is removed.
     fn switch(&mut self, backend: BackendKind, output: Option<&str>) -> Result<(), AudioError> {
-        let result = self.switch_output(backend, output);
+        let clips = self.arrangement.clips.iter();
+        let mut rates = clips.filter(|clip| !clip.missing).map(|c| c.sample_rate);
+        let sample_rate = rates.next().or(self.sample_rate);
+        let result = self.switch_output(backend, output, sample_rate);
         self.fit_input();
         result
     }
@@ -1141,6 +1190,7 @@ impl Player {
         &mut self,
         backend: BackendKind,
         output: Option<&str>,
+        sample_rate: Option<u32>,
     ) -> Result<(), AudioError> {
         // Close the old stream first: the new device may be the same hardware, and
         // only one ASIO driver can be loaded at a time.
@@ -1157,10 +1207,12 @@ impl Player {
         let old_position = self.engine.position();
         let old_playing = self.engine.is_playing();
 
-        let opened = self.backends.open(backend, output).and_then(|mut device| {
+        let opened = self.backends.open(backend, output, sample_rate);
+        let opened = opened.and_then(|mut device| {
             let DeviceInfo {
                 sample_rate,
                 buffer_size,
+                driver_inputs,
                 ..
             } = device.device_info();
             check_sample_rate(&self.arrangement.clips, sample_rate)?;
@@ -1168,6 +1220,10 @@ impl Player {
             if self.backend == Some(backend) && frames > 0 && frames != buffer_size {
                 // If it does not support that, its own size is as good.
                 let _ = device.set_buffer_size(frames);
+            }
+            if driver_inputs.is_some() {
+                // It may be one of the devices that the driver is about to use.
+                self.close_input();
             }
             Ok((device, sample_rate))
         });
@@ -1212,6 +1268,7 @@ impl Player {
         self.instruments.clear();
         self.send_snapshot()?;
         self.collect_plugins();
+        self.connect_driver_input();
         self.engine.start()
     }
 
@@ -1317,6 +1374,7 @@ impl AudioBackend for NoDevice {
             channels: 0,
             buffer_size: 0,
             backend_name: "none".into(),
+            ..DeviceInfo::default()
         }
     }
 }
@@ -1383,6 +1441,7 @@ mod tests {
                 channels: 2,
                 buffer_size: 100,
                 backend_name: "test".into(),
+                ..DeviceInfo::default()
             }
         }
     }
@@ -3160,6 +3219,7 @@ mod tests {
             &self,
             _: BackendKind,
             output: Option<&str>,
+            _: Option<u32>,
         ) -> Result<Box<dyn AudioBackend>, AudioError> {
             let mut outputs = self.outputs.iter();
             let found = outputs.find(|(name, _)| output.is_none_or(|output| output == *name));
@@ -3417,6 +3477,357 @@ mod tests {
         assert_eq!(fixture.player.input_latency(), 60);
     }
 
+    /// A driver like those of ASIO: its input belongs to it, and its sample rate can be chosen. Everything that
+    /// happens to it is written down.
+    #[derive(Clone)]
+    struct FakeDriver {
+        sample_rate: u32,
+        channels: u16,
+        /// What is set while nobody has chosen anything.
+        rates: &'static [u32],
+        /// It says that it supports this rate, but does not.
+        rejected: u32,
+        /// Why only the output can be opened.
+        input_problem: Option<AudioError>,
+        history: Arc<Mutex<Vec<String>>>,
+        input: Arc<Mutex<Option<InputCallback>>>,
+        /// Handed over for the next start.
+        next_input: Arc<Mutex<Option<InputCallback>>>,
+        running: Running,
+        /// The devices of their own, which the driver may want to use as well.
+        others: RunningInput,
+    }
+
+    impl FakeDriver {
+        fn log(&self, text: String) {
+            self.history.lock().unwrap().push(text);
+        }
+
+        /// What has happened since the last call.
+        fn events(&self) -> Vec<String> {
+            std::mem::take(&mut self.history.lock().unwrap())
+        }
+
+        /// Delivers a buffer. Both channels are the same.
+        fn deliver(&self, samples: &[f32]) {
+            let buffer: Vec<f32> = samples.iter().flat_map(|s| [*s, *s]).collect();
+            self.input.lock().unwrap().as_mut().expect("listening")(&buffer);
+        }
+    }
+
+    impl AudioBackend for FakeDriver {
+        fn start(&mut self, callback: AudioCallback) -> Result<(), AudioError> {
+            assert!(!self.others.is_listening(), "the device is still in use");
+            assert!(self.running.lock().unwrap().is_none(), "the output is open");
+            assert!(self.input.lock().unwrap().is_none(), "the input is open");
+            if self.sample_rate == self.rejected {
+                self.log(format!("rejects {}", self.sample_rate));
+                return Err(AudioError::StreamError("no such clock".into()));
+            }
+            let input = self.next_input.lock().unwrap().take();
+            let input = input.filter(|_| self.channels > 0 && self.input_problem.is_none());
+            let both = if input.is_some() { "both" } else { "output" };
+            self.log(format!("starts {both} at {}", self.sample_rate));
+            *self.input.lock().unwrap() = input;
+            *self.running.lock().unwrap() = Some(callback);
+            Ok(())
+        }
+        fn stop(&mut self) -> Result<(), AudioError> {
+            *self.input.lock().unwrap() = None;
+            if self.running.lock().unwrap().take().is_some() {
+                self.log("stops".into());
+            }
+            Ok(())
+        }
+        fn set_buffer_size(&mut self, _: u32) -> Result<(), AudioError> {
+            Ok(())
+        }
+        fn reported_latency(&self) -> Duration {
+            Duration::ZERO
+        }
+        fn device_info(&self) -> DeviceInfo {
+            DeviceInfo {
+                name: "Driver".into(),
+                sample_rate: self.sample_rate,
+                channels: 2,
+                buffer_size: 100,
+                backend_name: "ASIO".into(),
+                sample_rates: self.rates.to_vec(),
+                driver_inputs: Some(self.channels),
+            }
+        }
+        fn set_input_callback(&mut self, callback: InputCallback) {
+            *self.next_input.lock().unwrap() = Some(callback);
+        }
+        fn input_problem(&self) -> Option<AudioError> {
+            self.input_problem.clone()
+        }
+    }
+
+    /// Those of [`player_with_inputs`], and a driver with the name "Driver".
+    struct WithDriver(FakeOutputs, FakeDriver);
+
+    impl Backends for WithDriver {
+        fn open(
+            &self,
+            kind: BackendKind,
+            output: Option<&str>,
+            sample_rate: Option<u32>,
+        ) -> Result<Box<dyn AudioBackend>, AudioError> {
+            if output != Some("Driver") {
+                return self.0.open(kind, output, sample_rate);
+            }
+            let mut driver = self.1.clone();
+            let wanted = sample_rate.filter(|rate| driver.rates.contains(rate));
+            driver.sample_rate = wanted.unwrap_or(driver.sample_rate);
+            Ok(Box::new(driver))
+        }
+
+        fn outputs(&self, kind: BackendKind) -> Vec<String> {
+            self.0.outputs(kind)
+        }
+
+        fn open_input(
+            &self,
+            name: &str,
+            buffer_frames: u32,
+        ) -> Result<Box<dyn InputBackend>, AudioError> {
+            self.0.open_input(name, buffer_frames)
+        }
+
+        fn inputs(&self) -> Vec<InputDeviceInfo> {
+            self.0.inputs()
+        }
+    }
+
+    /// Plays through a device with a microphone of its own, next to a driver at 8 kHz. `change` can make
+    /// that a worse one.
+    fn player_with_driver(
+        change: impl FnOnce(&mut FakeDriver),
+    ) -> (Fixture, RunningInput, FakeDriver) {
+        let (mut fixture, others) = player_with_inputs();
+        let mut driver = FakeDriver {
+            sample_rate: 8_000,
+            channels: 2,
+            rates: &[8_000, 16_000, 32_000],
+            rejected: 32_000,
+            input_problem: None,
+            history: Arc::default(),
+            input: Arc::default(),
+            next_input: Arc::default(),
+            running: Arc::clone(&fixture.running),
+            others: others.clone(),
+        };
+        change(&mut driver);
+        let devices = FakeOutputs {
+            outputs: &[("Speakers", 8_000), ("Interface", 16_000)],
+            running: Arc::clone(&fixture.running),
+            input: others.clone(),
+        };
+        fixture.player.backends = Box::new(WithDriver(devices, driver.clone()));
+        (fixture, others, driver)
+    }
+
+    #[test]
+    fn a_driver_brings_its_own_input() {
+        let (mut fixture, others, driver) = player_with_driver(|_| {});
+        fixture.player.select_input(Some("Microphone")).unwrap();
+        monitor(&mut fixture, 1);
+        assert!(others.is_listening());
+        fixture.player.take_input_change().unwrap();
+
+        // The microphone is closed first, which the driver checks.
+        fixture.player.set_output(Some("Driver")).unwrap();
+        assert_eq!(driver.events(), ["starts both at 8000"]);
+        assert!(!others.is_listening());
+        let status = InputStatus {
+            name: "Driver".into(),
+            channels: 2,
+            sample_rate: 8_000,
+            buffer_frames: 100,
+        };
+        let change = fixture.player.take_input_change().unwrap();
+        assert_eq!((change.input, change.problem), (Some(status.clone()), None));
+        assert_eq!(fixture.player.input_status(), Some(status));
+        assert_eq!(fixture.player.input_latency(), 200);
+
+        // Each buffer is heard at once, without one in reserve.
+        for level in [0.5, 0.25, 0.75] {
+            driver.deliver(&[level; 100]);
+            let now = fixture.run();
+            assert!(now.input_active);
+            assert_eq!((now.input_peak, now.input_underruns), (level, 0));
+            assert_near(now.peak, centred(level));
+            // The level falls slowly.
+            fixture.player.set_output(Some("Driver")).unwrap();
+        }
+
+        // Another microphone has to wait until it is possible again.
+        driver.events();
+        let started = others.started();
+        fixture.player.select_input(Some("Line")).unwrap();
+        fixture.player.update();
+        assert_eq!((others.started(), driver.events().len()), (started, 0));
+        assert_eq!(fixture.player.input_status().unwrap().name, "Driver");
+        fixture.player.set_output(Some("Speakers")).unwrap();
+        assert_eq!(driver.events(), ["stops"]);
+        assert!(others.is_listening());
+        assert_eq!(fixture.player.input_status().unwrap().name, "Line");
+        others.deliver(&[0.5; 100]);
+        assert_near(fixture.run().peak, centred(0.5));
+
+        // Nobody has chosen an input, so there is none afterwards.
+        fixture.player.select_input(None).unwrap();
+        fixture.player.set_output(Some("Driver")).unwrap();
+        assert!(fixture.player.input_status().is_some());
+        fixture.player.take_input_change().unwrap();
+        fixture.player.set_output(Some("Speakers")).unwrap();
+        let change = fixture.player.take_input_change().unwrap();
+        assert_eq!((change.input, change.problem), (None, None));
+        assert!(!fixture.run().input_active);
+    }
+
+    #[test]
+    fn another_sample_rate_opens_input_and_output_together() {
+        let (mut fixture, _, driver) = player_with_driver(|_| {});
+        fixture.player.set_output(Some("Driver")).unwrap();
+        fixture.install(OnTrack(2), 8_000);
+        monitor(&mut fixture, 1);
+        fixture.play();
+        fixture.run();
+        let position = fixture.player.engine().position();
+        driver.events();
+
+        fixture.player.set_sample_rate(16_000).unwrap();
+        assert_eq!(driver.events(), ["stops", "starts both at 16000"]);
+        let status = fixture.player.input_status().unwrap();
+        assert_eq!((status.sample_rate, status.buffer_frames), (16_000, 100));
+        let change = fixture.player.take_input_change().unwrap();
+        assert_eq!((change.input, change.problem), (Some(status), None));
+        driver.deliver(&[0.5; 100]);
+        let now = fixture.run();
+        // The music and the input go on.
+        assert_eq!((now.sample_rate, now.playing), (16_000, true));
+        assert_eq!(now.position, position * 2 + 100);
+        assert_near(now.levels.get(0)[0], centred(0.5));
+        let plugin = &fixture.player.plugins[&OnTrack(2).into()];
+        assert_eq!(plugin.slot.sample_rate(), 16_000);
+
+        // And back. The same one again is no reason to stop.
+        fixture.player.set_sample_rate(8_000).unwrap();
+        assert_eq!(driver.events(), ["stops", "starts both at 8000"]);
+        fixture.player.set_sample_rate(8_000).unwrap();
+        assert!(driver.events().is_empty());
+        // It is used again, whatever the driver is set to.
+        fixture.player.set_sample_rate(16_000).unwrap();
+        fixture.player.set_output(Some("Speakers")).unwrap();
+        fixture.player.set_output(Some("Driver")).unwrap();
+        assert_eq!(driver.events().last().unwrap(), "starts both at 16000");
+    }
+
+    #[test]
+    fn a_rejected_sample_rate_leaves_everything_as_it_was() {
+        let (mut fixture, _, driver) = player_with_driver(|_| {});
+        fixture.player.set_output(Some("Driver")).unwrap();
+        fixture.player.set_sample_rate(16_000).unwrap();
+        monitor(&mut fixture, 1);
+        fixture.play();
+        fixture.run();
+        let position = fixture.player.engine().position();
+        driver.events();
+        let mut error = |rate| fixture.player.set_sample_rate(rate).unwrap_err();
+        let message = error(32_000).to_string();
+        for part in ["stays at 16000 Hz", "32000 Hz", "no such clock"] {
+            assert!(message.contains(part), "{message}");
+        }
+        let expected = ["stops", "rejects 32000", "starts both at 16000"];
+        assert_eq!(driver.events(), expected);
+        // One that is not on the list does not even stop the music.
+        assert!(error(44_100).to_string().contains("does not support 44100"));
+        assert!(driver.events().is_empty());
+
+        assert_eq!(fixture.player.input_status().unwrap().sample_rate, 16_000);
+        driver.deliver(&[0.5; 100]);
+        let now = fixture.run();
+        assert_eq!((now.sample_rate, now.playing), (16_000, true));
+        assert_eq!(now.position, position + 100);
+        assert_near(now.peak, centred(0.5));
+        // Neither is it tried again later.
+        fixture.player.set_output(Some("Driver")).unwrap();
+        assert_eq!(driver.events(), ["stops", "starts both at 16000"]);
+    }
+
+    /// There is no resampling.
+    #[test]
+    fn clips_decide_about_the_sample_rate() {
+        let (mut fixture, _, driver) = player_with_driver(|_| {});
+        fixture.player.prefer_sample_rate(Some(16_000));
+        fixture.player.set_output(Some("Driver")).unwrap();
+        assert_eq!(driver.events(), ["starts both at 16000"]);
+        fixture.player.set_output(Some("Speakers")).unwrap();
+        fixture.add_clip(1, 0.5, 8_000);
+        driver.events();
+        // The preferred one would be of no use.
+        fixture.player.set_output(Some("Driver")).unwrap();
+        assert_eq!(driver.events(), ["starts both at 8000"]);
+        let error = fixture.player.set_sample_rate(16_000).unwrap_err();
+        let message = error.to_string();
+        assert!(message.contains("a.wav has 8000 Hz"), "{message}");
+        assert!(driver.events().is_empty());
+        fixture.play();
+        assert!(fixture.run().peak > 0.0);
+    }
+
+    #[test]
+    fn a_driver_plays_without_an_input() {
+        // It has none.
+        let (mut fixture, others, driver) = player_with_driver(|driver| driver.channels = 0);
+        fixture.player.select_input(Some("Microphone")).unwrap();
+        fixture.player.set_output(Some("Driver")).unwrap();
+        assert_eq!(driver.events(), ["starts output at 8000"]);
+        assert!(!others.is_listening());
+        // That is no problem, and no reason to look for another device.
+        let change = fixture.player.take_input_change().unwrap();
+        assert_eq!((change.input, change.problem), (None, None));
+        assert!(!fixture.run().input_active);
+        assert_eq!(fixture.player.input_latency(), 100);
+        fixture.player.set_sample_rate(16_000).unwrap();
+        assert_eq!(driver.events(), ["stops", "starts output at 16000"]);
+
+        // It has one that cannot be opened.
+        let problem = AudioError::InputError("in use".into());
+        let (mut fixture, _, driver) =
+            player_with_driver(|driver| driver.input_problem = Some(problem.clone()));
+        fixture.player.set_output(Some("Driver")).unwrap();
+        assert_eq!(driver.events(), ["starts output at 8000"]);
+        let change = fixture.player.take_input_change().unwrap();
+        assert_eq!(
+            (change.input, change.problem),
+            (None, Some(problem.to_string()))
+        );
+        fixture.play();
+        assert!(fixture.run().playing);
+    }
+
+    #[test]
+    fn other_outputs_do_not_leave_the_choice_of_the_sample_rate() {
+        let (mut fixture, others) = player_with_inputs();
+        fixture.player.select_input(Some("Microphone")).unwrap();
+        fixture.player.prefer_sample_rate(Some(16_000));
+        fixture.player.set_output(Some("Headphones")).unwrap();
+        for rate in [8_000, 16_000] {
+            let error = fixture.player.set_sample_rate(rate).unwrap_err();
+            assert!(matches!(error, AudioError::SampleRateNotChanged { .. }));
+        }
+        assert_eq!(fixture.run().sample_rate, 8_000);
+        assert!(others.is_listening() && others.started() == 1);
+        let mut player = Player::new(telemetry_channel().0);
+        assert_eq!(
+            player.set_sample_rate(8_000),
+            Err(AudioError::DeviceNotFound)
+        );
+    }
+
     /// None of this is worth interrupting a note of a clip for, or loading a plugin again.
     #[test]
     fn the_input_of_a_track_can_change_while_it_plays() {
@@ -3601,6 +4012,7 @@ mod tests {
                     channels: 2,
                     buffer_size: self.0,
                     backend_name: "test".into(),
+                    ..DeviceInfo::default()
                 }
             }
         }

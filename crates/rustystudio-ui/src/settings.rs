@@ -51,7 +51,7 @@ pub struct Settings {
     pub(crate) recent_projects: Vec<PathBuf>,
     /// By how much recordings of the audio input are moved.
     pub(crate) input_latency: LatencyCompensation,
-    /// What the user has chosen last. The next five are for the control thread, which does
+    /// What the user has chosen last. The next six are for the control thread, which does
     /// without if one of them is not available when the program starts. They stay the same then.
     ///
     /// This is the [label](rustystudio_core::message::BackendKind::label) of a backend, which may
@@ -60,6 +60,8 @@ pub struct Settings {
     /// An output of this backend, or `None` for its default one.
     pub output_device: Option<String>,
     pub buffer_frames: Option<u32>,
+    /// Only for backends that leave the choice, which is ASIO.
+    pub sample_rate: Option<u32>,
     pub midi_input: Option<String>,
     /// An audio input. By default there is none, because the microphone is a private matter.
     pub input_device: Option<String>,
@@ -112,6 +114,7 @@ impl Default for Settings {
             audio_backend: None,
             output_device: None,
             buffer_frames: None,
+            sample_rate: None,
             midi_input: None,
             input_device: None,
             updates: UpdateSettings::default(),
@@ -242,6 +245,7 @@ mod tests {
             audio_backend: Some("ASIO".into()),
             output_device: Some("Köpfhörer (2- \"USB\")".into()),
             buffer_frames: Some(64),
+            sample_rate: Some(96_000),
             midi_input: Some("Keyboard".into()),
             input_device: Some("Mikrofon (2- \"USB\")".into()),
             input_latency: LatencyCompensation::Manual(12.5),

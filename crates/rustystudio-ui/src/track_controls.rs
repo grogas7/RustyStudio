@@ -244,9 +244,10 @@ fn input_meter(ui: &Ui, rect: Rect, id: Id, view: &ViewState, track: &Track) {
         let name = format!("Input level of {}", track.name);
         WidgetInfo::slider(true, f64::from(level), name)
     });
-    response.on_hover_text(match view.input {
-        Some(_) => "Level of the audio input",
-        None => "No audio input is selected. Choose one in Settings > Audio Devices.",
+    response.on_hover_text(match (&view.input, view.driver_inputs()) {
+        (Some(_), _) => "Level of the audio input",
+        (None, None) => "No audio input is selected. Choose one in Settings > Audio Devices.",
+        (None, Some(_)) => "The ASIO driver has no audio input, see Settings > Audio Devices.",
     });
 }
 

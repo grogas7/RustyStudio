@@ -52,7 +52,7 @@ use rustystudio_core::mixer::{ArrangementSnapshot, MAX_BLOCK_FRAMES, PluginPlace
 use rustystudio_core::plugin::PluginProcessor;
 
 use super::recorder::{RecordReceiver, RecordSender, record_channel};
-use super::{AudioBackend, AudioError, InputReceiver};
+use super::{AudioBackend, AudioError, InputCallback, InputReceiver};
 
 /// How long to wait for a closed stream to hand back what it was lent.
 const RETURN_TIMEOUT: Duration = Duration::from_secs(2);
@@ -615,6 +615,16 @@ impl PlaybackEngine {
         self.device.device_info()
     }
 
+    /// See [`AudioBackend::set_input_callback`].
+    pub fn set_input_callback(&mut self, callback: InputCallback) {
+        self.device.set_input_callback(callback);
+    }
+
+    /// See [`AudioBackend::input_problem`].
+    pub fn input_problem(&self) -> Option<AudioError> {
+        self.device.input_problem()
+    }
+
     /// Waits for the callback of a closed stream to be dropped and takes back what it
     /// was lent.
     fn close_link(&mut self) {
@@ -886,6 +896,7 @@ mod tests {
                 channels: self.channels,
                 buffer_size: 192,
                 backend_name: "test".into(),
+                ..DeviceInfo::default()
             }
         }
     }

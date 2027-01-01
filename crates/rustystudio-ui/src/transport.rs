@@ -31,6 +31,7 @@ const NOTHING_ARMED: &str = "No track is armed with audio or MIDI input. \
     Choose the input next to R, below the name of a track, and click R to arm it.";
 const NO_AUDIO_INPUT: &str =
     "No audio input selected. Choose a device in Settings > Audio Devices.";
+const NO_DRIVER_INPUT: &str = "The ASIO driver has no audio input, see Settings > Audio Devices.";
 
 /// The place for how long the recording is, to the left of the buttons.
 const ELAPSED_WIDTH: f32 = 120.0;
@@ -127,7 +128,10 @@ fn check_recording(view: &ViewState) -> (bool, String) {
         hints.push(if no_ports { NO_PORTS } else { NO_INPUT });
     }
     if takes_audio && !has_input {
-        hints.push(NO_AUDIO_INPUT);
+        hints.push(match view.driver_inputs() {
+            None => NO_AUDIO_INPUT,
+            Some(_) => NO_DRIVER_INPUT,
+        });
     }
     let (midi, audio) = (takes_midi && has_port, takes_audio && has_input);
     match (midi, audio) {

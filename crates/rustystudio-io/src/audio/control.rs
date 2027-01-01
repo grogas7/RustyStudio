@@ -40,6 +40,8 @@ pub struct StartOptions {
     pub output: Option<String>,
     /// The size of the buffer that the user prefers for this backend.
     pub buffer_frames: Option<u32>,
+    /// The sample rate that the user prefers, for backends that leave the choice.
+    pub sample_rate: Option<u32>,
     pub midi_input: Option<String>,
     /// The name of the audio input that the user prefers.
     pub audio_input: Option<String>,
@@ -265,6 +267,7 @@ impl Control {
             ));
         }
         let output = options.output.as_deref();
+        self.player.prefer_sample_rate(options.sample_rate);
         self.player.open(preferred, output, |name, error| {
             report(format!("Not using {name}: {error}"));
         })?;
@@ -380,6 +383,12 @@ impl Control {
             AudioCommand::SetBufferSize(frames) => {
                 let result = self.player.set_buffer_size(frames);
                 self.announce_device();
+                result
+            }
+            AudioCommand::SetSampleRate(sample_rate) => {
+                let result = self.player.set_sample_rate(sample_rate);
+                self.announce_device();
+                self.announce_all_plugins();
                 result
             }
             AudioCommand::SetBackend(backend) => {
@@ -783,6 +792,7 @@ mod tests {
             backend: Some("Nonsense".into()),
             output: None,
             buffer_frames: Some(1),
+            sample_rate: Some(1),
             meter: None,
             midi_input: Some("Nobody's keyboard".into()),
             audio_input: Some("Nobody's microphone".into()),
@@ -898,6 +908,7 @@ mod tests {
                 channels: 2,
                 buffer_size: 256,
                 backend_name: "test".into(),
+                ..DeviceInfo::default()
             }
         }
     }
@@ -1055,6 +1066,9 @@ mod tests {
                 plugin,
             },
             AudioCommand::SetBufferSize(0),
+            AudioCommand::SetSampleRate(0),
+            // This device does not leave the choice.
+            AudioCommand::SetSampleRate(96_000),
             AudioCommand::SetMidiInputPort {
                 port: Some("Nobody's keyboard".into()),
             },

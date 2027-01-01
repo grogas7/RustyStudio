@@ -14,7 +14,7 @@ use rustystudio_core::input::InputDeviceInfo;
 use rustystudio_core::message::{BackendKind, DeviceInfo};
 
 use super::AudioError;
-use super::input::{CpalInput, InputBackend, list_input_devices};
+use super::input::{CpalInput, DriverInput, InputBackend, InputCallback, list_input_devices};
 
 /// Fills an interleaved output buffer. Runs on the audio thread, so it must not
 /// allocate, lock, perform I/O or panic.
@@ -35,15 +35,27 @@ pub trait AudioBackend {
     fn reported_latency(&self) -> Duration;
 
     fn device_info(&self) -> DeviceInfo;
+
+    /// Hands over what wants the buffers of the driver's own input, if there is one, see
+    /// [`DeviceInfo::driver_inputs`]. To be called while no stream is open. From the next start on, it gets
+    /// each buffer on the audio thread, right before the output has to fill one of its own.
+    fn set_input_callback(&mut self, _: InputCallback) {}
+
+    /// Why the driver's own input is not open, although there are channels and the output plays.
+    fn input_problem(&self) -> Option<AudioError> {
+        None
+    }
 }
 
 /// Finds and opens the outputs of all backends, and the inputs.
 pub(super) trait Backends {
-    /// Opens an output by its name, or the default one.
+    /// Opens an output by its name, or the default one. If its sample rate can be chosen, it gets
+    /// `sample_rate`. Without that, or if the driver does not support it, it keeps the one that it has.
     fn open(
         &self,
         kind: BackendKind,
         output: Option<&str>,
+        sample_rate: Option<u32>,
     ) -> Result<Box<dyn AudioBackend>, AudioError>;
 
     /// The names of all outputs. Empty if they cannot be found out.
@@ -56,7 +68,7 @@ pub(super) trait Backends {
         buffer_frames: u32,
     ) -> Result<Box<dyn InputBackend>, AudioError>;
 
-    /// All inputs. They do not depend on the backend of the output.
+    /// All inputs that are devices of their own.
     fn inputs(&self) -> Vec<InputDeviceInfo>;
 }
 
@@ -68,11 +80,19 @@ impl Backends for SystemBackends {
         &self,
         kind: BackendKind,
         output: Option<&str>,
+        sample_rate: Option<u32>,
     ) -> Result<Box<dyn AudioBackend>, AudioError> {
         match kind {
-            BackendKind::Wasapi => Ok(Box::new(CpalBackend::open_output(output)?)),
+            BackendKind::Wasapi => {
+                // Shared mode only has the one that is set in the system.
+                let _ = sample_rate;
+                Ok(Box::new(CpalBackend::open_output(output)?))
+            }
             #[cfg(all(windows, feature = "asio"))]
-            BackendKind::Asio => Ok(Box::new(super::AsioBackend::open_output(output)?)),
+            BackendKind::Asio => {
+                let backend = super::AsioBackend::open_output(output, sample_rate)?;
+                Ok(Box::new(backend))
+            }
         }
     }
 
@@ -110,6 +130,7 @@ where
         &self,
         kind: BackendKind,
         output: Option<&str>,
+        _: Option<u32>,
     ) -> Result<Box<dyn AudioBackend>, AudioError> {
         self(kind, output)
     }
@@ -162,7 +183,7 @@ const PREFERRED_BUFFER_FRAMES: u32 = 256;
 pub(super) const CONVERSION_FRAMES: usize = 1024;
 
 /// How long to wait for a closed stream to hand its callback back.
-const CALLBACK_RETURN_TIMEOUT: Duration = Duration::from_secs(2);
+pub(super) const CALLBACK_RETURN_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Plays through an output device of the platform's default host:
 /// WASAPI (shared mode) on Windows, CoreAudio on macOS, ALSA on Linux.
@@ -179,6 +200,12 @@ pub struct CpalBackend {
     /// estimate before the first start.
     buffer_frames: u32,
     running: Option<RunningStream>,
+    /// See [`DeviceInfo::sample_rates`].
+    sample_rates: Vec<u32>,
+    /// The input of the same driver, if it cannot be a device of its own. Its stream is always opened and
+    /// closed together with that of the output: as long as one of them is open, the driver keeps the sample
+    /// rate and the buffers that it has.
+    input: Option<DriverInput>,
 }
 
 impl CpalBackend {
@@ -223,12 +250,62 @@ impl CpalBackend {
             config,
             buffer_frames,
             running: None,
+            sample_rates: Vec::new(),
+            input: None,
         }
     }
 
-    /// Builds and starts a stream with `buffer_size`. On failure the callback is
-    /// handed back so that the caller can try another size.
+    /// For a driver whose sample rate can be chosen, and which has an input of its own.
+    #[cfg(all(windows, feature = "asio"))]
+    pub(super) fn with_input(self, sample_rates: Vec<u32>, input: DriverInput) -> Self {
+        Self {
+            sample_rates,
+            input: Some(input),
+            ..self
+        }
+    }
+
+    /// Builds and starts the streams with `buffer_size`: that of the output, and if the driver has an input,
+    /// that as well. A driver that cannot do both at a time still plays. On failure the callback is handed
+    /// back so that the caller can try another size.
     fn open(
+        &mut self,
+        buffer_size: BufferSize,
+        callback: AudioCallback,
+    ) -> Result<(), (AudioError, Option<AudioCallback>)> {
+        let config = StreamConfig {
+            buffer_size,
+            ..self.config
+        };
+        let device = &self.device;
+        // Before the output, so that it gets each buffer first.
+        let input = self.input.as_mut();
+        let has_input = input.is_some_and(|input| input.open(device, config));
+        let result = match self.open_output_stream(buffer_size, callback) {
+            Err((error, Some(callback))) if has_input => {
+                self.close_input(None);
+                let result = self.open_output_stream(buffer_size, callback);
+                if result.is_ok() {
+                    self.close_input(Some(error));
+                }
+                result
+            }
+            result => result,
+        };
+        if result.is_err() {
+            self.close_input(None);
+        }
+        result
+    }
+
+    /// `problem` is why the input stays closed while the output plays.
+    fn close_input(&mut self, problem: Option<AudioError>) {
+        if let Some(input) = &mut self.input {
+            input.close(problem);
+        }
+    }
+
+    fn open_output_stream(
         &mut self,
         buffer_size: BufferSize,
         callback: AudioCallback,
@@ -286,6 +363,7 @@ impl CpalBackend {
 
 impl AudioBackend for CpalBackend {
     fn start(&mut self, callback: AudioCallback) -> Result<(), AudioError> {
+        self.close_input(None);
         self.running = None;
         match self.open(self.config.buffer_size, callback) {
             Ok(()) => Ok(()),
@@ -299,6 +377,7 @@ impl AudioBackend for CpalBackend {
     }
 
     fn stop(&mut self) -> Result<(), AudioError> {
+        self.close_input(None);
         let Some(running) = self.running.take() else {
             return Ok(());
         };
@@ -324,6 +403,7 @@ impl AudioBackend for CpalBackend {
         };
 
         let previous = self.config.buffer_size;
+        self.close_input(None);
         let callback = running.close()?;
         match self.open(BufferSize::Fixed(frames), callback) {
             Ok(()) => Ok(()),
@@ -349,7 +429,19 @@ impl AudioBackend for CpalBackend {
             channels: self.config.channels,
             buffer_size: self.buffer_frames,
             backend_name: self.backend_name.clone(),
+            sample_rates: self.sample_rates.clone(),
+            driver_inputs: self.input.as_ref().map(DriverInput::channels),
         }
+    }
+
+    fn set_input_callback(&mut self, callback: InputCallback) {
+        if let Some(input) = &mut self.input {
+            input.set_callback(callback);
+        }
+    }
+
+    fn input_problem(&self) -> Option<AudioError> {
+        self.input.as_ref().and_then(DriverInput::problem)
     }
 }
 
@@ -567,7 +659,7 @@ pub(super) mod tests {
             );
             // An ASIO driver would have to be loaded for this.
             if *kind == BackendKind::Wasapi {
-                let error = SystemBackends.open(*kind, Some(name)).err();
+                let error = SystemBackends.open(*kind, Some(name), None).err();
                 assert!(error.is_some_and(|error| error != AudioError::DeviceNotFound));
             }
         }

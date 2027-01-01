@@ -2,6 +2,29 @@
 
 What has changed in each version of RustyStudio, for its users. Until version 0.5.0, it was called TrackRust.
 
+## Unreleased
+
+### New
+
+- **The sample rate of an ASIO driver can be chosen**, in the settings of the audio device. The list has what the
+  driver supports. It changes for input and output at the same time, and playback goes on. If the driver does not
+  accept a rate, the old one stays, with the reason. RustyStudio remembers the rate for the next start.
+- The buffer size also says how long it is, for example "256 frames (5.8 ms)".
+
+### Changed
+
+- **With ASIO, the audio input comes from the same driver as the output.** There is no input device to choose any
+  more, and no message about different sample rates. Which devices the driver listens to is set in its own
+  control panel, as with ASIO4ALL. Monitoring is faster, because there is no buffer in reserve.
+- If a project has clips, ASIO drivers are opened at their sample rate.
+- The settings only show the name of the ASIO driver, without "First ASIO driver" in front of it.
+
+### What to know before you start
+
+- While RustyStudio plays through ASIO, the input of the driver is always open. Nothing is heard or recorded until a
+  track is armed for it.
+- With WASAPI, everything is as before.
+
 ## 0.6.0 (2027-01-01)
 
 TrackRust is now called RustyStudio. It works as before, but starts afresh: it does not take over anything from
