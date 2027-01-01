@@ -6,8 +6,8 @@
 //! ```text
 //! (
 //!     entries: [
-//!         (project_path: Some("C:\\Music\\song.trackrust"), autosave_file: "song.1.trackrust", saved_at: 1767000000),
-//!         (project_path: None, autosave_file: "untitled.1.trackrust", saved_at: 1767000100),
+//!         (project_path: Some("C:\\Music\\song.rustudio"), autosave_file: "song.1.rustudio", saved_at: 1767000000),
+//!         (project_path: None, autosave_file: "untitled.1.rustudio", saved_at: 1767000100),
 //!     ],
 //! )
 //! ```
@@ -252,7 +252,7 @@ mod tests {
     fn unsaved_projects_are_found_and_can_be_forgotten() {
         let folder = TestFolder::new("recovery");
         let recovery = Recovery::new(folder.0.join("recovery"));
-        let song = folder.0.join("song.trackrust");
+        let song = folder.0.join("song.rustudio");
         project(100.0).save(&song).unwrap();
         set_age(&song, -60);
         recovery.autosave(&project(101.0), None).unwrap();
@@ -286,7 +286,7 @@ mod tests {
     fn only_copies_that_are_newer_than_the_project_count() {
         let folder = TestFolder::new("recovery-age");
         let recovery = Recovery::new(folder.0.join("recovery"));
-        let song = folder.0.join("song.trackrust");
+        let song = folder.0.join("song.rustudio");
         recovery.autosave(&project(102.0), Some(&song)).unwrap();
         // The project is missing.
         assert_eq!(names(&recovery.scan().unwrap()), ["song"]);

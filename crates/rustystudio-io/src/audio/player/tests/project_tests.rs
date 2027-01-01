@@ -226,7 +226,7 @@ fn a_project_comes_back_exactly_as_it_was() {
             .unwrap();
         old.settle();
     }
-    let path = folder.file("song.trackrust");
+    let path = folder.file("song.rustudio");
     old.with_audio(|player| player.save_project(&path)).unwrap();
 
     let saved = Project::load(&path).unwrap();
@@ -267,7 +267,7 @@ fn what_is_missing_does_not_stop_the_rest() {
     let bus_id = fill(&mut old, &audio);
     old.player.import_clip(4, &other, 3.0).unwrap();
     old.settle();
-    let path = folder.file("song.trackrust");
+    let path = folder.file("song.rustudio");
     old.with_audio(|player| player.save_project(&path)).unwrap();
     fs::remove_file(&audio).unwrap();
     let mut project = Project::load(&path).unwrap();
@@ -320,7 +320,7 @@ fn what_is_missing_does_not_stop_the_rest() {
 #[test]
 fn a_plugin_with_another_name_is_still_loaded() {
     let folder = TestFolder::new("renamed");
-    let path = folder.file("song.trackrust");
+    let path = folder.file("song.rustudio");
     let mut arrangement = Arrangement::default();
     arrangement.add_track(1);
     let descriptor = PluginDescriptor {
@@ -344,7 +344,7 @@ fn a_plugin_with_another_name_is_still_loaded() {
 fn clips_with_another_sample_rate_are_silent() {
     let folder = TestFolder::new("rate");
     let audio = folder.wav("line.wav", RATE);
-    let path = folder.file("song.trackrust");
+    let path = folder.file("song.rustudio");
     let mut old = player_with_plugins(&[RATE]);
     old.player.import_clip(1, &audio, 0.0).unwrap();
     old.player.save_project(&path).unwrap();
@@ -366,14 +366,14 @@ fn clips_with_another_sample_rate_are_silent() {
 #[test]
 fn a_file_that_cannot_be_opened_changes_nothing() {
     let folder = TestFolder::new("refused");
-    let path = folder.file("song.trackrust");
+    let path = folder.file("song.rustudio");
     fs::write(&path, "(format_version: 7)").unwrap();
     let mut fixture = player_with_plugins(&[RATE]);
     fixture.add_clip(1, 0.5, RATE);
     fixture.play();
     fixture.settle();
     let before = fixture.player.arrangement().clone();
-    for path in [path, folder.file("none.trackrust")] {
+    for path in [path, folder.file("none.rustudio")] {
         let error = fixture.player.open_project(&path).unwrap_err();
         assert!(matches!(error, AudioError::ProjectError(_)));
     }
@@ -384,7 +384,7 @@ fn a_file_that_cannot_be_opened_changes_nothing() {
     assert!(fixture.run().playing);
 
     // Neither does a file that cannot be written.
-    let missing = folder.file("missing").join("song.trackrust");
+    let missing = folder.file("missing").join("song.rustudio");
     assert!(fixture.player.save_project(&missing).is_err());
     assert!(fixture.player.project_status().dirty);
     assert_eq!(fixture.player.project_status().path, None);
@@ -441,7 +441,7 @@ fn a_new_project_leaves_nothing_behind() {
 #[test]
 fn a_recording_does_not_get_into_the_next_project() {
     let folder = TestFolder::new("recording");
-    let path = folder.file("song.trackrust");
+    let path = folder.file("song.rustudio");
     let mut fixture = player_with_plugins(&[RATE]);
     // The next project has an armed track as well, with the same ID.
     let midi = InputSource::Midi;
@@ -467,7 +467,7 @@ fn a_recording_does_not_get_into_the_next_project() {
 fn ids_go_on_after_those_of_the_project() {
     let folder = TestFolder::new("ids");
     let audio = folder.wav("line.wav", RATE);
-    let path = folder.file("song.trackrust");
+    let path = folder.file("song.rustudio");
     let mut fixture = player_with_plugins(&[RATE]);
     let bus_id = fill(&mut fixture, &audio);
     fixture.player.add_track().unwrap();
@@ -498,7 +498,7 @@ fn ids_go_on_after_those_of_the_project() {
 fn everything_that_would_be_lost_counts_as_a_change() {
     let folder = TestFolder::new("dirty");
     let audio = folder.wav("line.wav", RATE);
-    let path = folder.file("song.trackrust");
+    let path = folder.file("song.rustudio");
     let mut fixture = player_with_plugins(&[RATE]);
     let bus_id = fill(&mut fixture, &audio);
     let clip_id = fixture.player.arrangement().midi_clips[0].id;
@@ -604,7 +604,7 @@ fn everything_that_would_be_lost_counts_as_a_change() {
 #[test]
 fn a_change_in_the_window_of_a_plugin_counts() {
     let folder = TestFolder::new("editor");
-    let path = folder.file("song.trackrust");
+    let path = folder.file("song.rustudio");
     let mut fixture = player_with_plugins(&[RATE]);
     let descriptor = vst3_test_plugin::descriptor();
     fixture.player.load_plugin(OnTrack(1), &descriptor).unwrap();
@@ -633,7 +633,7 @@ fn a_change_in_the_window_of_a_plugin_counts() {
 #[test]
 fn values_set_by_hand_are_saved_while_automation_plays() {
     let folder = TestFolder::new("automated");
-    let path = folder.file("song.trackrust");
+    let path = folder.file("song.rustudio");
     let mut fixture = player_with_plugins(&[RATE]);
     let descriptor = test_plugin::descriptor::<2>();
     fixture.player.load_plugin(OnTrack(1), &descriptor).unwrap();
@@ -661,7 +661,7 @@ fn values_set_by_hand_are_saved_while_automation_plays() {
 #[test]
 fn saving_only_interrupts_the_plugins() {
     let folder = TestFolder::new("while-playing");
-    let path = folder.file("song.trackrust");
+    let path = folder.file("song.rustudio");
     let mut fixture = player_with_plugins(&[RATE]);
     fixture.add_clip(1, 0.5, RATE);
     let descriptor = test_plugin::descriptor::<2>();
@@ -690,7 +690,7 @@ fn saving_only_interrupts_the_plugins() {
 #[test]
 fn a_device_that_does_not_respond_only_costs_the_state() {
     let folder = TestFolder::new("dead-device");
-    let path = folder.file("song.trackrust");
+    let path = folder.file("song.rustudio");
     let mut fixture = player_with_plugins(&[RATE]);
     for track_id in 1..=4 {
         fixture.install(OnTrack(track_id), RATE);
@@ -779,7 +779,7 @@ fn changes_are_autosaved_and_can_be_recovered() {
     // It could crash again before anything is saved.
     assert_eq!(fixture.player.find_recoverable().unwrap(), found);
 
-    let path = folder.file("song.trackrust");
+    let path = folder.file("song.rustudio");
     fixture
         .with_audio(|player| player.save_project(&path))
         .unwrap();
@@ -789,7 +789,7 @@ fn changes_are_autosaved_and_can_be_recovered() {
 #[test]
 fn autosaving_never_touches_the_project_itself() {
     let folder = TestFolder::new("autosave-saved");
-    let path = folder.file("song.trackrust");
+    let path = folder.file("song.rustudio");
     let mut fixture = autosaving(&folder);
     set_bpm(&mut fixture, 100.0);
     fixture.player.save_project(&path).unwrap();
@@ -797,7 +797,7 @@ fn autosaving_never_touches_the_project_itself() {
     assert_eq!(fixture.player.find_recoverable().unwrap(), []);
     set_bpm(&mut fixture, 101.0);
     fixture.player.autosave_if_due().unwrap();
-    let copy = folder.file("recovery").join("song.1.trackrust");
+    let copy = folder.file("recovery").join("song.1.rustudio");
     let first = fs::metadata(&copy).unwrap().modified().unwrap();
     // Not again without another change.
     fixture.player.autosave_if_due().unwrap();
@@ -848,7 +848,7 @@ fn damaged_copies_are_reported() {
     let mut fixture = autosaving(&folder);
     set_bpm(&mut fixture, 101.0);
     fixture.player.autosave_if_due().unwrap();
-    let copy = folder.file("recovery").join("untitled.1.trackrust");
+    let copy = folder.file("recovery").join("untitled.1.rustudio");
     let text = fs::read_to_string(&copy).unwrap();
     fs::write(&copy, &text[..text.len() / 2]).unwrap();
 
@@ -894,7 +894,7 @@ fn autosaving_waits_for_its_time_and_can_be_off() {
 #[test]
 fn the_height_of_a_track_is_saved_but_changes_nothing_else() {
     let folder = TestFolder::new("height");
-    let path = folder.file("song.trackrust");
+    let path = folder.file("song.rustudio");
     let mut fixture = player_with_plugins(&[RATE]);
     fixture.settle();
     fixture.player.take_arrangement_changed();

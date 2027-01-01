@@ -12,7 +12,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 /// The folder with this name is the program's own.
-const APP_NAME: &str = "TrackRust";
+const APP_NAME: &str = "RustyStudio";
 
 /// The folders that the program keeps its own files in. They may not exist yet.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -307,7 +307,7 @@ pub(crate) mod tests {
         let folders = AppFolders::of_user().unwrap();
         for path in [folders.settings_file(), folders.recovery()] {
             assert!(path.is_absolute());
-            assert_eq!(path.parent().unwrap().file_name().unwrap(), "TrackRust");
+            assert_eq!(path.parent().unwrap().file_name().unwrap(), "RustyStudio");
         }
     }
 }

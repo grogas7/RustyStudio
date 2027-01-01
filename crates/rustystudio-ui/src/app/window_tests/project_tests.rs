@@ -21,7 +21,7 @@ impl TestFolder {
 
     /// An empty file, which is enough to be on the list of recent projects.
     fn project(&self, name: &str) -> PathBuf {
-        let path = self.0.join(format!("{name}.trackrust"));
+        let path = self.0.join(format!("{name}.rustudio"));
         fs::write(&path, "").unwrap();
         path
     }
@@ -176,7 +176,7 @@ fn unsaved_changes_are_not_lost_without_asking() {
 
 #[test]
 fn projects_can_be_saved_while_typing() {
-    let path = PathBuf::from("song.trackrust");
+    let path = PathBuf::from("song.rustudio");
     let mut window = Window::new();
     window.is_open(Some(&path), false);
     window.scan();
@@ -245,7 +245,7 @@ fn quitting_asks_in_the_same_way() {
         window.click("Save");
         assert_eq!(window.dialog.take(), Some(Dialog::SaveProject));
         assert!(!window.closing);
-        let path = PathBuf::from("song.trackrust");
+        let path = PathBuf::from("song.rustudio");
         window
             .app
             .file_chosen(Dialog::SaveProject, Some(path.clone()));
@@ -394,8 +394,8 @@ fn recent_projects_are_on_the_page_and_in_the_menu() {
 fn autosaved_copies_are_offered_one_by_one() {
     let saved_at = rustystudio_core::files::unix_time() - 150;
     let entry = |name: Option<&str>| RecoveryEntry {
-        project_path: name.map(|name| format!("{name}.trackrust").into()),
-        autosave_file: "a.trackrust".into(),
+        project_path: name.map(|name| format!("{name}.rustudio").into()),
+        autosave_file: "a.rustudio".into(),
         saved_at,
     };
     let found = |name, problem: Option<&str>| Recoverable {

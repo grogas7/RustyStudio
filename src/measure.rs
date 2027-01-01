@@ -583,7 +583,7 @@ fn soak(
     mut print: impl FnMut(String),
 ) -> Result<Soaked, RustyStudioError> {
     const MIB: f64 = 1024.0 * 1024.0;
-    let project = rig.files[0].with_file_name("soak.trackrust");
+    let project = rig.files[0].with_file_name("soak.rustudio");
     let recovery = project.with_file_name("recovery");
     let start = Instant::now();
     let mut next_sample = start;
@@ -939,7 +939,7 @@ mod tests {
         let before = rig.arrangement.clone();
         for round in [0, 4, 19] {
             for step in STEPS {
-                let project = folder.0.join("soak.trackrust");
+                let project = folder.0.join("soak.rustudio");
                 step(&mut rig, round, &[], &project).unwrap();
                 rig.sync().unwrap();
                 assert_eq!(rig.errors, Vec::<String>::new());

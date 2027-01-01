@@ -413,7 +413,7 @@ fn recordings_are_saved_with_the_project() {
     assert!(fixture.player.project_status().dirty);
 
     fs::create_dir_all(folder.file("song")).unwrap();
-    let path = folder.file("song").join("song.trackrust");
+    let path = folder.file("song").join("song.rustudio");
     fixture.player.save_project(&path).unwrap();
     let saved = record(&mut fixture);
     let recordings = folder.file("song").join("Recordings");
@@ -429,7 +429,7 @@ fn recordings_are_saved_with_the_project() {
 
     // The folder of the project can move, and then the file is where it is now.
     fs::rename(folder.file("song"), folder.file("moved")).unwrap();
-    let path = folder.file("moved").join("song.trackrust");
+    let path = folder.file("moved").join("song.rustudio");
     let before = fixture.player.arrangement().clone();
     assert_eq!(fixture.player.open_project(&path), Ok(Vec::new()));
     let clips = &fixture.player.arrangement().clips;

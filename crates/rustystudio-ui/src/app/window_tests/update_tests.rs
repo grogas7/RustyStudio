@@ -435,7 +435,7 @@ fn unsaved_changes_can_be_saved_first() {
         let mut window = Window::new();
         window.key(Modifiers::NONE, Key::T);
         assert_eq!(window.carry_out(), [AudioCommand::AddTrack]);
-        let path = Some(PathBuf::from("song.trackrust"));
+        let path = Some(PathBuf::from("song.rustudio"));
         window.tell(AudioEvent::ProjectChanged(ProjectStatus {
             path,
             dirty: true,
@@ -457,7 +457,7 @@ fn unsaved_changes_can_be_saved_first() {
     let (mut window, service) = changed();
     window.click("Save first");
     let save = AudioCommand::SaveProject {
-        path: "song.trackrust".into(),
+        path: "song.rustudio".into(),
     };
     assert_eq!(window.sent_commands(), std::slice::from_ref(&save));
     // The disk is full. Nothing is lost.

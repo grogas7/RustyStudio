@@ -232,7 +232,7 @@ fn samplers_are_saved_with_the_project() {
         value: 0.8,
     });
     let before = settings(&fixture);
-    let project = folder.file("song/song.trackrust");
+    let project = folder.file("song/song.rustudio");
     fixture
         .with_audio(|player| player.save_project(&project))
         .unwrap();
@@ -242,7 +242,7 @@ fn samplers_are_saved_with_the_project() {
     // The folder is somewhere else by now.
     fs::rename(folder.file("song"), folder.file("moved")).unwrap();
     let mut fixture = player(&[RATE]);
-    let project = folder.file("moved/song.trackrust");
+    let project = folder.file("moved/song.rustudio");
     let warnings = fixture.with_audio(|player| player.open_project(&project));
     assert_eq!(warnings, Ok(vec![]));
     let after = settings(&fixture);
@@ -270,7 +270,7 @@ fn a_missing_sample_is_silent_and_stays_in_the_project() {
     let file = stereo(&folder, "a.wav", [0.5; 2], RATE);
     let mut fixture = with_sampler(&[RATE], &file);
     fixture.player.set_instrument_param(1, ROOT_NOTE, 50.0);
-    let project = folder.file("song.trackrust");
+    let project = folder.file("song.rustudio");
     fixture
         .with_audio(|player| player.save_project(&project))
         .unwrap();
@@ -323,7 +323,7 @@ fn autosaved_copies_know_where_the_sample_is() {
         ..Preferences::default()
     });
     fixture.with_audio(Player::autosave_if_due).unwrap();
-    let copy = folder.file("recovery").join("untitled.1.trackrust");
+    let copy = folder.file("recovery").join("untitled.1.rustudio");
     let copy = Project::load(&copy).unwrap();
     let sample = copy.arrangement.tracks[0].sampler.sample.as_ref();
     assert_eq!(sample.unwrap().path, file);

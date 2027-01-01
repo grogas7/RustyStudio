@@ -181,7 +181,7 @@ fn a_removed_track_comes_back_with_all_effects() {
 #[test]
 fn a_chain_is_the_same_after_it_is_opened_again() {
     let folder = TestFolder::new("chain");
-    let path = folder.file("song.trackrust");
+    let path = folder.file("song.rustudio");
     let mut fixture = player_with_plugins(&[RATE]);
     let bus_id = fixture.add_bus();
     let mut wanted = Vec::new();
@@ -240,7 +240,7 @@ fn a_chain_is_the_same_after_it_is_opened_again() {
 #[test]
 fn an_older_project_has_one_effect_where_it_had_a_plugin() {
     let folder = TestFolder::new("single");
-    let path = folder.file("old.trackrust");
+    let path = folder.file("old.rustudio");
     let plugin = |path: &str| {
         format!(
             "Some((format: Clap, id: \"{}\", name: \"Test Gain\", vendor: \"\", version: \"\", \

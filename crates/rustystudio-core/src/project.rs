@@ -88,7 +88,7 @@ use crate::plugin::{ParamInfo, PluginState, PluginStateData};
 pub const FORMAT_VERSION: u32 = 2;
 
 /// How the names of project files end, without the dot.
-pub const PROJECT_EXTENSION: &str = "trackrust";
+pub const PROJECT_EXTENSION: &str = "rustudio";
 
 /// Nothing can be any later, so that no calculation with it ever overflows. This is centuries.
 const MAX_BEAT: f64 = 1e10;

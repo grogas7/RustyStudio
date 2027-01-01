@@ -441,15 +441,15 @@ mod tests {
             std::env::temp_dir().join(format!("rustystudio-ui-{}-ext", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let file = |name: &str| folder.join(name);
-        for name in ["a.trackrust", "A.TrackRust"] {
+        for name in ["a.rustudio", "A.RUSTUDIO"] {
             assert_eq!(with_extension(file(name)), Ok(file(name)));
         }
         let completed = with_extension(file("song v1.2"));
-        assert_eq!(completed, Ok(file("song v1.2.trackrust")));
-        std::fs::write(file("b.trackrust"), "").unwrap();
+        assert_eq!(completed, Ok(file("song v1.2.rustudio")));
+        std::fs::write(file("b.rustudio"), "").unwrap();
         assert!(with_extension(file("b")).is_err());
         // The dialog has asked about this one.
-        assert!(with_extension(file("b.trackrust")).is_ok());
+        assert!(with_extension(file("b.rustudio")).is_ok());
         std::fs::remove_dir_all(&folder).unwrap();
     }
 

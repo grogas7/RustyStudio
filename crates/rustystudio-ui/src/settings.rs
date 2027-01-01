@@ -219,7 +219,7 @@ mod tests {
     fn settings_survive_in_a_file() {
         let file = file("settings");
         assert_eq!(Settings::load(&file), (Settings::default(), None));
-        let project = file.with_file_name("song.trackrust");
+        let project = file.with_file_name("song.rustudio");
         fs::write(&project, "").unwrap();
         let settings = Settings {
             color_scheme: ColorScheme::Light,
@@ -294,7 +294,7 @@ mod tests {
     #[test]
     fn recent_projects_begin_with_the_latest() {
         let file = file("recent");
-        let path = |number: usize| file.with_file_name(format!("{number}.trackrust"));
+        let path = |number: usize| file.with_file_name(format!("{number}.rustudio"));
         let mut settings = Settings::default();
         for number in 0..12 {
             fs::write(path(number), "").unwrap();

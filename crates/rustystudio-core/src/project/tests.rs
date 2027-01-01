@@ -171,7 +171,7 @@ fn with(from: &str, to: &str) -> Result<Project, ProjectError> {
 #[test]
 fn everything_survives_in_a_file() {
     let folder = TestFolder::new("project");
-    let path = folder.0.join("song.trackrust");
+    let path = folder.0.join("song.rustudio");
     // Somewhere else, so the path stays as it is.
     let audio = std::env::temp_dir().join("a.wav");
     let mut project = Project {
@@ -182,7 +182,7 @@ fn everything_survives_in_a_file() {
     let loaded = Project::load(&path).unwrap();
     assert_eq!(loaded, project);
     assert_eq!(loaded.format_version, FORMAT_VERSION);
-    assert_eq!(folder.files(), ["song.trackrust"]);
+    assert_eq!(folder.files(), ["song.rustudio"]);
 
     // What only matters while the program runs does not.
     project.arrangement.clips[0].peak = Arc::new(vec![(-1.0, 1.0)]);
@@ -195,7 +195,7 @@ fn everything_survives_in_a_file() {
 #[test]
 fn saving_again_does_not_change_the_file() {
     let folder = TestFolder::new("same");
-    let path = folder.0.join("song.trackrust");
+    let path = folder.0.join("song.rustudio");
     let mut project = project();
     let clip = project.arrangement.clips[0].clone();
     project.arrangement.clips = [(4, 1), (7, 2), (8, 1)]
@@ -241,21 +241,21 @@ fn audio_in_the_folder_of_the_project_moves_along() {
     let (old, new) = (folder.0.join("old"), folder.0.join("new"));
     fs::create_dir_all(&old).unwrap();
     let project = Project::new(arrangement(old.join("audio").join("a.wav")));
-    project.save(&old.join("song.trackrust")).unwrap();
-    let text = fs::read_to_string(old.join("song.trackrust")).unwrap();
+    project.save(&old.join("song.rustudio")).unwrap();
+    let text = fs::read_to_string(old.join("song.rustudio")).unwrap();
     assert!(text.contains("\"audio/a.wav\""), "{text}");
 
     fs::rename(&old, &new).unwrap();
-    let loaded = Project::load(&new.join("song.trackrust")).unwrap();
+    let loaded = Project::load(&new.join("song.rustudio")).unwrap();
     let audio = &loaded.arrangement.clips[0].source_path;
     assert_eq!(*audio, new.join("audio").join("a.wav"));
 
     // Not if it is next to the folder, even with a similar name.
     let outside = folder.0.join("new audio").join("a.wav");
     let project = Project::new(arrangement(outside.clone()));
-    project.save(&new.join("song.trackrust")).unwrap();
+    project.save(&new.join("song.rustudio")).unwrap();
     fs::rename(&new, &old).unwrap();
-    let loaded = Project::load(&old.join("song.trackrust")).unwrap();
+    let loaded = Project::load(&old.join("song.rustudio")).unwrap();
     assert_eq!(loaded.arrangement.clips[0].source_path, outside);
 }
 
@@ -286,15 +286,15 @@ fn a_sampler_is_saved_with_the_path_of_its_sample() {
     let (old, new) = (folder.0.join("old"), folder.0.join("new"));
     fs::create_dir_all(&old).unwrap();
     let project = with_sampler(old.join("samples").join("kick.wav"));
-    project.save(&old.join("song.trackrust")).unwrap();
-    let text = fs::read_to_string(old.join("song.trackrust")).unwrap();
+    project.save(&old.join("song.rustudio")).unwrap();
+    let text = fs::read_to_string(old.join("song.rustudio")).unwrap();
     assert!(text.contains("instrument: Some(Sampler)"), "{text}");
     // In the folder of the project, like the audio of clips. The audio itself is not in there.
     assert!(text.contains("\"samples/kick.wav\""), "{text}");
     assert!(!text.contains("44100"), "{text}");
 
     fs::rename(&old, &new).unwrap();
-    let loaded = Project::load(&new.join("song.trackrust")).unwrap();
+    let loaded = Project::load(&new.join("song.rustudio")).unwrap();
     let track = &loaded.arrangement.tracks[1];
     assert_eq!(track.instrument, Some(InstrumentKind::Sampler));
     let expected = SamplerSettings {
@@ -309,7 +309,7 @@ fn a_sampler_is_saved_with_the_path_of_its_sample() {
 
     // Somewhere else, the whole path is saved.
     let outside = folder.0.join("samples").join("kick.wav");
-    let file = new.join("song.trackrust");
+    let file = new.join("song.rustudio");
     with_sampler(outside.clone()).save(&file).unwrap();
     let loaded = Project::load(&file).unwrap();
     let sample = loaded.arrangement.tracks[1].sampler.sample.as_ref();
@@ -517,15 +517,15 @@ fn only_known_versions_are_opened() {
 #[test]
 fn a_file_that_cannot_be_read_is_an_error() {
     let folder = TestFolder::new("unreadable");
-    let path = folder.0.join("song.trackrust");
+    let path = folder.0.join("song.rustudio");
     let error = Project::load(&path).unwrap_err();
-    assert!(matches!(&error, ProjectError::Io(text) if text.contains("song.trackrust")));
+    assert!(matches!(&error, ProjectError::Io(text) if text.contains("song.rustudio")));
     fs::write(&path, [0xFF, 0xFE, 0x00]).unwrap();
     assert_eq!(Project::load(&path), Err(ProjectError::NotAProject));
     // Neither does a failed attempt to save leave anything behind.
-    let missing = folder.0.join("missing").join("song.trackrust");
+    let missing = folder.0.join("missing").join("song.rustudio");
     assert!(matches!(project().save(&missing), Err(ProjectError::Io(_))));
-    assert_eq!(folder.files(), ["song.trackrust"]);
+    assert_eq!(folder.files(), ["song.rustudio"]);
 }
 
 /// The rest of the program relies on all of this, the audio thread included.
@@ -899,7 +899,7 @@ fn the_plugin_of_an_older_project_becomes_the_first_effect() {
 #[test]
 fn effects_are_numbered_in_their_order_when_they_are_saved() {
     let folder = TestFolder::new("slots");
-    let path = folder.0.join("song.trackrust");
+    let path = folder.0.join("song.rustudio");
     let mut project = Project::new(Arrangement::default());
     let arrangement = &mut project.arrangement;
     arrangement.add_track(1);

@@ -768,7 +768,7 @@ mod tests {
     #[test]
     fn starts_with_what_is_available() {
         let folder = folder("start");
-        let path = folder.join("song.trackrust");
+        let path = folder.join("song.rustudio");
         let project = Project::new(Arrangement {
             bpm: 99.0,
             ..Arrangement::default()
@@ -826,7 +826,7 @@ mod tests {
     #[test]
     fn reports_what_happens_to_the_project() {
         let folder = folder("report");
-        let path = folder.join("song.trackrust");
+        let path = folder.join("song.rustudio");
         let (mut control, events) = control();
         control.open(&StartOptions::default());
         about_project(&events);
@@ -837,7 +837,7 @@ mod tests {
         let save = |path: &Path| AudioCommand::SaveProject {
             path: path.to_owned(),
         };
-        control.handle(save(&folder.join("missing").join("song.trackrust")));
+        control.handle(save(&folder.join("missing").join("song.rustudio")));
         assert!(matches!(
             &about_project(&events)[..],
             [AudioEvent::ProjectFailed(_)]
@@ -863,7 +863,7 @@ mod tests {
             [opened.clone(), status(None, false)]
         );
         control.handle(AudioCommand::OpenProject {
-            path: folder.join("missing.trackrust"),
+            path: folder.join("missing.rustudio"),
         });
         assert!(matches!(
             &about_project(&events)[..],
@@ -1323,7 +1323,7 @@ mod tests {
     #[test]
     fn a_folder_that_cannot_be_written_to_is_reported() {
         let folder = folder("read-only");
-        let existing = folder.join("old.trackrust");
+        let existing = folder.join("old.rustudio");
         let (mut control, events) = control();
         control.open(&StartOptions {
             recovery: Some(folder.join("recovery")),
@@ -1341,12 +1341,12 @@ mod tests {
         let read_only = ReadOnly::new(&folder);
 
         control.handle(AudioCommand::Edit(EditCommand::SetBpm { bpm: 99.0 }));
-        for path in [existing.clone(), folder.join("new.trackrust")] {
+        for path in [existing.clone(), folder.join("new.rustudio")] {
             about_project(&events);
             control.handle(AudioCommand::SaveProject { path });
             let events = about_project(&events);
             assert!(
-                matches!(&events[..], [AudioEvent::ProjectFailed(text)] if text.contains(".trackrust")),
+                matches!(&events[..], [AudioEvent::ProjectFailed(text)] if text.contains(".rustudio")),
                 "{events:?}"
             );
         }

@@ -345,7 +345,7 @@ fn parameters_follow_automation_and_return() {
 }
 
 fn save(fixture: &mut Fixture, folder: &TestFolder) -> PathBuf {
-    let file = folder.file("song.trackrust");
+    let file = folder.file("song.rustudio");
     fixture
         .with_audio(|player| player.save_project(&file))
         .unwrap();
