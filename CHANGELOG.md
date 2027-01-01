@@ -2,14 +2,24 @@
 
 What has changed in each version of RustyStudio, for its users. Until version 0.5.0, it was called TrackRust.
 
-## Unreleased
+## 0.7.1 (2027-01-01)
+
+Looking for updates works in networks with many users as well. There is an installer for Windows, but no package for
+macOS yet.
 
 ### Fixed
 
-- **Checking for updates no longer runs into the limit of GitHub for requests from one network.** RustyStudio now looks
-  at the page of the latest release, which has no such limit. It only asks the limited service if that does not work, or
-  for what is new in a version that it offers.
-- If that limit is reached nevertheless, the message says what happens next and when to try again.
+- **Checking for updates no longer runs into the limit of GitHub for requests from one network.** RustyStudio now asks
+  for the page of the latest release (`releases/latest`), and GitHub redirects it to the newest version. There is no such
+  limit for that. The API of GitHub, which has the limit, is only asked if this does not work, or for what is new in a
+  version that is offered.
+- If the limit is reached nevertheless, the message is clearer: it says that the next check happens automatically, and
+  that you can try again in about an hour.
+
+### What to know before you start
+
+- Versions up to 0.7.0 still look for updates in the old way. If they report too many requests, try again in an hour, or
+  download the installer from the page of the release.
 
 ## 0.7.0 (2027-01-01)
 

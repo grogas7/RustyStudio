@@ -1,4 +1,4 @@
-# Known issues and limitations of 0.7.0
+# Known issues and limitations of 0.7.1
 
 What does not work, or not in the way you may expect. The [roadmap](ROADMAP.md) has what is planned for
 later. Please report anything else as an
