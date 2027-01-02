@@ -75,8 +75,8 @@ pub struct Settings {
 #[serde(default)]
 pub(crate) struct UpdateSettings {
     pub check_on_startup: bool,
-    /// When GitHub has told the latest version for the last time, in seconds since 1970. Until a day later, the
-    /// program does not ask again by itself, see [`updater`](rustystudio_core::updater).
+    /// When GitHub has told the latest version for the last time, in seconds since 1970. Only to
+    /// be shown: the program asks with every start.
     pub last_check: Option<u64>,
     /// The latest version at that time, which may be the one that is running.
     pub last_seen_version: Option<String>,

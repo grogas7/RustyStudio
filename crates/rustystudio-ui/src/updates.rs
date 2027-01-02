@@ -4,10 +4,10 @@
 //! and reports through a channel that is looked at with every frame. Neither the window nor the control
 //! thread nor the audio ever waits for it, and playback goes on behind the questions.
 //!
-//! The program looks for a new version when it starts, but only once a day. Whatever goes wrong with that
-//! is nobody's business but the console's. If there is a new version, the question about it waits until the
-//! user can deal with it: not in the first seconds, not while a project is opened, not while something else
-//! asks a question or the mouse is in use, and never during a recording.
+//! The program looks for a new version whenever it starts, unless the user has turned that off. Whatever goes
+//! wrong with that is nobody's business but the console's. If there is a new version, the question about it
+//! waits until the user can deal with it: not in the first seconds, not while a project is opened, not while
+//! something else asks a question or the mouse is in use, and never during a recording.
 //!
 //! Like in [`projects`](crate::projects), what has to happen to the rest of the program is returned as a
 //! [`Wish`].
@@ -22,7 +22,7 @@ use rustystudio_core::files::unix_time;
 use rustystudio_core::message::{AudioEvent, ProjectStatus};
 use rustystudio_core::updater::{
     CURRENT_VERSION, Downloaded, Progress, ReleaseInfo, UpdateAvailable, UpdateError,
-    UpdateService, is_check_due, is_newer,
+    UpdateService, is_newer,
 };
 
 use crate::action::has_question;
@@ -212,7 +212,7 @@ impl Updates {
         let time = ui.input(|input| input.time);
         if self.start.is_none() {
             self.start = Some(time);
-            if settings.check_on_startup && is_check_due(settings.last_check, unix_time()) {
+            if settings.check_on_startup {
                 self.start_check();
             }
         }

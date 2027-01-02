@@ -409,13 +409,13 @@ project itself. After a crash, it offers this copy when it starts. The time can 
 
 ### Updates
 
-When RustyStudio starts, it asks GitHub for the latest [release](https://github.com/grogas7/RustyStudio/releases), at
-most once a day. This happens in the background. Without an internet connection, nothing happens at all. If there
-is a newer version, RustyStudio tells you what is new:
+When RustyStudio starts, it asks GitHub for the latest [release](https://github.com/grogas7/RustyStudio/releases).
+This happens in the background. Without an internet connection, nothing happens at all. If there is a newer version,
+RustyStudio tells you what is new:
 
 - **Update now** downloads the installer for Windows. You can cancel that at any time.
 - **Skip this version** never mentions this version again.
-- **Remind me later** asks again the next day.
+- **Remind me later** asks again the next time that RustyStudio starts.
 
 After the download, RustyStudio compares the checksum of the installer with the one in `SHA256SUMS.txt` of the
 release. If it is not the same, the installer is deleted. If a release has no such file, RustyStudio says that the

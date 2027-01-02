@@ -240,7 +240,7 @@ Updates (`rustystudio-core/src/updater.rs`) come from the releases on GitHub. Th
 on a thread of its own through the trait `UpdateService`, which the tests replace. Read `updater/install.rs`
 before changing how an update is installed.
 
-- **GitHub is asked at most once in 24 hours**, unless the user wants it.
+- **GitHub is asked once with every start**, unless the user has turned that off, and whenever the user wants it.
 - **The redirect of `releases/latest` is asked first**, because the API limits requests per network. The API is the
   fallback, and has the details of a newer version. Without them, `Updater::usual_release` makes them from the tag.
 - **Nothing is installed while the program runs.** A copy of it waits for its end. So `main.rs` has to keep the

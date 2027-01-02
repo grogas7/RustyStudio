@@ -87,7 +87,7 @@ impl Category {
             }
             Self::General => {
                 "Copies of unsaved changes are made in the background. If RustyStudio is not closed \
-                 properly, it offers them when it starts. New versions are looked for once a day."
+                 properly, it offers them when it starts. It also looks for new versions then."
             }
             Self::KeyboardShortcuts => "The keys that work in the edit.",
             Self::MidiDevices => {

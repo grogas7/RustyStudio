@@ -31,8 +31,10 @@ later. Please report anything else as an
 - **The checksum can only be verified if the release has `SHA256SUMS.txt`.** Without it, RustyStudio says so and lets
   you decide. The checksum comes from the same place as the installer, so it finds damaged downloads, but would
   not help if somebody took over the releases themselves.
-- **RustyStudio only looks for a new version by itself if the last answer of GitHub is older than 24 hours.** So a new
-  version, or a reminder, can take a day to appear. "Check now" always asks.
+- **RustyStudio 0.8.0 and older versions look for a new version only once in 24 hours**, no matter how often they are
+  started. So a new version, or a reminder, can take a day to appear. "Check now" always asks, and the 24 hours begin
+  again with it. Versions after 0.8.0 look for one with every start.
+- **RustyStudio only looks for a new version by itself when it starts**, not while it runs.
 - **The API of GitHub answers 60 requests per hour for each network.** RustyStudio needs it only if the page of the latest
   release does not help, or to show what is new in a version that it offers. If the limit is reached then, the update is
   offered without these notes. Only if neither of the two answers, the check fails and says why.

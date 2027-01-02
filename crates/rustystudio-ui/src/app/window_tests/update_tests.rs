@@ -192,6 +192,14 @@ fn a_new_version_is_offered_after_the_first_seconds() {
     assert_eq!(window.updates().skipped_version, None);
     assert_eq!(window.sent_commands(), []);
     assert_eq!(service.checks(), 1);
+
+    // "Later" is the next start, no matter how soon that is.
+    let settings = window.app.view.settings.clone();
+    let mut window = Window::new();
+    window.app.view.settings = settings;
+    window.enable(Service::new(Ok(Some(available()))));
+    window.pass(4.0);
+    window.wait_for(OFFER);
 }
 
 #[test]
@@ -205,15 +213,14 @@ fn a_skipped_version_is_only_offered_to_those_who_ask() {
     window.click("Skip this version");
     assert!(!window.shows(OFFER));
 
-    // The next day, with what is in the file.
+    // The next start, with what is in the file.
     let (mut settings, _) = Settings::load(&folder.folders().settings_file());
     assert_eq!(settings.updates.skipped_version.as_deref(), Some("99.0.0"));
-    settings.updates.last_check = Some(unix_time() - 25 * 60 * 60);
+    settings.updates.last_check = None;
     let mut window = Window::new();
     window.app.view.settings = settings;
     let service = window.enable(Service::new(Ok(Some(available()))));
-    let is_checked = |window: &Window| window.updates().last_check > Some(unix_time() - 60);
-    window.wait("the check", is_checked);
+    window.wait("the check", |window| window.updates().last_check.is_some());
     window.pass(100.0);
     assert!(!window.shows(OFFER));
     window.menu("Help", "Check for Updates…");
@@ -230,14 +237,14 @@ fn a_skipped_version_is_only_offered_to_those_who_ask() {
 }
 
 #[test]
-fn github_is_only_asked_when_it_is_due() {
-    let checks_at_start = |on: bool, age: u64| {
+fn github_is_asked_once_with_every_start() {
+    let checks_at_start = |on: bool, last_check: Option<u64>| {
         let mut window = Window::new();
         let settings = &mut window.app.view.settings.updates;
         settings.check_on_startup = on;
-        settings.last_check = Some(unix_time() - age);
+        settings.last_check = last_check;
         let service = window.enable(Service::new(Ok(None)));
-        if on && age > 24 * 60 * 60 {
+        if on {
             window.wait("the check", |_| service.checks() > 0);
         }
         // Not later either.
@@ -245,9 +252,12 @@ fn github_is_only_asked_when_it_is_due() {
         thread::sleep(Duration::from_millis(20));
         service.checks()
     };
-    assert_eq!(checks_at_start(true, 60 * 60), 0);
-    assert_eq!(checks_at_start(true, 25 * 60 * 60), 1);
-    assert_eq!(checks_at_start(false, 25 * 60 * 60), 0);
+    let now = unix_time();
+    // The last one is from just now, or from the future, because the clock was wrong.
+    for last_check in [None, Some(now), Some(now + 60 * 60), Some(0)] {
+        assert_eq!(checks_at_start(true, last_check), 1, "{last_check:?}");
+        assert_eq!(checks_at_start(false, last_check), 0, "{last_check:?}");
+    }
 }
 
 #[test]
@@ -348,7 +358,9 @@ fn a_failed_check_only_matters_to_those_who_ask() {
 #[test]
 fn check_now_tells_the_result_in_the_settings() {
     let mut window = Window::new();
-    window.app.view.settings.updates.last_check = Some(unix_time() - 3 * 60 * 60);
+    let settings = &mut window.app.view.settings.updates;
+    settings.check_on_startup = false;
+    settings.last_check = Some(unix_time() - 3 * 60 * 60);
     let service = window.enable(Service::new(Ok(None)));
     window.open_general_settings();
     assert!(window.shows("Last checked 3 hours ago."));
@@ -384,7 +396,7 @@ fn check_now_tells_the_result_in_the_settings() {
     window.click("Remind me later");
 
     window.click("Check for updates on startup");
-    assert!(!window.updates().check_on_startup);
+    assert!(window.updates().check_on_startup);
 }
 
 #[test]

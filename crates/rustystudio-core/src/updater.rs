@@ -14,9 +14,7 @@
 //! - if there is a newer version, for what is new and the sizes of its files. Without an answer, the
 //!   [usual](Updater::usual_release) names of the files are good enough.
 //!
-//! In addition, the program only asks by itself if the last answer is older than [`CHECK_INTERVAL`], no
-//! matter how often it is started. The time of that answer is one of the user's settings. See
-//! [`is_check_due`].
+//! That is why the program can ask with every start.
 //!
 //! **Pre-releases** such as `1.0.0-beta.1` are never offered, see [`OFFER_PRE_RELEASES`].
 
@@ -45,9 +43,6 @@ pub use install::{
 
 /// The version of this program.
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
-
-/// How long an answer of GitHub is good enough. Until then, the program does not ask again by itself.
-pub const CHECK_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Whether versions such as `1.0.0-beta.1` count as updates. GitHub already leaves them out of the latest
 /// release if they are marked there.
@@ -190,14 +185,6 @@ impl From<reqwest::Error> for UpdateError {
         }
         Self::Network(reason.to_string())
     }
-}
-
-/// Whether the program should ask by itself. `last_check` is when GitHub has answered for the last time,
-/// and both are in seconds since 1970.
-pub fn is_check_due(last_check: Option<u64>, now: u64) -> bool {
-    // A time in the future means that the clock was wrong, then or now.
-    let age = last_check.and_then(|time| now.checked_sub(time));
-    age.is_none_or(|age| age >= CHECK_INTERVAL.as_secs())
 }
 
 /// Whether one version comes after another. False if one of them is not a version at all.

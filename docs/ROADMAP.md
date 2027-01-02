@@ -514,7 +514,7 @@ Goal: Get a new version without a browser.
 
 Scope:
 
-- When the program starts, it asks GitHub for the latest release, on a thread of its own and at most once in 24 hours. The time and the version of the last answer are in the settings.
+- When the program starts, it asks GitHub for the latest release, on a thread of its own and at most once in 24 hours. The time and the version of the last answer are in the settings. (After 0.8.0, it asks with every start, because the limit of the API does not matter any more since 0.7.1.)
 
 - A newer version is offered in a window: update now, skip this version, or later. It waits for the first seconds, the opening of a project, other questions and recordings.
 

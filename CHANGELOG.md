@@ -2,6 +2,15 @@
 
 What has changed in each version of RustyStudio, for its users. Until version 0.5.0, it was called TrackRust.
 
+## Unreleased
+
+### Changed
+
+- **RustyStudio looks for a new version whenever it starts.** Until now, it did so only once in 24 hours, and "Check for
+  Updates…" made it wait for another 24 hours. So a new version could take a day to be offered.
+- **Remind me later** offers the new version again with the next start. **Skip this version** still never mentions it
+  again, and the check at the start can still be turned off in **Settings**, **General**.
+
 ## 0.8.0 (2027-01-02)
 
 Automation can be recorded by moving a fader, and undo covers the mixer, plugins and instruments. There is an installer

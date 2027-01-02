@@ -201,18 +201,6 @@ fn versions_are_compared_by_their_numbers() {
 }
 
 #[test]
-fn github_is_asked_once_a_day() {
-    let day = CHECK_INTERVAL.as_secs();
-    let now = 1_800_000_000;
-    assert!(is_check_due(None, now));
-    assert!(!is_check_due(Some(now), now));
-    assert!(!is_check_due(Some(now - day + 1), now));
-    assert!(is_check_due(Some(now - day), now));
-    // The clock was wrong. Otherwise, there would not be any check for years.
-    assert!(is_check_due(Some(now + 1), now));
-}
-
-#[test]
 fn the_installer_is_found_among_the_files() {
     let assets = |names: &[&str]| {
         let names: Vec<_> = names.iter().map(|name| (*name, 7)).collect();
