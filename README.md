@@ -19,7 +19,8 @@ synthesizer and a sampler of its own, or with instrument plugins.
 - **Automation** of gain, pan and sends, and of the parameters of plugins and instruments, drawn by hand or
   recorded by moving faders
 - **Undo** for clips and notes, the mixer, plugins and instruments
-- **Effect and instrument plugins** in the CLAP and VST3 formats, with their own windows
+- **Effect and instrument plugins** in the CLAP and VST3 formats, with their own windows, compensation of their
+  delay, and automation that is exact to a few samples
 - **RustyStudio Synth**: four waveforms, an envelope, and a low-pass filter
 - **Sampler**: plays a WAV file at the pitch of the notes
 - **Low latency**: ASIO and WASAPI, with a choice of outputs
@@ -27,7 +28,7 @@ synthesizer and a sampler of its own, or with instrument plugins.
 - **Colour schemes**: four to choose from, and an editor for your own
 - **Updates** from within the program
 
-This is version 0.8.1, an early one. Until version 0.5.0 it was called TrackRust, see
+This is version 0.9.0, an early one. Until version 0.5.0 it was called TrackRust, see
 [Coming from TrackRust](#coming-from-trackrust). Please read [what it cannot do yet](#known-limitations).
 
 ## Install
@@ -40,7 +41,7 @@ those cost money every year, so Windows warns you about it once. `SHA256SUMS.txt
 
 Windows 10 or 11, 64 bit.
 
-1. Open `RustyStudio-0.8.1-windows-x64.msi`. If "Windows protected your PC" appears, click **More info**
+1. Open `RustyStudio-0.9.0-windows-x64.msi`. If "Windows protected your PC" appears, click **More info**
    and then **Run anyway**.
 2. Follow the installer. It asks for the permission of an administrator, because RustyStudio is
    installed for all users.
@@ -354,7 +355,12 @@ distance between the two clicks is the value to enter.
 
 **What you hear while monitoring is late as well.** One buffer of the input, about 10 ms, is always kept in
 reserve, because there would be gaps in the sound without it. It adds about 10 ms to the latency of monitoring.
-ASIO does not need this reserve.
+ASIO does not need this reserve. If there are plugins that delay the sound, you hear yourself later by as much as
+[everything waits for them](#the-delay-of-plugins).
+
+**If you play along to a mix that waits for plugins**, you are later by that time as well, because you hear
+everything later. RustyStudio does not take that off. Add it to the input latency compensation with *Manual*, or
+bring in such plugins after the recording.
 
 ### Plugins
 
@@ -381,12 +387,31 @@ Plugins that have been removed from the computer disappear from the list by them
 - The windows of several plugins can be open at once, and stay in front of RustyStudio. The bar **Open
   plugins** above the transport has an entry for each of them: click it to bring the window to the front, or
   its **X** to close the window. The plugin stays loaded.
-- Each card has the delay of the plugin, and the total together with the audio device. RustyStudio shows
-  this delay, but does not make up for it: a track with such a plugin is heard later than others.
+- Each card has the delay of the plugin and that of its whole track or bus, see
+  [below](#the-delay-of-plugins).
 
 Each file is scanned in a process of its own, so a plugin that crashes or hangs only ends up in
 the list of skipped plugins, in **Settings**, **Plugins**. That protects the scan only: a plugin that
 is loaded runs inside RustyStudio, and takes it down if it crashes.
+
+#### The delay of plugins
+
+Some plugins need a moment before their sound comes out again, because they look ahead or work on larger blocks.
+RustyStudio makes up for that: every track, send and bus waits for the slowest path, so that everything is heard at
+the same time. You need not do anything for it.
+
+- The button at the top right shows the **total latency**, which is that of the audio device and that of the
+  plugins. Its window has both numbers.
+- Each card in the panel **Plugins** shows the delay of the plugin, and that of its whole track or bus.
+- RustyStudio asks each plugin when it is loaded, and again when the plugin reports a change. If one does not, the
+  button **Refresh latency** (⟲) on its card restarts it and asks again.
+- **At most 250 ms are made up for.** If plugins on one path take longer, RustyStudio warns you, and what goes through
+  them is heard too late.
+- When a delay changes while playing, the track or bus in question fades out for a moment and comes back in time.
+  The others go on.
+- A plugin that is bypassed keeps its delay, so that turning it on and off moves nothing. Unload it to get rid of
+  the delay.
+- Automation follows the sound, also behind plugins with a delay.
 
 ### Projects
 
@@ -447,7 +472,9 @@ The most important ones:
 - The Sampler has a single sample for all notes, without a loop.
 - A track or bus can have at most 8 effect plugins.
 - A plugin that crashes takes RustyStudio down with it.
-- The delay of plugins is shown, but not compensated.
+- The delay of plugins is made up for, but only up to 250 ms, and it makes monitoring later as well.
+- Many VST3 plugins only look at the last value of automation in each block of audio, so fast curves can be heard as
+  small steps there.
 - VST3 plugins and the windows of plugins need Windows.
 - Arming a track, the height of tracks, and what you change in the own window of a plugin cannot be undone.
 - The own windows of plugins are not recorded as automation either.

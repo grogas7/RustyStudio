@@ -624,6 +624,38 @@ Not in scope: recording from the own windows of plugins, automation of mute, sol
 
 
 
+0.9 — Delay compensation and sample-accurate parameters (M13)
+
+Status: implemented as 0.9.0, not released yet. Windows only; macOS packaging still pending runner availability.
+
+Depends on: 0.8
+
+Goal: Any plugin can be used anywhere, without tracks that drift apart or curves that sound like stairs.
+
+Scope:
+
+- The control thread reads the latency of each plugin when it starts, and again when it reports a change. CLAP plugins are restarted for that, as their format demands. A command, with a button in the panel, does the same for plugins that say nothing.
+
+- Every track, send and bus waits for the slowest path. The latency of a path is that of all plugins on it, and the compensation is the longest of these, but at most 250 ms. The math is in the documentation of mixer/compensation.rs.
+
+- The sound that waits is in delay lines that move from one snapshot to the next, like the processors of plugins.
+
+- When latencies change while playing, what is about to change fades out, and all delays change at the same moment, with a fade, once everything has got ready.
+
+- Automation follows the sound where that is late: the mixer remembers where the playhead was.
+
+- A bypassed effect keeps its delay.
+
+- Plugins get the values of a curve every 32 samples, with the sample that each of them is for: as CLAP events, or as points of VST3 parameter queues. At most 128 per block and plugin. The synthesizer and the sampler follow curves within a block as well.
+
+- The latency of each plugin, of its track or bus, and of everything is shown.
+
+Acceptance criteria: an impulse on parallel paths with different latencies arrives in one sample; nothing clicks when a latency changes; a fader that moves does not interrupt what waits; a plugin gets the values of a known curve at the right samples; recordings have the same samples as before; the audio thread still does not allocate, lock or panic.
+
+Not in scope: making up for the latency of plugins when recording or monitoring, a mode with less delay for monitoring, more than 250 ms, and checking what plugins say about themselves.
+
+
+
 Also planned next
 
 - The macOS package (scripts/package-macos.sh) and testing it on real hardware, as soon as GitHub has macOS runners available.
@@ -637,8 +669,6 @@ Post-0.1
 What else is planned, in no particular order. Each item becomes a milestone of its own, with its own scope and acceptance criteria.
 
 - Recording automation from the own windows of plugins, as far as they tell what the user changes there.
-
-- Sub-block (sample-accurate) events for the parameters of plugins.
 
 - Linux packaging.
 
@@ -678,7 +708,7 @@ As of M1, all in the opt-in ASIO backend:
 
 As of M3a, in plugin hosting:
 
-- Plugin-added latency is not included in the displayed latency figure.
+- Plugin-added latency is not included in the displayed latency figure. (It is since 0.9.)
 
 - Plugin crashes take RustyStudio down. Since M3b, out-of-process scanning prevents this during scans, but not for a loaded plugin.
 
@@ -722,7 +752,7 @@ As of M5a, in the mixer:
 
 - All tracks and buses go to the master. Sends are always taken after the fader, and buses cannot send to other buses.
 
-- There is no compensation for the latency of plugins, so a bus with such a plugin is heard later than the tracks that send to it.
+- There is no compensation for the latency of plugins, so a bus with such a plugin is heard later than the tracks that send to it. (There is since 0.9.)
 
 As of M5b, in automation:
 
@@ -730,7 +760,7 @@ As of M5b, in automation:
 
 - There can be at most 128 automated parameters, with 1024 points each. Points are connected by straight lines only.
 
-- Plugin parameter automation updates once per audio block. Fast moves of plugin parameters that do not smooth internally (e.g. Airwindows Dry/Wet, Input Level) are heard as small steps. Gain, pan, send and master automation are ramped per sample and smooth. Sub-block (sample-accurate) plugin parameter events are a possible future improvement, not planned for 0.1.
+- Plugin parameter automation updates once per audio block. Fast moves of plugin parameters that do not smooth internally (e.g. Airwindows Dry/Wet, Input Level) are heard as small steps. Gain, pan, send and master automation are ramped per sample and smooth. Sub-block (sample-accurate) plugin parameter events are a possible future improvement, not planned for 0.1. (They came with 0.9. Plugins that only look at the last value of a block still have these steps.)
 
 - Automation stays where it is when clips are moved, copied or deleted.
 
@@ -935,3 +965,15 @@ As of M12, in recording automation and in undo:
 - At most 16 plugins stay loaded only for the history. Others are loaded again with their saved state, which depends on what the plugin saves.
 
 - Undo still does not clear the mark for unsaved changes.
+
+As of M13, in delay compensation and sub-block parameters:
+
+- Recordings are placed as before. Whoever plays along to a mix that waits for plugins is late by the whole compensation, with audio, MIDI and automation. The compensation could be taken off when recording.
+
+- Live monitoring waits like everything else. A mode that leaves out plugins with a latency while a track is armed would help.
+
+- The change of a latency leaves the track or bus silent for as long as the compensation lasts, and a bus may be out of step with its tracks for that time afterwards.
+
+- Gains, pans, sends and the master only know the value at the end of each block. Parameters of plugins are more exact than these now.
+
+- On the development machine, Airwindows Consolidated (CLAP) makes use of the offsets: with a fade of 200 ms, the largest step in the sound is a quarter as large for Dry/Wet, and a twentieth for Output Level. AmpliTube 5 reports 7 samples of latency, and Guitar Rig 7 reports 16.

@@ -1,4 +1,4 @@
-# Known issues and limitations of 0.8.1
+# Known issues and limitations of 0.9.0
 
 What does not work, or not in the way you may expect. The [roadmap](ROADMAP.md) has what is planned for
 later. Please report anything else as an
@@ -92,8 +92,8 @@ later. Please report anything else as an
   with ASIO4ALL.
 - The sample rate that you have chosen for ASIO is remembered for the next start. If there are clips, theirs is used
   instead.
-- The latency at the top right does not include the latency of plugins. The panel with the plugins shows
-  both.
+- The latency at the top right is that of the device and of the plugins together. What the device and its driver add
+  without saying so is not in it.
 - The libraries for ASIO and for audio devices take two brief locks of their own around every audio
   callback, and a third one for the input of an ASIO driver. RustyStudio itself takes none.
 
@@ -126,8 +126,15 @@ later. Please report anything else as an
   instrument is removed.
 - If the input is unplugged, it is turned off, and has to be chosen again when it is back.
 
+- **Monitoring waits for plugins like everything else.** If a plugin anywhere in the project has a delay, you hear
+  yourself later by the whole compensation, even on a track without any plugin. Unload such plugins while you record,
+  or listen to yourself through the audio interface.
+
 ## Recording audio
 
+- **If you play along to a mix that waits for plugins, your recording is late by that much.** The compensation of the
+  input latency is only about the audio device. It is the same for notes from a MIDI keyboard, and for automation that
+  is recorded. For audio, add the latency of the plugins with *Manual*.
 - **The automatic compensation of the latency is too small.** *Auto* only estimates the latency of the buffers,
   one of the input and one of the output, which is about 20 ms on our computer. USB headsets and the shared mode
   of WASAPI can add about 70 to 80 ms more, which they do not report. Use *Manual* when recordings land late: on
@@ -161,13 +168,23 @@ later. Please report anything else as an
 - Only effects with one mono or stereo input and output, and instruments with one such output. All others
   are in the list of skipped plugins, in **Settings**, **Plugins**.
 - At most 8 effects on each track and bus, and all of them one after the other: there are no parallel chains.
-- **A bypassed effect keeps running.** It needs as much of the processor as before. If it delays the sound, that
-  delay is gone while it is bypassed.
-- Moving an effect while playing can be heard as a small click. Unloading one, or bringing it back, can as well.
+- **A bypassed effect keeps running.** It needs as much of the processor as before, and it keeps its delay.
+- Moving an effect while playing can be heard as a small click. Unloading one, or bringing it back, can as well. If an
+  effect has a delay, its track or bus fades out and in again instead.
 - An effect cannot be moved to another track or bus.
-- **The latency of plugins is shown, but not compensated.** A track or bus with a plugin that delays the
-  sound is heard later than others. What is shown is what the plugin says. Some do not say anything, and
-  some only change it after a restart, which RustyStudio does not do.
+- **At most 250 ms of delay are made up for**, at any sample rate. What takes longer is heard too late, with a warning.
+  All other tracks and buses still fit together.
+- **The compensation relies on what plugins say.** If one says nothing, or something wrong, its track is late or early.
+  Nobody checks it.
+- When a plugin is loaded or unloaded, or changes its delay, the track or bus that it is on is silent until everything
+  has adjusted, which takes as long as the total delay of all plugins. After that, a bus may be out of step with its
+  tracks for the same time.
+- CLAP plugins are restarted when they want another delay, once per second at most. They are silent for a moment, and
+  lose what was still ringing. VST3 plugins are just asked again. If a plugin does not report a change, use the button
+  **Refresh latency** on its card.
+- **Every project with a plugin that has a delay is heard later as a whole.** Faders, mute and the start of playback
+  take effect that much later, and the playhead is ahead of what you hear.
+- Waiting takes memory: up to 128 KB for each track, bus and effect with a delay at 48 kHz, and up to 512 KB at 192 kHz.
 - Loading some plugins blocks the window for a few seconds, such as AmpliTube 5. The first block of
   audio of AmpliTube 5 takes about 3 ms, so loading it during playback can be heard as a click with
   small buffers.
@@ -242,6 +259,14 @@ later. Please report anything else as an
 
 ## Automation
 
+- **Parameters of plugins change every 32 samples at most**, which is 0.7 ms at 48 kHz. A plugin gets up to 128 such
+  values per block of audio, for all of its parameters together. If more than about eight of them are automated at the
+  same time, the steps get longer, but none is left out.
+- **Whether a plugin makes use of it is up to the plugin.** Many VST3 plugins, such as those made with JUCE, only look at
+  the last value of each block. Fast curves are heard as steps there as before. Smaller buffers help.
+- Gain, pan, sends and the master go on a straight line from the beginning of a block to its end. So a point in the
+  middle of a block is not exact.
+- If you drag a slider, the plugin gets there within a block. A value that you type applies with the next block.
 - **The own windows of plugins are not recorded.** Only the controls of RustyStudio are: faders, pans, sends, and the
   sliders in the panel **Plugins** and in the windows of instruments. Mute, solo and bypass cannot be automated.
 - **Write mode replaces the curve as soon as playback starts**, with the value that is set, even if you do not move

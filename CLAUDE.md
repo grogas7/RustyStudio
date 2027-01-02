@@ -128,9 +128,24 @@ bus: both have their own IDs, plugin and strip.
 - **Changing the mixer never creates a plugin again.** `ArrangementSnapshot::take_over` moves
   the processors from one snapshot to the next.
 
+Plugins delay the sound, and the mixer makes up for that (`mixer/compensation.rs`, which has the math). Every track and
+bus writes to a `DelayLine`, and each way from there reads it through a `Tap` with its own delay. `Player` keeps the
+latency of each plugin (`player/latency.rs`) and passes them to `ArrangementSnapshot::compensate`.
+
+- **The sound that waits outlives a snapshot**, like processors. So never create a `DelayLine` in `take_over`.
+- **Delays change at the same time everywhere** (`settling`), and what begins or ends with another latency fades
+  (`make_way_for`, which the callback asks before it swaps). A snapshot may take one callback longer because of that.
+- **Anything that reads automation needs the delay of its place**, see `mixer/clock.rs`. Never use the playhead alone.
+- **A bypassed effect keeps its latency**, and mute or the level of a send do not count either, so that they never
+  change what everything waits for.
+- **CLAP plugins only change their latency in a restart**, for which they have to come back from the audio thread
+  (`LoadedPlugin::restarting`). Saving waits for that.
+- **Recordings do not know about it.** They are placed by the playhead and the latency of the device.
+
 Automation (`rustystudio-core/src/automation.rs`) can be drawn, or recorded while playing. A lane belongs to
 an `AutomationTarget`, and its values are in the unit of the target, such as decibels. Snapshots
-contain the active lanes, and `mixer.rs` explains how each block follows them. Its `AutomationMode` decides when it is
+contain the active lanes, and `mixer.rs` explains how each block follows them. Parameters of plugins get values within
+the block (`plugin/params.rs`), gains only for its end. The `AutomationMode` of a lane decides when it is
 written. The control thread does that (`player/writing.rs`): it gives the value that the user has set to an
 `AutomationPass` (`automation/write.rs`), which thins the points.
 
@@ -230,8 +245,10 @@ and `plugin_folders`.
   It protects the scan only. A loaded plugin runs in-process.
 - **The results of a scan are kept** in `plugins.ron` (`plugin/cache.rs`). The control thread reads it
   when it starts, and only scans by itself without it. Increase `CACHE_VERSION` when descriptors change.
-- **The latency of plugins is only displayed**, see `PluginSlot::latency`. It is not a part of
-  `Telemetry::latency_ms`, and nothing compensates it.
+- **New values come with the sample that they are for**, as `ParamEvent`s. Both formats want them in the order of their
+  samples. There is a limit per block, which `event_interval` keeps by making the steps longer.
+- **The latency of plugins is not a part of `Telemetry::latency_ms`**, which is that of the device. See
+  `Telemetry::latencies_ms`.
 
 **Read `docs/ROADMAP.md` before starting each milestone.** It defines the scope
 and acceptance criteria.

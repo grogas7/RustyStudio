@@ -2,6 +2,42 @@
 
 What has changed in each version of RustyStudio, for its users. Until version 0.5.0, it was called TrackRust.
 
+## 0.9.0 (2027-01-02)
+
+Plugins that delay the sound do not put tracks out of time any more, and automation of their parameters is smooth. There
+is an installer for Windows, but no package for macOS yet.
+
+### New
+
+- **RustyStudio makes up for the delay of plugins.** Every track, send and bus waits for the one whose plugins take the
+  longest, so that everything is heard at the same time. That goes for effects and instruments, on tracks and on buses,
+  up to 250 ms. If plugins take longer than that, there is a warning.
+- **Delays can change while playing**, such as with a setting for the quality of a plugin. The track in question fades out
+  for a moment and comes back in time, and all others go on. CLAP plugins that ask for a restart because of that get it.
+- **Refresh latency** (⟲) in the panel **Plugins** restarts a plugin and asks it for its delay again, for those that do
+  not tell when it changes.
+- **Automation of plugins is exact to 32 samples.** Until now, each parameter changed once per block of audio, which could
+  be heard as small steps in fast curves. CLAP and VST3 plugins get the samples that the values are for. Those that do
+  not make use of it sound as before.
+- **Dragging a slider of a plugin is smooth** as well: the value moves gradually within a block instead of in jumps.
+
+### Changed
+
+- **The latency at the top right is the total now**: that of the audio device and that of the plugins. The window with the
+  audio settings shows both, and each card in the panel **Plugins** has the delay of the plugin and of its track or bus.
+- **A bypassed plugin keeps its delay**, so that nothing moves when you turn it on and off. Until now, the delay was gone
+  while it was bypassed.
+- Automation of faders follows the sound. Behind a plugin with a delay, it was early until now.
+- The synthesizer and the sampler follow curves within a block, so that short peaks are not lost.
+
+### What to know before you start
+
+- **What you hear of yourself while recording waits as well.** If plugins anywhere in the project have a delay, unload
+  them for the recording, or listen through your audio interface.
+- **If you play along to a mix that waits for plugins, your recording is late by that time.** Recordings are placed as
+  before. Add the latency of the plugins to the input latency compensation with *Manual*.
+- Changes of parameters in the own window of a plugin are not recorded, as before.
+
 ## 0.8.1 (2027-01-02)
 
 New versions are offered with every start. There is an installer for Windows, but no package for macOS yet.
