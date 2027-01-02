@@ -1213,14 +1213,16 @@ mod tests {
     #[test]
     fn notices_a_new_latency() {
         use vst3::Steinberg::Vst::IComponentHandlerTrait;
+        test_plugin::set_latency(64);
         let (mut slot, processor) = loaded();
-        assert_eq!(slot.latency(), test_plugin::LATENCY);
+        assert_eq!(slot.latency(), 64);
         slot.update();
         assert!(!slot.update());
-        // Says that there was no restart, but asks for the new one.
+        test_plugin::set_latency(100);
         let answer = unsafe { slot.host.restartComponent(host::LATENCY_CHANGED) };
-        assert_ne!(answer, kResultOk);
+        assert_eq!(answer, kResultOk);
         assert!(slot.update());
+        assert_eq!(slot.latency(), 100);
         slot.close(processor);
     }
 

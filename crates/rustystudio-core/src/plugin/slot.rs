@@ -31,6 +31,8 @@ enum FormatSlot {
 pub struct PluginProcessor {
     format: FormatProcessor,
     suspension: Arc<Suspension>,
+    /// See [`latency_samples`](Self::latency_samples).
+    latency: u32,
     /// Whether the last block has left the plugin alone, or has faded out before that.
     is_suspended: bool,
     /// The notes for the next block of an instrument. Effects have no room for any.
@@ -73,7 +75,7 @@ impl PluginSlot {
     }
 
     fn with(format: FormatSlot, processor: FormatProcessor) -> (Self, Box<PluginProcessor>) {
-        let slot = Self {
+        let mut slot = Self {
             format,
             suspension: Arc::new(Suspension::new()),
         };
@@ -87,11 +89,12 @@ impl PluginSlot {
 
     /// `notes` are those of the previous processor, if there was one, so that the plugin gets the ends
     /// of all that it has begun. Not every plugin forgets them when it is restarted.
-    fn processor(&self, format: FormatProcessor, mut notes: NoteQueue) -> Box<PluginProcessor> {
+    fn processor(&mut self, format: FormatProcessor, mut notes: NoteQueue) -> Box<PluginProcessor> {
         notes.all_notes_off();
         Box::new(PluginProcessor {
             format,
             suspension: Arc::clone(&self.suspension),
+            latency: self.latency().unwrap_or(0),
             is_suspended: false,
             notes,
         })
@@ -128,12 +131,21 @@ impl PluginSlot {
         }
     }
 
-    /// By how many samples the plugin delays the sound, or `None` if it does not say. Only for
-    /// display: nothing makes up for it.
+    /// By how many samples the plugin delays the sound, or `None` if it does not say. The
+    /// [mixer](crate::mixer) makes up for it. It may have changed if [`update`](Self::update) says so.
     pub fn latency(&mut self) -> Option<u32> {
         match &mut self.format {
             FormatSlot::Clap(slot) => slot.latency(),
             FormatSlot::Vst3(slot) => Some(slot.latency()),
+        }
+    }
+
+    /// Whether the plugin has asked for a [`restart`](Self::restart) since the last call, or since it was
+    /// started. CLAP plugins do so if they want another latency. VST3 plugins just have another one then.
+    pub fn take_restart_request(&mut self) -> bool {
+        match &mut self.format {
+            FormatSlot::Clap(slot) => slot.take_restart_request(),
+            FormatSlot::Vst3(_) => false,
         }
     }
 
@@ -278,6 +290,15 @@ impl PluginSlot {
         Ok(self.processor(processor, notes))
     }
 
+    /// Stops the plugin and starts it again, which is when it can change its latency. It keeps its
+    /// parameter values.
+    pub fn restart(
+        &mut self,
+        processor: Box<PluginProcessor>,
+    ) -> Result<Box<PluginProcessor>, PluginError> {
+        self.set_sample_rate(processor, self.sample_rate())
+    }
+
     /// Closes the editor and shuts the plugin down.
     pub fn close(self, processor: Box<PluginProcessor>) {
         match (self.format, processor.format) {
@@ -299,6 +320,12 @@ impl PluginProcessor {
             FormatProcessor::Clap(processor) => processor.name(),
             FormatProcessor::Vst3(processor) => processor.name(),
         }
+    }
+
+    /// By how many samples the plugin delays the sound, as it said on the control thread when it was started.
+    /// Zero if it did not say.
+    pub fn latency_samples(&self) -> u32 {
+        self.latency
     }
 
     /// The values of the first parameters, as of the last block.

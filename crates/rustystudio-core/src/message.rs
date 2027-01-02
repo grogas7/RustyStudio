@@ -258,6 +258,11 @@ pub enum AudioCommand {
     ClosePluginEditor {
         place: PluginPlace,
     },
+    /// Restarts a plugin and asks it for its latency again. That is only needed for those that do not tell
+    /// when it changes. The plugin is silent for a moment.
+    RefreshLatency {
+        place: PluginPlace,
+    },
     /// Whether the windows of plugins stay in front of the window of the program, as they do at first. They
     /// are in the way of a question there.
     KeepEditorsInFront(bool),
@@ -345,6 +350,7 @@ impl AudioCommand {
             | Self::SetAutomationMode(_)
             | Self::OpenPluginEditor { .. }
             | Self::ClosePluginEditor { .. }
+            | Self::RefreshLatency { .. }
             | Self::KeepEditorsInFront(_)
             | Self::NewProject
             | Self::OpenProject { .. }
@@ -450,6 +456,7 @@ impl AudioCommand {
             | Self::SetAutomationMode(_)
             | Self::OpenPluginEditor { .. }
             | Self::ClosePluginEditor { .. }
+            | Self::RefreshLatency { .. }
             | Self::KeepEditorsInFront(_)
             | Self::NewProject
             | Self::OpenProject { .. }
@@ -808,7 +815,7 @@ pub enum AudioEvent {
         params: Vec<ParamInfo>,
         editor: EditorState,
         /// By how many samples it delays the sound. `None` if it does not say. This is not a part
-        /// of [`Telemetry::latency_ms`], and nothing makes up for it.
+        /// of [`Telemetry::latency_ms`].
         latency: Option<u32>,
     },
     /// There is no plugin at this place any more.

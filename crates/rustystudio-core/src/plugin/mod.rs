@@ -26,6 +26,8 @@ mod scanner;
 mod slot;
 mod suspension;
 #[cfg(feature = "test-plugin")]
+pub mod test_delay;
+#[cfg(feature = "test-plugin")]
 pub mod test_plugin;
 mod vst3;
 

@@ -63,6 +63,7 @@ struct HostShared {
     callback_requested: AtomicBool,
     params_changed: AtomicBool,
     latency_changed: AtomicBool,
+    restart_requested: AtomicBool,
     /// Whether the plugin says that its state is different from what it has saved.
     state_changed: AtomicBool,
     /// A packed [`GuiSize`] that the plugin wants its editor window to have, or zero.
@@ -71,9 +72,11 @@ struct HostShared {
 }
 
 impl SharedHandler<'_> for HostShared {
-    // Plugins ask for this before changes such as a new latency or port layout, which are not
-    // supported yet. Until then, they go on with the old one.
-    fn request_restart(&self) {}
+    // Plugins ask for this before they change their latency, because that is only allowed while they are
+    // activated. Until then, they go on with the old one.
+    fn request_restart(&self) {
+        self.restart_requested.store(true, Ordering::Release);
+    }
 
     // The plugin is processed all the time anyway.
     fn request_process(&self) {}
@@ -287,6 +290,12 @@ impl ClapSlot {
         let plugin = self.instance.plugin_handle();
         let extension = plugin.get_extension::<PluginLatency>()?;
         Some(extension.get(&plugin))
+    }
+
+    /// See [`PluginSlot::take_restart_request`](super::PluginSlot::take_restart_request).
+    pub fn take_restart_request(&mut self) -> bool {
+        self.instance
+            .access_shared_handler(|shared| shared.restart_requested.swap(false, Ordering::AcqRel))
     }
 
     /// Queues a parameter change for the audio thread. Limits `value` to the parameter's
@@ -514,6 +523,8 @@ impl ClapSlot {
             .instance
             .activate(|_, _| (), configuration)
             .map_err(|e| PluginError::ActivationFailed(e.to_string()))?;
+        // That was it. Some ask for it again while they start, which would never end.
+        self.take_restart_request();
 
         let capacity = PARAM_QUEUE_CAPACITY + MAX_AUTOMATION_LANES;
         let (changes, change_receiver) = rtrb::RingBuffer::new(capacity);
@@ -847,6 +858,7 @@ fn describe_ports(channels: &[usize]) -> String {
 mod tests {
     use super::*;
     use crate::plugin::PluginProcessor;
+    use crate::plugin::test_delay;
     use crate::plugin::test_plugin::{self, GAIN_ID, PLUGIN_ONLY_ID};
 
     const BLOCK: usize = 4;
@@ -930,14 +942,24 @@ mod tests {
 
     #[test]
     fn reports_the_latency_if_the_plugin_does() {
-        let (mut slot, processor) = test_plugin::slot::<2>(48_000, BLOCK);
-        assert_eq!(slot.latency(), Some(test_plugin::latency(48_000)));
+        let (mut slot, mut processor) = test_delay::slot(3, 48_000, BLOCK);
+        assert_eq!((slot.latency(), processor.latency_samples()), (Some(3), 3));
         // Told while it starts, which is when it may change.
         assert!(slot.update());
+        assert!(!slot.update() && !slot.take_restart_request());
+        let mut out = [9.0; 8];
+        processor.process(&[1.0, 0.5, 0.25, 0.125], &mut out);
+        assert_eq!(out, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0]);
+
+        // It wants another one, and has to be restarted for that.
+        slot.set_param(test_delay::DELAY_ID, 1.0).unwrap();
+        processor.process(&[0.0; 4], &mut out);
         assert!(!slot.update());
-        let processor = slot.set_sample_rate(processor, 96_000).unwrap();
-        assert!(slot.update());
-        assert_eq!(slot.latency(), Some(test_plugin::latency(96_000)));
+        assert_eq!(slot.latency(), Some(3));
+        assert!(slot.take_restart_request() && !slot.take_restart_request());
+        let processor = slot.restart(processor).unwrap();
+        assert!(slot.update() && !slot.take_restart_request());
+        assert_eq!((slot.latency(), processor.latency_samples()), (Some(1), 1));
         slot.close(processor);
 
         let (mut slot, processor) = test_plugin::slot::<1>(48_000, BLOCK);

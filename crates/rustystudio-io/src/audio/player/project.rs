@@ -241,6 +241,13 @@ impl Player {
     /// The states of all plugins. The audio thread leaves each of them alone while it saves, and
     /// is not waited for again if it does not react.
     fn capture_plugins(&mut self) -> Vec<SavedPluginState> {
+        // Otherwise they are neither here nor in use.
+        if self.is_restarting() {
+            self.wait_for_audio(|player| {
+                player.sync();
+                !player.is_restarting()
+            });
+        }
         let places: Vec<PluginPlace> = self.plugins.keys().copied().collect();
         let mut is_responding = true;
         let mut states = Vec::new();

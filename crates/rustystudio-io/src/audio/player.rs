@@ -4,6 +4,7 @@
 mod capture;
 mod edits;
 mod input;
+mod latency;
 mod leaving;
 mod project;
 mod recording;
@@ -12,7 +13,7 @@ mod writing;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rustystudio_core::arrangement::{Arrangement, Clip, Track, peaks, samples_to_beats};
 use rustystudio_core::automation::AutomationTarget;
@@ -157,6 +158,11 @@ struct LoadedPlugin {
     slot: PluginSlot,
     /// The audio half, while it is not in a snapshot.
     processor: Option<Box<PluginProcessor>>,
+    /// By how many samples it delays the sound. Zero if it does not say. See [`latency`].
+    latency: u32,
+    /// Whether it is to be restarted as soon as the audio thread has given it back.
+    restarting: bool,
+    last_restart: Option<Instant>,
     /// The values of parameters that it got last, and what it said about them before. It only knows them
     /// after the next block.
     sent: BTreeMap<u32, (Option<f64>, f64)>,
@@ -589,19 +595,23 @@ impl Player {
         self.send_instrument_params();
         self.drop_unused_audio();
         for plugin in self.parked.values_mut() {
-            plugin.slot.update();
+            if plugin.slot.update() {
+                plugin.read_latency();
+            }
         }
         self.put_plugins_away();
         let mut changed = std::mem::take(&mut self.changed_plugins);
         for (place, plugin) in &mut self.plugins {
             if plugin.slot.update() {
                 plugin.param_ids = None;
+                self.snapshot_outdated |= plugin.read_latency();
                 if !changed.contains(place) {
                     changed.push(*place);
                 }
             }
         }
         self.collect_plugin_edits();
+        self.restart_on_request();
         changed
     }
 
@@ -635,6 +645,7 @@ impl Player {
     /// picked up the previous version yet, this waits for the next call.
     fn sync(&mut self) {
         self.collect_plugins();
+        self.restart_returned();
         if self.snapshot_outdated && self.backend.is_some() && self.engine.is_ready_for_snapshot() {
             // Only fails if a clip has another sample rate, which `check_clips` and `switch`
             // do not let happen. If it did, what plays would stay as it is until the next change.
@@ -679,7 +690,11 @@ impl Player {
             {
                 continue;
             }
-            snapshot.set_plugin(*place, plugin.instance, plugin.processor.take());
+            if plugin.restarting {
+                snapshot.set_restarting(*place);
+            } else {
+                snapshot.set_plugin(*place, plugin.instance, plugin.processor.take());
+            }
         }
         for (place, instance) in self.leaving.plugins() {
             snapshot.set_plugin(place, instance, None);
@@ -905,7 +920,10 @@ impl LoadedPlugin {
             identity,
             instance,
             slot,
+            latency: processor.latency_samples(),
             processor: Some(processor),
+            restarting: false,
+            last_restart: None,
             sent: BTreeMap::new(),
             param_ids: None,
             parked_as: 0,
@@ -919,6 +937,8 @@ impl LoadedPlugin {
             && let Some(processor) = self.processor.take()
         {
             self.processor = Some(self.slot.set_sample_rate(processor, sample_rate)?);
+            self.restarting = false;
+            self.read_latency();
         }
         Ok(())
     }
@@ -987,6 +1007,7 @@ impl AudioBackend for NoDevice {
 mod tests {
     mod effect_tests;
     mod instrument_tests;
+    mod latency_tests;
     mod project_tests;
     mod recording_tests;
     mod sampler_tests;
@@ -2805,24 +2826,6 @@ mod tests {
 
         fixture.player.close_plugin_editor(OnTrack(2));
         assert_eq!(editor(&mut fixture), EditorState::Closed);
-    }
-
-    #[test]
-    fn the_latency_of_plugins_is_reported_but_not_added() {
-        let mut fixture = player(&[8_000, 16_000]);
-        fixture.install(OnTrack(1), 8_000);
-        let engine = fixture.player.engine().reported_latency();
-        let latency =
-            |fixture: &mut Fixture| fixture.player.plugin_status(OnTrack(1)).unwrap().latency;
-        assert_eq!(latency(&mut fixture), Some(test_plugin::latency(8_000)));
-        fixture.settle();
-        // Nothing has changed since then.
-        assert_eq!(fixture.player.update(), []);
-        fixture.switch().unwrap();
-        assert_eq!(fixture.player.update(), [OnTrack(1).into()]);
-        assert_eq!(latency(&mut fixture), Some(test_plugin::latency(16_000)));
-        assert_eq!(fixture.player.engine().reported_latency(), engine);
-        assert_eq!(fixture.run().latency_ms, engine.as_secs_f32() * 1_000.0);
     }
 
     /// Outputs with names and sample rates, see [`FakeDevice`]. The first one is the default.

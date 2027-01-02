@@ -7,7 +7,7 @@
 //! With two channels, it can save its state, which consists of the gain. It refuses if it has to
 //! process audio at the same time, as a stand-in for the plugins that crash. With any other
 //! number of channels, it cannot save its state, like some real plugins. It is the same with its
-//! latency, which it only makes up.
+//! latency, which is none. See [`test_delay`](super::test_delay) for one that has some.
 //!
 //! There is an instrument as well, see [`instrument_slot`]. While a key is down, it plays its velocity
 //! as a constant level, times the parameter, and half of that on the right side. So it is easy to
@@ -109,11 +109,6 @@ pub const LEVEL_ID: u32 = 20;
 /// How long the plugin takes to save its state. Enough for many blocks in tests.
 pub const SAVING_TIME: Duration = Duration::from_millis(5);
 
-/// What the plugin says about its latency at a sample rate.
-pub fn latency(sample_rate: u32) -> u32 {
-    sample_rate / 1_000
-}
-
 struct TestGain<const CHANNELS: u32>;
 
 struct Shared {
@@ -121,7 +116,6 @@ struct Shared {
     gain: AtomicU32,
     /// How many blocks it has processed.
     blocks: AtomicU32,
-    latency: AtomicU32,
 }
 
 impl Shared {
@@ -178,7 +172,6 @@ impl<const CHANNELS: u32> DefaultPluginFactory for TestGain<CHANNELS> {
         Ok(Shared {
             gain: AtomicU32::new(1.0_f32.to_bits()),
             blocks: AtomicU32::new(0),
-            latency: AtomicU32::new(0),
         })
     }
 
@@ -201,10 +194,8 @@ impl<'a, const CHANNELS: u32> PluginAudioProcessor<'a, Shared, MainThread<'a, CH
         _: HostAudioProcessorHandle<'a>,
         main: &MainThread<'a, CHANNELS>,
         shared: &'a Shared,
-        configuration: PluginAudioConfiguration,
+        _: PluginAudioConfiguration,
     ) -> Result<Self, PluginError> {
-        let latency = latency(configuration.sample_rate as u32);
-        shared.latency.store(latency, Ordering::Relaxed);
         if CHANNELS == 2
             && let Some(extension) = main.host.get_extension::<HostLatency>()
         {
@@ -268,7 +259,7 @@ impl<const CHANNELS: u32> PluginStateImpl for MainThread<'_, CHANNELS> {
 
 impl<const CHANNELS: u32> PluginLatencyImpl for MainThread<'_, CHANNELS> {
     fn get(&self) -> u32 {
-        self.shared.latency.load(Ordering::Relaxed)
+        0
     }
 }
 

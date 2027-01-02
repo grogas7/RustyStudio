@@ -346,6 +346,11 @@ impl InstrumentProcessor {
         }
     }
 
+    /// By how many samples the sound comes later than the notes. Only plugins do that.
+    pub fn latency_samples(&self) -> u32 {
+        self.plugin().map_or(0, PluginProcessor::latency_samples)
+    }
+
     /// Lets a parameter follow automation in the next block, and reach `value` at its end. To be
     /// called again before every block: in the first one without it, the parameter returns to what
     /// the user has set.

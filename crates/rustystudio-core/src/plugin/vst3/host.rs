@@ -56,7 +56,7 @@ pub(super) struct Host {
 /// The `restartComponent` flags that are acted upon.
 pub(super) const TITLES_CHANGED: i32 = kParamTitlesChanged as i32 | kParamIDMappingChanged as i32;
 pub(super) const VALUES_CHANGED: i32 = kParamValuesChanged as i32;
-/// Only shown, and the plugin does not get the restart that belongs to it.
+/// The new one is asked for at once, as most hosts do, and without a restart.
 pub(super) const LATENCY_CHANGED: i32 = kLatencyChanged as i32;
 
 impl Host {
@@ -167,8 +167,8 @@ impl IComponentHandlerTrait for Host {
 
     unsafe fn restartComponent(&self, flags: int32) -> tresult {
         self.restart_flags.fetch_or(flags, Ordering::AcqRel);
-        // The others are about latency, ports and more that is not supported yet.
-        if flags & !(TITLES_CHANGED | VALUES_CHANGED) == 0 {
+        // The others are about ports and more that is not supported yet.
+        if flags & !(TITLES_CHANGED | VALUES_CHANGED | LATENCY_CHANGED) == 0 {
             kResultOk
         } else {
             kResultFalse

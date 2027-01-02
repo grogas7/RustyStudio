@@ -500,6 +500,11 @@ impl Control {
                 self.announce_plugin(place);
                 Ok(())
             }
+            AudioCommand::RefreshLatency { place } => {
+                // Reported by `update`, once that is done.
+                self.player.refresh_latency(place);
+                Ok(())
+            }
             AudioCommand::KeepEditorsInFront(in_front) => {
                 self.editors_in_front = in_front;
                 Ok(())
@@ -1232,7 +1237,7 @@ mod tests {
             event,
             AudioEvent::PluginLoaded {
                 editor: EditorState::Unavailable,
-                latency: Some(48),
+                latency: Some(0),
                 ..
             }
         )));

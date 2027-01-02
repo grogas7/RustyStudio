@@ -18,6 +18,7 @@ use std::cell::{Cell, RefCell};
 use std::ffi::{c_char, c_void};
 use std::path::Path;
 use std::ptr;
+use std::sync::Arc;
 
 use vst3::Steinberg::Vst::{
     BusDirection,
@@ -44,10 +45,9 @@ use vst3::{Class, ComPtr, ComRef, ComWrapper};
 
 use super::Vst3Slot;
 use super::module::descriptors;
+use crate::plugin::test_delay::{EventLog, TestLine, set_last_log};
 use crate::plugin::{PluginDescriptor, PluginProcessor, PluginSlot};
 
-/// What the plugin says about its latency. It is not true.
-pub const LATENCY: u32 = 64;
 pub const GAIN_ID: u32 = 7;
 /// Has the positions 0 to 3 and does nothing.
 pub const MODE_ID: u32 = 8;
@@ -71,6 +71,14 @@ const INSTRUMENT_CLASS: TUID = [4; 16];
 thread_local! {
     /// The objects of the test plugin that exist on this thread.
     static OBJECTS: Cell<usize> = const { Cell::new(0) };
+    /// See [`set_latency`].
+    static LATENCY: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Lets all plugins that run on this thread say that they have another latency, in samples. They delay their
+/// sound by that from the next start on.
+pub fn set_latency(samples: u32) {
+    LATENCY.set(samples);
 }
 
 /// How many objects of the test plugin exist that were created on this thread.
@@ -182,7 +190,11 @@ impl IPluginFactoryTrait for Factory {
         object: *mut *mut c_void,
     ) -> tresult {
         let component = |channels, is_instrument| {
+            let log = Arc::new(EventLog::default());
+            set_last_log(&log);
             ComWrapper::new(Component {
+                line: RefCell::new(TestLine::new(0)),
+                log,
                 channels,
                 is_instrument,
                 keys: Cell::new([0.0; 128]),
@@ -239,6 +251,8 @@ struct Component {
     /// The velocity of each key that is down, or 0.
     keys: Cell<[f32; 128]>,
     gain: Cell<f64>,
+    line: RefCell<TestLine>,
+    log: Arc<EventLog>,
     _counted: Counted,
 }
 
@@ -306,7 +320,10 @@ impl IComponentTrait for Component {
         kResultOk
     }
 
-    unsafe fn setActive(&self, _: TBool) -> tresult {
+    unsafe fn setActive(&self, active: TBool) -> tresult {
+        if active != 0 {
+            self.line.replace(TestLine::new(LATENCY.get()));
+        }
         kResultOk
     }
 
@@ -324,6 +341,30 @@ impl IComponentTrait for Component {
 }
 
 impl Component {
+    /// Applies all changes of the gain that are due with a frame, and returns how many there were up to then.
+    /// The values between two of them are those of the earlier one.
+    unsafe fn set_gain(&self, data: &ProcessData, frame: i32, mut done: i32) -> i32 {
+        let Some(changes) = (unsafe { ComRef::from_raw(data.inputParameterChanges) }) else {
+            return done;
+        };
+        for index in 0..unsafe { changes.getParameterCount() } {
+            let queue = unsafe { ComRef::from_raw(changes.getParameterData(index)) };
+            let Some(queue) = queue.filter(|queue| unsafe { queue.getParameterId() } == GAIN_ID)
+            else {
+                continue;
+            };
+            let (mut offset, mut value) = (0, 0.0);
+            while unsafe { queue.getPoint(done, &mut offset, &mut value) } == kResultOk
+                && offset <= frame
+            {
+                self.gain.set(value);
+                self.log.add(offset as usize, GAIN_ID, value);
+                done += 1;
+            }
+        }
+        done
+    }
+
     /// Plays the notes of an instrument to both channels of its output.
     unsafe fn play(&self, data: &ProcessData, output: *mut *mut f32) -> tresult {
         let Some(events) = (unsafe { ComRef::from_raw(data.inputEvents) }) else {
@@ -331,7 +372,9 @@ impl Component {
         };
         let mut keys = self.keys.get();
         let (mut next, count) = (0, unsafe { events.getEventCount() });
+        let mut changes = 0;
         for frame in 0..data.numSamples {
+            changes = unsafe { self.set_gain(data, frame, changes) };
             while next < count {
                 let mut event: Event = unsafe { std::mem::zeroed() };
                 unsafe { events.getEvent(next, &mut event) };
@@ -352,9 +395,10 @@ impl Component {
                 keys[pitch as usize] = velocity;
             }
             let sum = keys.iter().sum::<f32>() * self.gain.get() as f32;
+            let [left, right] = self.line.borrow_mut().next([sum, sum / 2.0]);
             unsafe {
-                *(*output).add(frame as usize) = sum;
-                *(*output.add(1)).add(frame as usize) = sum / 2.0;
+                *(*output).add(frame as usize) = left;
+                *(*output.add(1)).add(frame as usize) = right;
             }
         }
         self.keys.set(keys);
@@ -393,7 +437,7 @@ impl IAudioProcessorTrait for Component {
     }
 
     unsafe fn getLatencySamples(&self) -> uint32 {
-        LATENCY
+        LATENCY.get()
     }
 
     unsafe fn setupProcessing(&self, _: *mut ProcessSetup) -> tresult {
@@ -407,40 +451,34 @@ impl IAudioProcessorTrait for Component {
     unsafe fn process(&self, data: *mut ProcessData) -> tresult {
         unsafe {
             let data = &*data;
-            if let Some(changes) = ComRef::from_raw(data.inputParameterChanges) {
-                for index in 0..changes.getParameterCount() {
-                    let Some(queue) = ComRef::from_raw(changes.getParameterData(index)) else {
-                        continue;
+            let output = (*data.outputs).__field0.channelBuffers32;
+            let result = if self.is_instrument {
+                self.play(data, output)
+            } else {
+                let input = (*data.inputs).__field0.channelBuffers32;
+                let mut changes = 0;
+                for frame in 0..data.numSamples {
+                    changes = self.set_gain(data, frame, changes);
+                    let gain = self.gain.get() as f32;
+                    let at = |channels: *mut *mut f32, channel: usize| {
+                        (*channels.add(channel)).add(frame as usize)
                     };
-                    let (mut offset, mut value) = (0, 0.0);
-                    let last = queue.getPointCount() - 1;
-                    if queue.getParameterId() == GAIN_ID
-                        && queue.getPoint(last, &mut offset, &mut value) == kResultOk
-                    {
-                        self.gain.set(value);
-                    }
+                    let sides = [0, 1].map(|channel| *at(input, channel));
+                    let sides = self.line.borrow_mut().next(sides);
+                    *at(output, 0) = sides[0] * gain;
+                    *at(output, 1) = sides[1] * (gain / 2.0);
                 }
-            }
+                kResultOk
+            };
+            self.log.end_block();
             if let Some(changes) = ComRef::from_raw(data.outputParameterChanges)
                 && let Some(queue) =
                     ComRef::from_raw(changes.addParameterData(&METER_ID, ptr::null_mut()))
             {
                 queue.addPoint(0, self.gain.get(), ptr::null_mut());
             }
-
-            let output = (*data.outputs).__field0.channelBuffers32;
-            if self.is_instrument {
-                return self.play(data, output);
-            }
-            let input = (*data.inputs).__field0.channelBuffers32;
-            for channel in 0..self.channels {
-                let gain = self.gain.get() as f32 / (channel + 1) as f32;
-                for frame in 0..data.numSamples as usize {
-                    *(*output.add(channel)).add(frame) = *(*input.add(channel)).add(frame) * gain;
-                }
-            }
+            result
         }
-        kResultOk
     }
 
     unsafe fn getTailSamples(&self) -> uint32 {

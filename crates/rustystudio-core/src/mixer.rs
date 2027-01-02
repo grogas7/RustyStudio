@@ -338,6 +338,19 @@ impl ArrangementSnapshot {
         }
     }
 
+    /// Says that a plugin is being restarted and comes back with a later snapshot. Nothing can be heard of an
+    /// effect until then, rather than what goes into it, and its delay stays the same.
+    pub fn set_restarting(&mut self, place: impl Into<PluginPlace>) {
+        let place = place.into();
+        // An instrument that is not there is silent anyway.
+        if let Some(effect) = self
+            .strip_mut(place.strip)
+            .and_then(|strip| strip.effect_mut(place.slot))
+        {
+            effect.is_restarting = true;
+        }
+    }
+
     /// Takes out every plugin, with its instance number. That includes those that are instruments.
     pub fn take_plugins(&mut self) -> Vec<(u64, Box<PluginProcessor>)> {
         let mut plugins: Vec<_> = self
@@ -671,6 +684,8 @@ struct EffectState {
     slot: u32,
     /// `None` if it could not be loaded.
     plugin: Option<PluginState>,
+    /// See [`ArrangementSnapshot::set_restarting`].
+    is_restarting: bool,
     bypass: bool,
     /// How much of the plugin can be heard at the end of the last block, from 0 to 1. The rest is what goes
     /// into it.
@@ -682,6 +697,7 @@ impl EffectState {
         Self {
             slot,
             plugin: None,
+            is_restarting: false,
             bypass,
             wet: if bypass { 0.0 } else { 1.0 },
         }
@@ -858,7 +874,12 @@ impl StripState {
         // What the first one gets may have a single side, which it can make use of.
         let mut first = Some(sound);
         for effect in &mut self.effects {
+            let is_silent = effect.is_restarting && !effect.bypass;
             let Some(processor) = effect.processor_mut() else {
+                if is_silent {
+                    output.fill(0.0);
+                    first = None;
+                }
                 continue;
             };
             copy(output, dry);
