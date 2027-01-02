@@ -2,7 +2,9 @@
 
 What has changed in each version of RustyStudio, for its users. Until version 0.5.0, it was called TrackRust.
 
-## Unreleased
+## 0.8.1 (2027-01-02)
+
+New versions are offered with every start. There is an installer for Windows, but no package for macOS yet.
 
 ### Changed
 
@@ -10,6 +12,11 @@ What has changed in each version of RustyStudio, for its users. Until version 0.
   Updates…" made it wait for another 24 hours. So a new version could take a day to be offered.
 - **Remind me later** offers the new version again with the next start. **Skip this version** still never mentions it
   again, and the check at the start can still be turned off in **Settings**, **General**.
+
+### What to know before you start
+
+- Versions up to 0.8.0 still wait for 24 hours after the last answer. To get this version at once, use **Check for
+  Updates…** in the Help menu.
 
 ## 0.8.0 (2027-01-02)
 

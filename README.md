@@ -27,7 +27,7 @@ synthesizer and a sampler of its own, or with instrument plugins.
 - **Colour schemes**: four to choose from, and an editor for your own
 - **Updates** from within the program
 
-This is version 0.8.0, an early one. Until version 0.5.0 it was called TrackRust, see
+This is version 0.8.1, an early one. Until version 0.5.0 it was called TrackRust, see
 [Coming from TrackRust](#coming-from-trackrust). Please read [what it cannot do yet](#known-limitations).
 
 ## Install
@@ -40,7 +40,7 @@ those cost money every year, so Windows warns you about it once. `SHA256SUMS.txt
 
 Windows 10 or 11, 64 bit.
 
-1. Open `RustyStudio-0.8.0-windows-x64.msi`. If "Windows protected your PC" appears, click **More info**
+1. Open `RustyStudio-0.8.1-windows-x64.msi`. If "Windows protected your PC" appears, click **More info**
    and then **Run anyway**.
 2. Follow the installer. It asks for the permission of an administrator, because RustyStudio is
    installed for all users.

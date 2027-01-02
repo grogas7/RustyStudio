@@ -1,4 +1,4 @@
-# Known issues and limitations of 0.8.0
+# Known issues and limitations of 0.8.1
 
 What does not work, or not in the way you may expect. The [roadmap](ROADMAP.md) has what is planned for
 later. Please report anything else as an
@@ -33,7 +33,7 @@ later. Please report anything else as an
   not help if somebody took over the releases themselves.
 - **RustyStudio 0.8.0 and older versions look for a new version only once in 24 hours**, no matter how often they are
   started. So a new version, or a reminder, can take a day to appear. "Check now" always asks, and the 24 hours begin
-  again with it. Versions after 0.8.0 look for one with every start.
+  again with it. Since 0.8.1, RustyStudio looks for one with every start.
 - **RustyStudio only looks for a new version by itself when it starts**, not while it runs.
 - **The API of GitHub answers 60 requests per hour for each network.** RustyStudio needs it only if the page of the latest
   release does not help, or to show what is new in a version that it offers. If the limit is reached then, the update is
