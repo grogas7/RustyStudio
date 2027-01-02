@@ -10,7 +10,7 @@
 //!
 //! The search cannot see these, so they were checked by hand:
 //!
-//! - **Division of whole numbers by zero.** There are two kinds in the callback: by the constant 2,
+//! - **Division of whole numbers by zero.** There are two kinds in the callback: by constants such as 2,
 //!   and by the number of channels in `EngineCallback::process`, which is at least 1 from
 //!   `PlaybackEngine::start` on. All others are divisions of floating-point numbers, which do not
 //!   panic.
@@ -34,12 +34,14 @@ use std::path::Path;
 /// Everything that runs on the audio thread is in these files, starting from the callback in
 /// `engine.rs`, which `backend.rs` gives to the device. The two about MIDI also run on the thread of
 /// the MIDI driver, and the one about the audio input on that of the input device.
-const FILES: [&str; 26] = [
+const FILES: [&str; 28] = [
     "rustystudio-io/src/audio/engine.rs",
     "rustystudio-io/src/audio/backend.rs",
     "rustystudio-io/src/audio/input.rs",
     "rustystudio-io/src/audio/recorder.rs",
     "rustystudio-core/src/mixer.rs",
+    "rustystudio-core/src/mixer/clock.rs",
+    "rustystudio-core/src/mixer/compensation.rs",
     "rustystudio-core/src/mixer/notes.rs",
     "rustystudio-core/src/mixer/model.rs",
     "rustystudio-core/src/master.rs",

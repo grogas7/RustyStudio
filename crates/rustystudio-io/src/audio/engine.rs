@@ -348,10 +348,14 @@ impl State {
         let levels = TrackLevels::new(snapshot.levels());
         let bus_levels = BusLevels::new(snapshot.bus_levels());
         let master = *snapshot.master();
+        let latency = snapshot.latency();
+        let samples = |latency: usize| u32::try_from(latency).unwrap_or(u32::MAX);
         let plugin = selected.and_then(|place| Some((place, snapshot.plugin(place)?)));
         Telemetry {
             position: self.playhead.get(),
             latency_ms: f32::from_bits(self.latency_ms.load(Ordering::Relaxed)),
+            plugin_latency: samples(latency.total),
+            longest_latency: samples(latency.longest),
             playing: self.playing.load(Ordering::Relaxed),
             looping: self.looping.load(Ordering::Relaxed),
             recording: self.recording.load(Ordering::Relaxed),
@@ -747,7 +751,7 @@ impl EngineCallback {
     /// Runs on the audio thread: it does not allocate, lock, perform I/O or panic.
     fn process(&mut self, out: &mut [f32]) {
         self.drain_commands();
-        self.swap_snapshot();
+        self.swap_snapshot(false);
         self.swap_input();
         let state = &*self.state;
         let Some(loan) = &mut self.loan else {
@@ -804,12 +808,22 @@ impl EngineCallback {
 
     /// Puts a waiting snapshot into use and hands the previous one back, so that the control
     /// thread can drop it. Only ownership moves here, nothing is created or freed.
-    fn swap_snapshot(&mut self) {
+    ///
+    /// If that would click because of other latencies, it waits until the next run, and the sound that is
+    /// about to change fades out in this one. Unless it is the `last` chance.
+    fn swap_snapshot(&mut self, last: bool) {
         let Some(loan) = &mut self.loan else {
             return;
         };
         // Without room for the old snapshot, leave the new one waiting.
         if self.retired_snapshots.is_full() {
+            return;
+        }
+        if !last
+            && let Ok(new) = self.new_snapshots.peek()
+            && let Some(current) = Arc::get_mut(&mut loan.snapshot)
+            && !current.make_way_for(new)
+        {
             return;
         }
         if let Ok(new) = self.new_snapshots.pop() {
@@ -839,7 +853,7 @@ impl Drop for EngineCallback {
     fn drop(&mut self) {
         // Commands and snapshots sent just before the stream closed still count.
         self.drain_commands();
-        self.swap_snapshot();
+        self.swap_snapshot(true);
         self.swap_input();
         if let Some(mut loan) = self.loan.take() {
             if let Some(snapshot) = Arc::get_mut(&mut loan.snapshot) {

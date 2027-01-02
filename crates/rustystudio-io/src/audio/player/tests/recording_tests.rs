@@ -13,7 +13,7 @@ use super::*;
 const BEAT: usize = 4_000;
 
 /// A player with a microphone and a folder for recordings, and without any latency.
-fn recording_player(folder: &TestFolder) -> (Fixture, RunningInput) {
+pub(super) fn recording_player(folder: &TestFolder) -> (Fixture, RunningInput) {
     let (mut fixture, input) = player_with_inputs();
     let player = &mut fixture.player;
     player.set_recordings(folder.file("recordings"));
@@ -30,13 +30,13 @@ fn set_latency(player: &mut Player, input_latency: LatencyCompensation) {
 }
 
 impl Fixture {
-    fn arm(&mut self, track_id: u64, source: InputSource) {
+    pub(super) fn arm(&mut self, track_id: u64, source: InputSource) {
         self.player.set_input_source(track_id, source).unwrap();
         self.player.arm_track(track_id, true).unwrap();
     }
 
     /// Runs one callback for every 100 samples, which the input delivers right before it.
-    fn record(&mut self, input: &RunningInput, samples: &[f32]) {
+    pub(super) fn record(&mut self, input: &RunningInput, samples: &[f32]) {
         for block in samples.chunks(100) {
             input.deliver(block);
             self.run();
@@ -45,7 +45,7 @@ impl Fixture {
         }
     }
 
-    fn stop_recording(&mut self) -> Result<(), AudioError> {
+    pub(super) fn stop_recording(&mut self) -> Result<(), AudioError> {
         let engine = self.player.engine_mut();
         engine.send(RtCommand::StopRecord).unwrap();
         self.run();
@@ -60,7 +60,7 @@ impl Fixture {
             .collect()
     }
 
-    fn only_file(&self) -> PathBuf {
+    pub(super) fn only_file(&self) -> PathBuf {
         let clips = &self.player.arrangement().clips;
         assert!(clips.iter().all(|c| c.source_path == clips[0].source_path));
         clips[0].source_path.clone()
@@ -68,7 +68,7 @@ impl Fixture {
 }
 
 /// A line that rises from 0 to nearly 1, so that every sample is a different one.
-fn ramp(samples: usize) -> Vec<f32> {
+pub(super) fn ramp(samples: usize) -> Vec<f32> {
     (0..samples).map(|i| i as f32 / samples as f32).collect()
 }
 

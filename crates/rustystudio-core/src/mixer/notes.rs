@@ -146,14 +146,19 @@ impl InstrumentState {
         }
     }
 
+    pub fn instance(&self) -> u64 {
+        self.instance
+    }
+
     /// Evaluates the automation for the next block. See the [module](super) above.
-    pub fn automate(&mut self, time: Option<BlockTime>, lanes: &[(u32, AutomationLane)]) {
-        let (Some(time), Some(processor)) = (time, self.processor.get_mut()) else {
+    pub fn automate(&mut self, time: BlockTime, lanes: &[(u32, AutomationLane)]) {
+        let (Some(end), Some(processor)) = (time.end, self.processor.get_mut()) else {
             return;
         };
         for (param_id, lane) in lanes {
-            if let Some(value) = lane.value_at(time.end) {
-                let start = time.jumped.then(|| lane.value_at(time.start)).flatten();
+            if let Some(value) = lane.value_at(end) {
+                let start = time.start.filter(|_| time.jumped);
+                let start = start.and_then(|start| lane.value_at(start));
                 processor.automate(*param_id, value, start);
             }
         }

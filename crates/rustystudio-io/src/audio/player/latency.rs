@@ -26,7 +26,7 @@
 use std::time::{Duration, Instant};
 
 use rustystudio_core::error::RustyStudioError;
-use rustystudio_core::mixer::PluginPlace;
+use rustystudio_core::mixer::{Latency, PluginPlace};
 
 use super::{LoadedPlugin, Player};
 use crate::audio::AudioError;
@@ -94,6 +94,18 @@ impl Player {
             self.project.touch();
             self.problem = Some(RustyStudioError::Audio(AudioError::from(error)));
         }
+    }
+
+    /// Tells the user once if plugins take longer than the mixer makes up for, and again after that was over.
+    pub(super) fn check_latency(&mut self, latency: Latency, sample_rate: u32) {
+        let exceeds = latency.longest > latency.total;
+        if exceeds && !self.warned_of_latency {
+            let milliseconds = latency.longest as f64 * 1_000.0 / f64::from(sample_rate.max(1));
+            self.problem = Some(RustyStudioError::Audio(AudioError::TooMuchLatency {
+                milliseconds: milliseconds.round() as u64,
+            }));
+        }
+        self.warned_of_latency = exceeds;
     }
 
     /// Whether the audio thread still has to give a plugin back that is to be restarted.

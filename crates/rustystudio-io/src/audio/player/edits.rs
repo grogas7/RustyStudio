@@ -356,7 +356,7 @@ impl Player {
             let plugins = plugins
                 .filter(|(place, _)| place.strip == StripId::Bus(bus_id))
                 .filter(|(_, plugin)| plugin.processor.is_none())
-                .map(|(place, plugin)| (*place, plugin.instance));
+                .map(|(place, plugin)| (*place, plugin.instance, plugin.latency));
             self.leaving.add_bus(bus, to_bus.copied(), plugins);
         }
         for (track_id, send) in sends {
@@ -398,7 +398,8 @@ impl Player {
                 && plugin.processor.is_none()
                 && arrangement.track(track_id).is_some()
             {
-                self.leaving.add_instrument(track_id, plugin.instance);
+                self.leaving
+                    .add_instrument(track_id, plugin.instance, plugin.latency);
             }
             plugin.parked_as = self.next_parked;
             self.next_parked += 1;

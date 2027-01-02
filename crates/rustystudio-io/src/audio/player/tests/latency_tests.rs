@@ -3,7 +3,10 @@
 use rustystudio_core::plugin::test_delay::{self, DELAY_ID};
 use rustystudio_core::plugin::vst3_test_plugin;
 
+use rustystudio_core::mixer::max_compensation;
+
 use super::project_tests::TestFolder;
+use super::recording_tests::{ramp, recording_player};
 use super::*;
 
 const RATE: u32 = 8_000;
@@ -12,6 +15,30 @@ impl Fixture {
     fn install_delay(&mut self, strip: StripId, delay: u32) -> PluginPlace {
         let (slot, processor) = test_delay::slot(delay, RATE, MAX_BLOCK_FRAMES);
         self.player.install_effect(strip, slot, processor).unwrap()
+    }
+
+    /// The same sound on the first two tracks, which are panned to the left, without anything in the way.
+    fn play_on_two_tracks(&mut self, sound: &[f32]) {
+        for track_id in [1, 2] {
+            self.player
+                .add_clip(track_id, "a.wav".into(), sound.to_vec(), RATE, 0.0)
+                .unwrap();
+            self.player
+                .edit_track(track_id, |track| track.set_pan(-1.0));
+        }
+        self.player.edit_master(|master| master.limiter = false);
+        self.play();
+        self.settle();
+    }
+
+    /// What is played during so many callbacks, while the control thread does its work.
+    fn listen(&mut self, callbacks: usize) -> Vec<f32> {
+        let mut sound = Vec::new();
+        for _ in 0..callbacks {
+            sound.extend(self.render());
+            self.player.update();
+        }
+        sound
     }
 
     /// What the user gets to see, and what the audio thread is told.
@@ -128,4 +155,140 @@ fn saving_in_the_middle_of_a_restart_keeps_the_state() {
     assert!(!fixture.player.is_restarting());
     let saved = std::fs::read_to_string(path).unwrap();
     assert!(saved.contains("NativeState"), "{saved}");
+}
+
+/// Every sample that can be heard.
+fn peaks(sound: &[f32]) -> Vec<(usize, f32)> {
+    let sound = sound.iter().copied().enumerate();
+    sound.filter(|(_, sample)| sample.abs() > 1e-6).collect()
+}
+
+#[test]
+fn parallel_tracks_stay_in_time() {
+    let mut fixture = player(&[RATE]);
+    let mut impulse = vec![0.0; 2_000];
+    impulse[250] = 0.5;
+    fixture.play_on_two_tracks(&impulse);
+    let place = fixture.install_delay(OnTrack(1), 130);
+    fixture.listen(10);
+    fixture
+        .player
+        .engine_mut()
+        .send(RtCommand::Seek(0))
+        .unwrap();
+    assert_eq!(peaks(&fixture.listen(10)), [(380, 1.0)]);
+    let now = *fixture.telemetry.read();
+    assert_eq!((now.plugin_latency, now.longest_latency), (130, 130));
+    assert_eq!(now.latencies_ms(), (16.25, now.latency_ms + 16.25));
+    assert!(!now.exceeds_compensation());
+
+    // Without the plugin, nobody has to wait any more.
+    fixture.player.unload_plugin(place).unwrap();
+    fixture.listen(10);
+    fixture
+        .player
+        .engine_mut()
+        .send(RtCommand::Seek(0))
+        .unwrap();
+    assert_eq!(peaks(&fixture.listen(10)), [(250, 1.0)]);
+    assert_eq!(fixture.telemetry.read().plugin_latency, 0);
+    // The same one returns, with its delay.
+    fixture.player.undo().unwrap();
+    fixture.listen(10);
+    assert_eq!(fixture.telemetry.read().plugin_latency, 130);
+}
+
+/// The whole way: a plugin gets another setting, asks for a restart, and everybody waits longer afterwards.
+#[test]
+fn a_change_of_the_latency_while_playing_does_not_click() {
+    let mut fixture = player(&[RATE]);
+    let step = std::f32::consts::TAU * 50.0 / RATE as f32;
+    let tone: Vec<f32> = (0..60_000)
+        .map(|n| (n as f32 * step).sin() * 0.25)
+        .collect();
+    fixture.play_on_two_tracks(&tone);
+    let place = fixture.install_delay(OnTrack(1), 200);
+    fixture.listen(20);
+    let mut sound = fixture.listen(20);
+    let largest_step = |sound: &[f32]| {
+        let steps = sound.windows(2).map(|pair| (pair[1] - pair[0]).abs());
+        steps.fold(0.0, f32::max)
+    };
+    let loudest = |sound: &[f32]| sound.iter().fold(0.0_f32, |a, b| a.max(*b));
+    let steady = largest_step(&sound);
+    for delay in [700.0, 50.0] {
+        let plugin = fixture.player.plugins.get_mut(&place).unwrap();
+        plugin.last_restart = None;
+        fixture
+            .player
+            .set_plugin_param(place, DELAY_ID, delay)
+            .unwrap();
+        // Faders may move in the meantime.
+        for n in 0..10 {
+            fixture
+                .player
+                .edit_track(3, |track| track.set_gain(n as f32 / 10.0));
+            sound.extend(fixture.listen(1));
+        }
+        sound.extend(fixture.listen(30));
+        assert_eq!(fixture.telemetry.read().plugin_latency, delay as u32);
+        assert!(largest_step(&sound) < steady * 1.5, "{delay}");
+        assert!((loudest(&sound[sound.len() - 500..]) - 0.5).abs() < 0.01);
+    }
+}
+
+#[test]
+fn too_much_latency_is_limited_and_reported_once() {
+    let mut fixture = player(&[RATE]);
+    let max = max_compensation(RATE);
+    assert_eq!(max, 2_000);
+    let place = fixture.install_delay(OnTrack(1), 3_000);
+    fixture.settle();
+    let now = fixture.run();
+    assert_eq!((now.plugin_latency, now.longest_latency), (2_000, 3_000));
+    assert!(now.exceeds_compensation());
+    let problem = fixture.player.take_problem().unwrap().to_string();
+    assert!(
+        problem.contains("375 ms") && problem.contains("250 ms"),
+        "{problem}"
+    );
+    fixture.player.edit_track(2, |track| track.set_gain(0.5));
+    fixture.settle();
+    assert!(fixture.player.take_problem().is_none());
+    // Not before it was over in the meantime.
+    fixture.player.unload_plugin(place).unwrap();
+    fixture.settle();
+    fixture.player.undo().unwrap();
+    fixture.settle();
+    assert!(fixture.player.take_problem().is_some());
+}
+
+/// Recordings have what comes from the device, at the time of the playhead. Only what is heard is late.
+#[test]
+fn recordings_know_nothing_of_plugins() {
+    let folder = TestFolder::new("record-compensated");
+    let (mut fixture, input) = recording_player(&folder);
+    fixture.arm(1, InputSource::Audio);
+    fixture.player.edit_track(1, |track| track.set_pan(-1.0));
+    fixture.install_delay(OnTrack(2), 500);
+    fixture.install_delay(OnTrack(1), 100);
+    for _ in 0..20 {
+        fixture.settle();
+    }
+    fixture.player.start_recording().unwrap();
+    let samples = ramp(2_000);
+    let mut heard = Vec::new();
+    for block in samples.chunks(100) {
+        input.deliver(block);
+        heard.extend(fixture.render());
+        fixture.player.update();
+        fixture.player.update_recording().unwrap();
+    }
+    fixture.stop_recording().unwrap();
+    let wav = load_wav(&fixture.only_file()).unwrap();
+    assert_eq!(wav.samples[..2_000], samples);
+    assert_eq!(fixture.player.arrangement().clips[0].start_beat, 0.0);
+    // Through the track, it takes as long as through any other.
+    assert_near(heard[1_500], samples[1_000]);
+    assert_near(heard[1_900], samples[1_400]);
 }

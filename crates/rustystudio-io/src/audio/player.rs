@@ -88,6 +88,8 @@ pub struct Player {
     parked: BTreeMap<PluginPlace, LoadedPlugin>,
     /// Those that were too many of them.
     put_away: BTreeMap<PluginPlace, PutAway>,
+    /// Whether the user knows that plugins take longer than the mixer makes up for.
+    warned_of_latency: bool,
     /// The places that a plugin has left or returned to since the last [`update`](Self::update).
     changed_plugins: Vec<PluginPlace>,
     /// By the identities of the plugins, see [`take_changed_params`](Self::take_changed_params).
@@ -207,6 +209,7 @@ impl Player {
             plugins: BTreeMap::new(),
             parked: BTreeMap::new(),
             put_away: BTreeMap::new(),
+            warned_of_latency: false,
             changed_plugins: Vec::new(),
             changed_params: Vec::new(),
             manual_params: BTreeMap::new(),
@@ -672,11 +675,16 @@ impl Player {
         let arrangement = self.leaving.with_what_fades(&self.arrangement);
         let arrangement = self.without_written(arrangement);
         let mut snapshot = ArrangementSnapshot::new(&arrangement, &self.samples, sample_rate)?;
-        for (track_id, instance) in self.leaving.instruments() {
+        // By how much the plugins delay the sound that the audio thread is about to have.
+        let mut latencies = HashMap::new();
+        for (track_id, instance, latency) in self.leaving.instruments() {
             snapshot.set_instrument(track_id, instance, None, true);
+            latencies.insert(StripId::Instrument(track_id).into(), latency);
         }
-        let is_taken =
-            |leaving: &Leaving, track_id: u64| leaving.instruments().any(|(id, _)| id == track_id);
+        let is_taken = |leaving: &Leaving, track_id: u64| {
+            let mut instruments = leaving.instruments();
+            instruments.any(|(id, ..)| id == track_id)
+        };
         for (track_id, instrument) in &mut self.instruments {
             if is_taken(&self.leaving, *track_id) {
                 continue;
@@ -690,15 +698,19 @@ impl Player {
             {
                 continue;
             }
+            latencies.insert(*place, plugin.latency);
             if plugin.restarting {
                 snapshot.set_restarting(*place);
             } else {
                 snapshot.set_plugin(*place, plugin.instance, plugin.processor.take());
             }
         }
-        for (place, instance) in self.leaving.plugins() {
+        for (place, instance, latency) in self.leaving.plugins() {
             snapshot.set_plugin(place, instance, None);
+            latencies.insert(place, latency);
         }
+        snapshot.compensate(|place| latencies.get(&place).copied().unwrap_or(0));
+        self.check_latency(snapshot.latency(), sample_rate);
         self.engine.set_snapshot(snapshot);
         self.snapshot_outdated = !self.leaving.is_empty();
         self.leaving.clear();
@@ -717,7 +729,8 @@ impl Player {
             // If its track is gone as well, there is nothing left that it could fade out in. If
             // the audio thread has never had it, it is dropped here.
             if instrument.processor.is_none() && arrangement.track(track_id).is_some() {
-                self.leaving.add_instrument(track_id, instrument.instance);
+                self.leaving
+                    .add_instrument(track_id, instrument.instance, 0);
             }
         }
         for track in &self.arrangement.tracks {

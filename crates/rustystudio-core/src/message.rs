@@ -629,6 +629,11 @@ pub struct Telemetry {
     pub position: usize,
     /// Buffer latency, see `AudioBackend::reported_latency`.
     pub latency_ms: f32,
+    /// By how many samples the whole mix is late in addition, because it waits for plugins. See
+    /// [`compensation`](crate::mixer::compensation).
+    pub plugin_latency: u32,
+    /// What that would be without its limit. If this is more, something is heard too late.
+    pub longest_latency: u32,
     pub playing: bool,
     pub looping: bool,
     pub recording: bool,
@@ -668,6 +673,22 @@ pub struct Telemetry {
     pub loaded_plugin: Option<PluginName>,
     /// Current values of the plugin's parameters.
     pub params: ParamSnapshot,
+}
+
+impl Telemetry {
+    /// The latency of the plugins in milliseconds, and together with that of the device.
+    pub fn latencies_ms(&self) -> (f32, f32) {
+        let plugins = match self.sample_rate {
+            0 => 0.0,
+            rate => (f64::from(self.plugin_latency) * 1_000.0 / f64::from(rate)) as f32,
+        };
+        (plugins, self.latency_ms + plugins)
+    }
+
+    /// Whether there is more to wait for than the mixer does.
+    pub fn exceeds_compensation(&self) -> bool {
+        self.longest_latency > self.plugin_latency
+    }
 }
 
 /// The levels of up to `N` tracks or buses on the left and right side, from 0 to 1 and beyond

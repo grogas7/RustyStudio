@@ -27,6 +27,7 @@ use rustystudio_core::message::{
 };
 use rustystudio_core::midi::{MAX_MIDI_QUEUE, MidiClip, MidiEvent, MidiNote};
 use rustystudio_core::mixer::{ArrangementSnapshot, ClipSamples, StripId, Transport};
+use rustystudio_core::plugin::test_delay;
 use rustystudio_core::plugin::test_plugin::{self, GAIN_ID};
 use rustystudio_core::plugin::{
     ParamInfo, PluginProcessor, PluginSlot, PluginStateData, vst3_test_plugin,
@@ -1362,6 +1363,142 @@ fn play_instrument_plugin(mut slot: PluginSlot, instrument: Box<PluginProcessor>
     let (_, instrument) = plugins.remove(1);
     slot.close(instrument);
     effect_slot.close(plugins.remove(0).1);
+}
+
+/// Plugins with a latency everywhere, in both formats, so that every path has to wait for others. In the
+/// meantime, automation moves their parameters, a track monitors the audio input, notes play, and the
+/// limiter works. Latencies grow and shrink all the time, so there are delay lines that take over the memory
+/// of old ones, copy from them, or are not needed any more, and paths that fade out and in again.
+#[test]
+fn waiting_for_plugins_does_not_make_the_callback_allocate() {
+    let mut input = arrangement();
+    let mixer = &mut input.0;
+    for track_id in 4..=TRACKS {
+        mixer.remove_track(track_id);
+    }
+    mixer.master.limiter = true;
+    mixer.add_bus(1, "Reverb").unwrap();
+    for track_id in 1..=3 {
+        mixer.add_send(track_id, 1).unwrap();
+    }
+    let end = 2.0;
+    mixer.set_loop_range(Some(TimeSelection { start: 0.0, end }));
+    let track = &mut mixer.tracks[1];
+    (track.armed, track.monitor) = (true, true);
+    track.input_source = InputSource::Audio;
+
+    let mut plugins = Vec::new();
+    vst3_test_plugin::set_latency(300);
+    for (index, place) in [
+        StripId::Track(1),
+        StripId::Track(2),
+        StripId::Bus(1),
+        StripId::Instrument(3),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (slot, processor) = match index {
+            0 => test_delay::slot(1_000, RATE, 1024),
+            1 => vst3_test_plugin::slot(RATE, 1024),
+            2 => test_delay::slot(5_000, RATE, 1024),
+            _ => vst3_test_plugin::instrument_slot(RATE, 1024),
+        };
+        let descriptor = slot.descriptor().clone();
+        if let StripId::Instrument(track_id) = place {
+            mixer.set_instrument_plugin(track_id, descriptor);
+        } else {
+            mixer.add_effect(place, descriptor).unwrap();
+            for beat in 0..32 {
+                let add = EditCommand::AddAutomationPoint {
+                    target: AutomationTarget::param(place, GAIN_ID),
+                    beat: f64::from(beat) / 16.0,
+                    value: f64::from(beat % 2) / 2.0 + 0.5,
+                };
+                add.apply(mixer).unwrap();
+            }
+        }
+        plugins.push((place, index as u64 + 10, slot, Some(processor)));
+    }
+    let clips = vec![MidiClip {
+        id: mixer.new_clip_id(),
+        track_id: 3,
+        start_beat: 0.0,
+        length_beats: end,
+        name: "Notes".into(),
+        notes: vec![MidiNote {
+            pitch: 60,
+            velocity: 50,
+            start_beat: 0.0,
+            length_beats: end,
+            channel: 0,
+        }],
+    }];
+    EditCommand::AddMidiClips { clips }.apply(mixer).unwrap();
+
+    type Plugin = (StripId, u64, PluginSlot, Option<Box<PluginProcessor>>);
+    let snapshot = |input: &(Arrangement, ClipSamples), plugins: &mut [Plugin], bus: u32| {
+        let mut snapshot = ArrangementSnapshot::new(&input.0, &input.1, RATE).unwrap();
+        for (place, instance, _, processor) in plugins {
+            snapshot.set_plugin(*place, *instance, processor.take());
+        }
+        snapshot.compensate(|place| match place.strip {
+            StripId::Track(1) => 1_000,
+            StripId::Bus(_) => bus,
+            _ => 300,
+        });
+        snapshot
+    };
+    let first = snapshot(&input, &mut plugins, 5_000);
+    assert_eq!(first.latency().total, 6_000);
+    let (mut engine, mut callback, mut telemetry) = playing(first);
+    let (mut microphone, receiver) = input_channel(FRAMES as u32, FRAMES as u32);
+    engine.set_input(Some(receiver));
+    engine.send(RtCommand::SetLoop(true)).unwrap();
+    let buffer = [0.25_f32; FRAMES * 2];
+    let mut out = [0.0_f32; FRAMES * 2];
+    for call in 0..2 * CALLS {
+        // What the plugins are said to do does not matter here, only that it changes.
+        let bus = [5_000, 5_000, 9_000, 0, 30_000, 700][call / 7 % 6];
+        input.0.tracks[0].set_gain(0.5 + (call % 10) as f32 / 20.0);
+        let (_, _, slot, _) = &mut plugins[call % 4];
+        slot.set_param(GAIN_ID, (call % 10) as f64 / 10.0).unwrap();
+        engine.set_snapshot(snapshot(&input, &mut plugins, bus));
+        assert_no_alloc(|| {
+            for _ in 0..2 {
+                microphone.send(&buffer, 2);
+                callback(&mut out);
+            }
+        });
+        assert!(engine.is_ready_for_snapshot());
+        for mut retired in engine.take_retired() {
+            let snapshot = Arc::get_mut(&mut retired).unwrap();
+            assert!(snapshot.take_plugins().is_empty());
+        }
+        assert!(out.iter().all(|sample| sample.abs() <= LIMITER_CEILING));
+        let now = *telemetry.read();
+        assert_eq!(now.longest_latency, 1_000 + bus);
+        assert_eq!(now.exceeds_compensation(), bus == 30_000);
+    }
+    assert_no_alloc(|| {
+        for _ in 0..40 {
+            callback(&mut out);
+        }
+    });
+    assert!(telemetry.read().bus_levels.get(0)[0] > 0.1);
+
+    engine.set_snapshot(ArrangementSnapshot::empty());
+    assert_no_alloc(|| {
+        callback(&mut out);
+        callback(&mut out);
+    });
+    let mut retired = engine.take_retired().remove(0);
+    let returned = Arc::get_mut(&mut retired).unwrap().take_plugins();
+    assert_eq!(returned.len(), 4);
+    for (instance, processor) in returned {
+        let index = plugins.iter().position(|plugin| plugin.1 == instance);
+        plugins.remove(index.unwrap()).2.close(processor);
+    }
 }
 
 /// Edits happen on the control thread. All that the audio thread gets is another snapshot,

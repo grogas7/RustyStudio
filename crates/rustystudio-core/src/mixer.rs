@@ -10,7 +10,8 @@
 //!                              └─▶ gain ─▶ pan ─▶ meter ─────────────────────────────────┘
 //! ```
 //!
-//! Every track and every bus goes to the master, whose gain and limiter are in
+//! On the way from the meters to the buses and the master, the sound waits for that of plugins which are
+//! late, see [`compensation`]. Every track and every bus goes to the master, whose gain and limiter are in
 //! [`master`](crate::master). Buses do not send to each other, so it is enough to render all
 //! tracks first and then all buses. [`model`] has the rules for mute and solo, and the limits.
 //!
@@ -26,7 +27,8 @@
 //! A snapshot contains the [automation](crate::automation) lanes that are enabled and have
 //! points. While playing, every block is rendered like this:
 //!
-//! - The playhead at the beginning and at the end of the block is converted to beats.
+//! - The playhead at the beginning and at the end of the block is converted to beats. Behind plugins that
+//!   delay the sound, it is where the playhead was when that sound was played, see [`clock`].
 //! - The value at the end is what the gain, pan or send reaches with the last sample of the
 //!   block, on a straight line from where the previous block has ended. In continuous playback,
 //!   that is the value at the beginning of this one. If the curve has changed in the meantime,
@@ -107,7 +109,8 @@
 //!   the audio thread to write to its buffers: `Arc::get_mut` succeeds without a lock.
 //! - What has to outlive a snapshot moves from the old to the new one when they are swapped,
 //!   see [`ArrangementSnapshot::take_over`]: plugins and instruments, which keep their sound,
-//!   the current gains, which fade to the new ones, and the state of the limiter.
+//!   the current gains, which fade to the new ones, the sound that waits in delay lines, and the state of
+//!   the limiter.
 //!   A plugin or instrument that the new snapshot does not want stays in the old one and so finds
 //!   its way back to the control thread, which closes it.
 //!
@@ -117,6 +120,8 @@
 //!
 //! The queues are in `rustystudio-io`, together with the audio device.
 
+mod clock;
+pub mod compensation;
 pub mod model;
 mod notes;
 
@@ -135,6 +140,9 @@ use crate::master::{Master, MasterChain};
 use crate::midi::MidiEvent;
 use crate::plugin::PluginProcessor;
 
+use clock::{BlockTime, Clock};
+use compensation::{DelayLine, FADE_SECONDS, Paths, Tap, Timing};
+pub use compensation::{MAX_COMPENSATION_MS, max_compensation};
 pub use model::{
     Bus, Effect, MAX_BUSES, MAX_DB, MAX_EFFECTS_PER_STRIP, MAX_SENDS_PER_TRACK, MAX_SENDS_TOTAL,
     MAX_TRACKS, MixerError, PluginPlace, SILENCE_DB, Send, StripId, db_to_gain, gain_to_db,
@@ -198,8 +206,10 @@ pub struct ArrangementSnapshot {
     loop_range: Option<(usize, usize)>,
     bpm: f64,
     sample_rate: u32,
-    /// The position that continues the last block, if that was played.
-    continues_at: Option<usize>,
+    clock: Clock,
+    latency: Latency,
+    /// How many frames it takes until delays may change, see [`compensation`].
+    settling: usize,
     /// The position after the last block and whether that was played, for noticing when
     /// instruments have to let go of their notes. `None` before the first one.
     last_block: Option<(usize, bool)>,
@@ -208,6 +218,15 @@ pub struct ArrangementSnapshot {
     /// What goes into an effect, while it writes over that. One after the other, all of them share it.
     /// Interleaved stereo, [`MAX_BLOCK_FRAMES`] long.
     dry: Vec<f32>,
+}
+
+/// By how much the whole mix is late because of plugins, in samples. See [`compensation`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Latency {
+    /// What everything waits for.
+    pub total: usize,
+    /// What it would be without the [limit](max_compensation). If this is more, something is too late.
+    pub longest: usize,
 }
 
 /// What to render, apart from the arrangement.
@@ -283,7 +302,9 @@ impl ArrangementSnapshot {
                 .filter(|(start, end)| start < end),
             bpm: arrangement.bpm,
             sample_rate,
-            continues_at: None,
+            clock: Clock::new(arrangement.bpm, sample_rate),
+            latency: Latency::default(),
+            settling: 0,
             last_block: None,
             level_fall: 1.0 / (LEVEL_FALL_SECONDS * sample_rate.max(1) as f32),
             dry: vec![0.0; MAX_BLOCK_FRAMES * 2],
@@ -301,7 +322,9 @@ impl ArrangementSnapshot {
             loop_range: None,
             bpm: DEFAULT_BPM,
             sample_rate: 0,
-            continues_at: None,
+            clock: Clock::new(DEFAULT_BPM, 0),
+            latency: Latency::default(),
+            settling: 0,
             last_block: None,
             level_fall: 1.0,
             dry: vec![0.0; MAX_BLOCK_FRAMES * 2],
@@ -349,6 +372,62 @@ impl ArrangementSnapshot {
         {
             effect.is_restarting = true;
         }
+    }
+
+    /// Makes up for the latency of plugins, which is given in samples for each place, see [`compensation`]. To be
+    /// called when all of them are there. Allocates the memory for that.
+    pub fn compensate(&mut self, latency: impl Fn(PluginPlace) -> u32) {
+        let max = max_compensation(self.sample_rate);
+        for strip in self.strips_mut() {
+            for effect in &mut strip.effects {
+                effect.latency = latency(PluginPlace::new(strip.id, effect.slot)) as usize;
+                effect.line = DelayLine::new(effect.latency.min(max));
+            }
+        }
+        for track in &mut self.tracks {
+            if let (StripId::Track(id), Some(_)) = (track.strip.id, &track.instrument) {
+                track.instrument_latency = latency(StripId::Instrument(id).into()) as usize;
+            }
+        }
+        let tracks = self.tracks.iter();
+        let tracks: Vec<(usize, Vec<usize>)> = tracks
+            .map(|track| {
+                let buses = track.sends.iter().map(|send| send.bus);
+                (track.latency(), buses.collect())
+            })
+            .collect();
+        let buses = self.buses.iter();
+        let buses: Vec<usize> = buses.map(|bus| bus.strip.effects_latency()).collect();
+        let paths = Paths::new(&tracks, &buses, max);
+        let arrival = |bus: usize| paths.arrivals.get(bus).copied().unwrap_or(0);
+
+        for track in &mut self.tracks {
+            let latency = track.latency();
+            track.strip.latency_before = track.instrument_latency;
+            let mut longest = track.strip.wait(paths.total.saturating_sub(latency));
+            for send in &mut track.sends {
+                let wait = arrival(send.bus).saturating_sub(latency);
+                send.tap = Tap::new(wait);
+                send.latency = latency.saturating_add(wait);
+                longest = longest.max(wait);
+            }
+            track.strip.line = DelayLine::new(longest);
+        }
+        for (index, bus) in self.buses.iter_mut().enumerate() {
+            bus.strip.latency_before = arrival(index);
+            let latency = arrival(index).saturating_add(bus.strip.effects_latency());
+            let wait = bus.strip.wait(paths.total.saturating_sub(latency));
+            bus.strip.line = DelayLine::new(wait);
+        }
+        self.latency = Latency {
+            total: paths.total,
+            longest: paths.longest,
+        };
+    }
+
+    /// By how much the mix is late because of plugins.
+    pub fn latency(&self) -> Latency {
+        self.latency
     }
 
     /// Takes out every plugin, with its instance number. That includes those that are instruments.
@@ -410,10 +489,19 @@ impl ArrangementSnapshot {
     ///
     /// Runs on the audio thread: it does not allocate, free, lock, perform I/O or panic.
     pub fn take_over(&mut self, previous: &mut Self) {
+        // Whether any delay is about to change.
+        let mut has_changed = false;
         for track in &mut self.tracks {
             let known = |old: &&mut TrackState| old.strip.id == track.strip.id;
             if let Some(old) = previous.tracks.iter_mut().find(known) {
-                track.strip.take_over(&mut old.strip);
+                let is_new = !old.leads_to(track);
+                for send in &mut track.sends {
+                    if let Some(old) = old.sends.iter().find(|old| old.bus_id == send.bus_id) {
+                        has_changed |= send.tap.take_over(&old.tap, is_new);
+                    }
+                }
+                let reads = track.sends.iter().any(|send| send.tap.waits());
+                has_changed |= track.strip.take_over(&mut old.strip, is_new, reads);
                 if let (Some(new), Some(instrument)) = (&mut track.instrument, &mut old.instrument)
                 {
                     let unplugged = old.takes_midi && !track.takes_midi;
@@ -430,13 +518,79 @@ impl ArrangementSnapshot {
         for bus in &mut self.buses {
             let known = |old: &&mut BusState| old.strip.id == bus.strip.id;
             if let Some(old) = previous.buses.iter_mut().find(known) {
-                bus.strip.take_over(&mut old.strip);
+                let is_new = !old.strip.has_same_delays(&bus.strip);
+                has_changed |= bus.strip.take_over(&mut old.strip, is_new, false);
             }
         }
+        self.settling = match has_changed {
+            true => self.latency.total,
+            false => previous.settling,
+        };
+        if self.settling > 0 {
+            self.hold_new_paths(previous);
+        }
         self.master.take_over(&previous.master);
-        self.continues_at = previous.continues_at;
+        self.clock.take_over(&previous.clock);
         self.last_block = previous.last_block;
         previous.stop_plugins();
+    }
+
+    /// What was not there before begins together with everything that waits.
+    fn hold_new_paths(&mut self, previous: &Self) {
+        for track in &mut self.tracks {
+            let old = previous.tracks.iter();
+            let old = old.clone().find(|old| old.strip.id == track.strip.id);
+            if old.is_none() {
+                track.strip.tap.hold();
+            }
+            for send in &mut track.sends {
+                let is_known = |old: &TrackState| {
+                    let mut sends = old.sends.iter();
+                    sends.any(|old| old.bus_id == send.bus_id)
+                };
+                if !old.is_some_and(is_known) {
+                    send.tap.hold();
+                }
+            }
+        }
+        for bus in &mut self.buses {
+            let mut old = previous.buses.iter();
+            if !old.any(|old| old.strip.id == bus.strip.id) {
+                bus.strip.tap.hold();
+            }
+        }
+    }
+
+    /// Whether `next` can [take over](Self::take_over) without a click. If not, the paths that are about to
+    /// change or go away fade out within the next block, and after that, it can. See [`compensation`].
+    ///
+    /// Runs on the audio thread: it does not allocate, lock, perform I/O or panic.
+    pub fn make_way_for(&mut self, next: &Self) -> bool {
+        let mut is_ready = true;
+        for track in &mut self.tracks {
+            let mut new = next.tracks.iter();
+            let goes_on = match new.find(|new| new.strip.id == track.strip.id) {
+                Some(new) => track.leads_to(new),
+                None => !track.strip.tap.waits(),
+            };
+            if !goes_on {
+                is_ready &= track.strip.tap.close();
+                for send in &mut track.sends {
+                    is_ready &= send.tap.close();
+                }
+            }
+        }
+        for BusState { strip, .. } in &mut self.buses {
+            let mut new = next.buses.iter();
+            let goes_on = match new.find(|new| new.strip.id == strip.id) {
+                Some(new) => strip.has_same_delays(&new.strip),
+                None => !strip.tap.waits(),
+            };
+            if !goes_on {
+                is_ready &= strip.tap.close();
+            }
+        }
+        is_ready
     }
 
     /// Tells the plugins that no more blocks will follow for now. To be called on the audio
@@ -523,52 +677,44 @@ impl ArrangementSnapshot {
             remaining: if transport.playing { frames } else { 0 },
             loop_range: self.loop_range.filter(|_| transport.looping),
         };
-        let time = transport.playing.then(|| self.block_time(segments));
+        self.clock.begin_block(transport, segments, frames);
         let fall = self.level_fall * frames as f32;
+        let timing = Timing {
+            ready: self.settling,
+            fade: (self.sample_rate as f32 * FADE_SECONDS) as usize,
+        };
+        self.settling = self.settling.saturating_sub(frames);
         for bus in &mut self.buses {
             bus.input.fill(0.0);
         }
         for track in &mut self.tracks {
-            let dry = &mut self.dry;
-            track.render(segments, time, input, fall, dry, &mut self.buses, master);
+            let (clock, dry) = (&self.clock, &mut self.dry);
+            let buses = &mut self.buses;
+            track.render(segments, clock, input, fall, timing, dry, buses, master);
         }
         for bus in &mut self.buses {
-            bus.render(time, fall, &mut self.dry, master);
+            bus.render(&self.clock, fall, timing, &mut self.dry, master);
         }
-        self.automate_master(time);
+        self.automate_master();
         self.master.process(master, fall);
         // Goes through the segments once more to see where they end.
         while segments.next().is_some() {}
-        self.continues_at = transport.playing.then_some(segments.position);
         self.last_block = Some((segments.position, transport.playing));
         segments.position
     }
 
-    fn block_time(&self, mut segments: Segments) -> BlockTime {
-        let jumped = self.continues_at != Some(segments.position);
-        // The loop may start over right away.
-        let start = segments
-            .next()
-            .map_or(segments.position, |first| first.start);
-        while segments.next().is_some() {}
-        BlockTime {
-            start: self.beat_at(start),
-            end: self.beat_at(segments.position),
-            jumped,
-        }
-    }
-
-    fn automate_master(&mut self, time: Option<BlockTime>) {
+    fn automate_master(&mut self) {
         let Some(lane) = &self.master_automation else {
             return;
         };
+        let time = self.clock.block(self.latency.total);
         let gain = |beat: Option<f64>| match beat.and_then(|beat| lane.value_at(beat)) {
             Some(db) => db_to_gain(db as f32),
             None => self.master_gain,
         };
-        self.master.set_target_gain(gain(time.map(|time| time.end)));
-        if let Some(time) = time.filter(|time| time.jumped) {
-            self.master.start_at_gain(gain(Some(time.start)));
+        self.master.set_target_gain(gain(time.end));
+        if time.jumped {
+            self.master.start_at_gain(gain(time.start));
         }
     }
 
@@ -647,17 +793,6 @@ fn instrument_lanes(arrangement: &Arrangement, id: u64) -> Vec<(u32, AutomationL
     lanes.collect()
 }
 
-/// Which time a block covers while playing, for evaluating automation.
-#[derive(Debug, Clone, Copy)]
-struct BlockTime {
-    /// In beats.
-    start: f64,
-    end: f64,
-    /// Whether the block does not continue the previous one: playback has just started, or the
-    /// playhead has been moved.
-    jumped: bool,
-}
-
 struct PluginState {
     instance: u64,
     /// `None` until the snapshot has taken it over from the previous one.
@@ -690,6 +825,10 @@ struct EffectState {
     /// How much of the plugin can be heard at the end of the last block, from 0 to 1. The rest is what goes
     /// into it.
     wet: f32,
+    /// By how many samples the plugin delays the sound.
+    latency: usize,
+    /// What goes into it, for as long as the plugin takes. Needed when it is bypassed.
+    line: DelayLine,
 }
 
 impl EffectState {
@@ -700,6 +839,8 @@ impl EffectState {
             is_restarting: false,
             bypass,
             wet: if bypass { 0.0 } else { 1.0 },
+            latency: 0,
+            line: DelayLine::default(),
         }
     }
 
@@ -720,6 +861,9 @@ impl EffectState {
             {
                 std::mem::swap(plugin.processor.get_mut(), known.processor.get_mut());
                 self.wet = old.wet;
+                if self.latency == old.latency {
+                    self.line.take_over(&mut old.line, true);
+                }
             }
         }
     }
@@ -727,19 +871,24 @@ impl EffectState {
     /// Mixes what the plugin has made of a block with what went into it, `dry`. Both are interleaved
     /// stereo.
     fn mix(&mut self, dry: &[f32], output: &mut [f32]) {
-        let target = if self.bypass { 0.0 } else { 1.0 };
-        if self.wet == target {
-            if self.bypass {
-                copy(dry, output);
-            }
-            return;
-        }
-        // A sudden change would be heard as a click.
         let (output, _) = output.as_chunks_mut::<2>();
         let (dry, _) = dry.as_chunks::<2>();
+        self.line.write(dry);
+        let target = if self.bypass { 0.0 } else { 1.0 };
+        if self.wet == target && !self.bypass {
+            return;
+        }
+        let delay = self.latency.min(self.line.max_delay());
+        // A sudden change would be heard as a click.
         let step = (target - self.wet) / output.len().max(1) as f32;
-        for (sides, dry) in output.iter_mut().zip(dry) {
+        for (frame, sides) in output.iter_mut().enumerate() {
             self.wet += step;
+            let dry = self.line.at(dry, frame, delay);
+            if self.wet == 0.0 {
+                // Whatever the plugin does, even if that is no number.
+                *sides = dry;
+                continue;
+            }
             for (sample, dry) in sides.iter_mut().zip(dry) {
                 *sample = dry + (*sample - dry) * self.wet;
             }
@@ -777,6 +926,11 @@ struct StripState {
     /// The output of the effects, and later that of the whole strip. Interleaved stereo,
     /// [`MAX_BLOCK_FRAMES`] long.
     output: Vec<f32>,
+    /// By how many samples the sound is late when it gets to the first effect.
+    latency_before: usize,
+    /// Where `output` waits for other paths, and the way from there to the master. See [`compensation`].
+    line: DelayLine,
+    tap: Tap,
 }
 
 impl StripState {
@@ -801,6 +955,9 @@ impl StripState {
             target_gains: [0.0; 2],
             levels: [0.0; 2],
             output: vec![0.0; MAX_BLOCK_FRAMES * 2],
+            latency_before: 0,
+            line: DelayLine::default(),
+            tap: Tap::new(0),
         };
         strip.gains = strip.gains_at(None);
         strip.target_gains = strip.gains;
@@ -821,35 +978,73 @@ impl StripState {
         }
     }
 
+    /// By how many samples all effects together delay the sound, also those that are bypassed.
+    fn effects_latency(&self) -> usize {
+        let latencies = self.effects.iter().map(|effect| effect.latency);
+        latencies.fold(0, usize::saturating_add)
+    }
+
+    /// Lets the sound wait on its way to the master. Returns for how long.
+    fn wait(&mut self, delay: usize) -> usize {
+        self.tap = Tap::new(delay);
+        delay
+    }
+
+    /// Whether the same plugins delay the sound, in the same order. Otherwise, it goes on somewhere else.
+    fn has_same_delays(&self, other: &Self) -> bool {
+        self.delays().eq(other.delays())
+    }
+
+    /// The instances and latencies of all plugins that matter to that.
+    fn delays(&self) -> impl Iterator<Item = (Option<u64>, usize)> {
+        let effects = self.effects.iter();
+        let effects = effects.filter(|effect| effect.latency > 0 || effect.is_restarting);
+        effects.map(|effect| {
+            let instance = effect.plugin.as_ref().map(|plugin| plugin.instance);
+            (instance, effect.latency)
+        })
+    }
+
     /// Evaluates the automation for the next block. See the [module](self).
-    fn automate(&mut self, time: Option<BlockTime>) {
+    fn automate(&mut self, clock: &Clock) {
         if self.gain_automation.is_some() || self.pan_automation.is_some() {
-            self.target_gains = self.gains_at(time.map(|time| time.end));
-            if let Some(time) = time.filter(|time| time.jumped) {
-                self.gains = self.gains_at(Some(time.start));
+            let latency = self.latency_before.saturating_add(self.effects_latency());
+            let time = clock.block(latency);
+            self.target_gains = self.gains_at(time.end);
+            if time.jumped {
+                self.gains = self.gains_at(time.start);
             }
         }
-        let Some(time) = time else {
-            return;
-        };
-        for (slot, param_id, lane) in &self.param_automation {
-            let mut effects = self.effects.iter_mut();
-            let effect = effects.find(|effect| effect.slot == *slot);
-            if let Some(processor) = effect.and_then(EffectState::processor_mut)
-                && let Some(value) = lane.value_at(time.start)
-            {
-                processor.automate(*param_id, value);
+        let mut latency = self.latency_before;
+        for effect in &mut self.effects {
+            let time = clock.block(latency);
+            latency = latency.saturating_add(effect.latency);
+            let slot = effect.slot;
+            let (Some(processor), Some(beat)) = (effect.processor_mut(), time.start) else {
+                continue;
+            };
+            let lanes = self.param_automation.iter();
+            for (_, param_id, lane) in lanes.filter(|(of, ..)| *of == slot) {
+                if let Some(value) = lane.value_at(beat) {
+                    processor.automate(*param_id, value);
+                }
             }
         }
     }
 
-    /// See [`ArrangementSnapshot::take_over`].
-    fn take_over(&mut self, old: &mut Self) {
+    /// See [`ArrangementSnapshot::take_over`]. `is_new` is whether the sound is another one because of its
+    /// delays, and `reads` whether somebody else needs what waits. Returns whether the delay is about to
+    /// change.
+    fn take_over(&mut self, old: &mut Self, is_new: bool, reads: bool) -> bool {
         self.gains = old.gains;
         self.levels = old.levels;
         for effect in &mut self.effects {
             effect.take_over(&mut old.effects);
         }
+        let has_changed = self.tap.take_over(&old.tap, is_new);
+        self.line
+            .take_over(&mut old.line, reads || self.tap.waits());
+        has_changed
     }
 
     fn effect_mut(&mut self, slot: u32) -> Option<&mut EffectState> {
@@ -891,30 +1086,36 @@ impl StripState {
         }
     }
 
-    /// Applies gain and pan to `output`, measures it, and adds it to `master`.
-    fn finish(&mut self, level_fall: f32, master: &mut [f32]) {
+    /// Applies gain and pan to `output`, lets it wait, measures it, and adds it to `master`.
+    fn finish(&mut self, level_fall: f32, timing: Timing, master: &mut [f32]) {
         let (master, _) = master.as_chunks_mut::<2>();
-        let (output, _) = self.output.as_chunks_mut::<2>();
+        let output = self.output.get_mut(..master.len() * 2);
+        let (output, _) = output.unwrap_or_default().as_chunks_mut::<2>();
         // A sudden change would be heard as a click.
         let [mut left, mut right] = self.gains;
         let step = 1.0 / master.len().max(1) as f32;
         let [left_target, right_target] = self.target_gains;
         let left_step = (left_target - left) * step;
         let right_step = (right_target - right) * step;
-        let mut peaks = [0.0_f32; 2];
-        for (sum, sides) in master.iter_mut().zip(output) {
+        for sides in output.iter_mut() {
             left += left_step;
             right += right_step;
-            let gains = [left, right];
-            for (((sum, sample), gain), peak) in
-                sum.iter_mut().zip(sides).zip(gains).zip(&mut peaks)
-            {
+            for (sample, gain) in sides.iter_mut().zip([left, right]) {
                 *sample *= gain;
-                *sum += *sample;
-                *peak = peak.max(sample.abs());
             }
         }
         self.gains = self.target_gains;
+        self.line.write(output);
+        let mut peaks = [0.0_f32; 2];
+        self.tap.read(&self.line, output, timing, |frame, sides| {
+            let Some(sums) = master.get_mut(frame) else {
+                return;
+            };
+            for ((sum, sample), peak) in sums.iter_mut().zip(sides).zip(&mut peaks) {
+                *sum += sample;
+                *peak = peak.max(sample.abs());
+            }
+        });
         for (level, peak) in self.levels.iter_mut().zip(peaks) {
             *level = peak.max(*level - level_fall);
         }
@@ -954,6 +1155,8 @@ struct TrackState {
     /// The factor for the audio input at the end of the last block.
     monitor_gain: f32,
     instrument: Option<InstrumentState>,
+    /// By how many samples its sound comes later than its notes.
+    instrument_latency: usize,
     /// With the IDs of the instrument's parameters.
     instrument_automation: Vec<(u32, AutomationLane)>,
     /// What the instrument plays, in the order of samples.
@@ -982,12 +1185,30 @@ impl TrackState {
             // The first block fades in.
             monitor_gain: 0.0,
             instrument: None,
+            instrument_latency: 0,
             instrument_automation: Vec::new(),
             notes: Vec::new(),
             contents: 0,
             sends,
             input: vec![0.0; MAX_BLOCK_FRAMES],
         }
+    }
+
+    /// By how many samples the sound is late after all effects.
+    fn latency(&self) -> usize {
+        self.instrument_latency
+            .saturating_add(self.strip.effects_latency())
+    }
+
+    /// Whether the sound goes on in the same way in the next snapshot, as far as delays are concerned.
+    fn leads_to(&self, next: &Self) -> bool {
+        let late = |track: &Self| {
+            let instrument = track.instrument.as_ref().map(InstrumentState::instance);
+            instrument.filter(|_| track.instrument_latency > 0)
+        };
+        self.instrument_latency == next.instrument_latency
+            && late(self) == late(next)
+            && self.strip.has_same_delays(&next.strip)
     }
 
     /// Adds the track's next block to `master`, and to the inputs of the `buses` that it sends
@@ -999,14 +1220,15 @@ impl TrackState {
     fn render(
         &mut self,
         segments: Segments,
-        time: Option<BlockTime>,
+        clock: &Clock,
         live: &[f32],
         level_fall: f32,
+        timing: Timing,
         dry: &mut [f32],
         buses: &mut [BusState],
         master: &mut [f32],
     ) {
-        self.strip.automate(time);
+        self.strip.automate(clock);
         let frames = master.len() / 2;
         let Some(input) = self.input.get_mut(..frames) else {
             return;
@@ -1029,19 +1251,20 @@ impl TrackState {
             self.monitor_gain = target;
         }
         let sound = self.instrument.as_mut().and_then(|instrument| {
-            instrument.automate(time, &self.instrument_automation);
+            instrument.automate(clock.block(0), &self.instrument_automation);
             instrument.render(input, segments, &self.notes)
         });
         // An instrument has both sides, unlike clips.
         let sound = sound.map_or(Sound::Mono(input), Sound::Stereo);
         self.strip.process(sound, frames, dry);
-        self.strip.finish(level_fall, master);
+        self.strip.finish(level_fall, timing, master);
 
-        let output = self.strip.output.get(..frames * 2).unwrap_or_default();
+        let StripState { output, line, .. } = &self.strip;
+        let output = output.get(..frames * 2).unwrap_or_default();
         for send in &mut self.sends {
-            send.automate(time);
+            send.automate(clock);
             if let Some(bus) = buses.get_mut(send.bus) {
-                send.add_to(output, &mut bus.input);
+                send.add_to(line, output, timing, &mut bus.input);
             }
         }
     }
@@ -1059,6 +1282,10 @@ struct SendState {
     gain: f32,
     /// The factor to reach with the next block.
     target_gain: f32,
+    /// Where the sound of the track is taken, after it has waited for that of others. By how many samples it
+    /// is late then.
+    tap: Tap,
+    latency: usize,
 }
 
 impl SendState {
@@ -1070,11 +1297,13 @@ impl SendState {
             automation: automation.filter(|_| send.enabled),
             gain: send.gain(),
             target_gain: send.gain(),
+            tap: Tap::new(0),
+            latency: 0,
         }
     }
 
     /// Evaluates the automation for the next block. See the [module](self).
-    fn automate(&mut self, time: Option<BlockTime>) {
+    fn automate(&mut self, clock: &Clock) {
         let Some(lane) = &self.automation else {
             return;
         };
@@ -1082,27 +1311,32 @@ impl SendState {
             Some(db) => db_to_gain(db as f32),
             None => self.manual_gain,
         };
-        self.target_gain = gain(time.map(|time| time.end));
-        if let Some(time) = time.filter(|time| time.jumped) {
-            self.gain = gain(Some(time.start));
+        let time = clock.block(self.latency);
+        self.target_gain = gain(time.end);
+        if time.jumped {
+            self.gain = gain(time.start);
         }
     }
 
-    /// Adds the output of a track to the input of the bus. Both are interleaved stereo.
-    fn add_to(&mut self, output: &[f32], input: &mut [f32]) {
-        if self.gain == 0.0 && self.target_gain == 0.0 {
-            return;
-        }
+    /// Adds the output of a track, which is also in its `line`, to the input of the bus. Both are interleaved
+    /// stereo.
+    fn add_to(&mut self, line: &DelayLine, output: &[f32], timing: Timing, input: &mut [f32]) {
         let (output, _) = output.as_chunks::<2>();
         let (input, _) = input.as_chunks_mut::<2>();
-        let step = (self.target_gain - self.gain) / output.len().max(1) as f32;
-        for (sums, sides) in input.iter_mut().zip(output) {
-            self.gain += step;
+        let (mut gain, target) = (self.gain, self.target_gain);
+        let step = (target - gain) / output.len().max(1) as f32;
+        let is_silent = gain == 0.0 && target == 0.0;
+        // Also if nothing can be heard, because its delay may be changing.
+        self.tap.read(line, output, timing, |frame, sides| {
+            let Some(sums) = input.get_mut(frame).filter(|_| !is_silent) else {
+                return;
+            };
+            gain += step;
             for (sum, sample) in sums.iter_mut().zip(sides) {
-                *sum += sample * self.gain;
+                *sum += sample * gain;
             }
-        }
-        self.gain = self.target_gain;
+        });
+        self.gain = target;
     }
 }
 
@@ -1125,18 +1359,19 @@ impl BusState {
     /// Adds the bus's next block to `master`, once all tracks have been rendered.
     fn render(
         &mut self,
-        time: Option<BlockTime>,
+        clock: &Clock,
         level_fall: f32,
+        timing: Timing,
         dry: &mut [f32],
         master: &mut [f32],
     ) {
-        self.strip.automate(time);
+        self.strip.automate(clock);
         let Some(input) = self.input.get(..master.len()) else {
             return;
         };
         self.strip
             .process(Sound::Stereo(input), master.len() / 2, dry);
-        self.strip.finish(level_fall, master);
+        self.strip.finish(level_fall, timing, master);
     }
 }
 
@@ -1257,5 +1492,7 @@ impl Iterator for Segments {
     }
 }
 
+#[cfg(test)]
+mod latency_tests;
 #[cfg(test)]
 mod tests;

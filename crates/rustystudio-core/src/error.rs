@@ -16,7 +16,7 @@ use std::fmt;
 use std::io;
 
 use crate::edit::EditError;
-use crate::mixer::{MixerError, SampleRateMismatch};
+use crate::mixer::{MAX_COMPENSATION_MS, MixerError, SampleRateMismatch};
 use crate::plugin::PluginError;
 use crate::project::ProjectError;
 
@@ -139,6 +139,11 @@ pub enum AudioError {
         name: String,
         reason: String,
     },
+    /// Plugins delay the sound for longer than the mixer [makes up for](crate::mixer::compensation). Everything
+    /// is played nevertheless.
+    TooMuchLatency {
+        milliseconds: u64,
+    },
     /// There is no track to record to.
     NothingArmed,
     /// A MIDI input could not be opened, or was disconnected.
@@ -178,6 +183,12 @@ impl fmt::Display for AudioError {
             Self::PluginNotRestored { name, reason } => {
                 write!(f, "{name} could not be restored completely: {reason}")
             }
+            Self::TooMuchLatency { milliseconds } => write!(
+                f,
+                "the plugins on one path delay the sound by {milliseconds} ms, but RustyStudio only makes up for \
+                 {MAX_COMPENSATION_MS} ms. What goes through them is heard too late. Unload one of them, or choose \
+                 a setting with less latency in its window"
+            ),
             Self::MixerError(error) => error.fmt(f),
             Self::PluginError(error) => error.fmt(f),
             Self::NothingArmed => write!(f, "no track is armed to record audio or MIDI"),
@@ -197,6 +208,7 @@ impl Error for AudioError {
             Self::ProjectError(error) => Some(error),
             Self::DeviceNotFound
             | Self::PluginNotRestored { .. }
+            | Self::TooMuchLatency { .. }
             | Self::StreamError(_)
             | Self::BufferSizeNotSupported { .. }
             | Self::WavDecodeError(_)

@@ -12,12 +12,12 @@ use rustystudio_core::mixer::{Bus, PluginPlace, Send};
 #[derive(Default)]
 pub(super) struct Leaving {
     buses: Vec<Bus>,
-    /// The places and instance numbers of those on `buses`. The audio thread has them.
-    plugins: Vec<(PluginPlace, u64)>,
+    /// The places, instance numbers and latencies of those on `buses`. The audio thread has them.
+    plugins: Vec<(PluginPlace, u64, u32)>,
     /// With the IDs of their tracks.
     sends: Vec<(u64, Send)>,
-    /// The tracks and the instance numbers of instruments.
-    instruments: Vec<(u64, u64)>,
+    /// The tracks, the instance numbers and the latencies of instruments.
+    instruments: Vec<(u64, u64, u32)>,
 }
 
 impl Leaving {
@@ -26,7 +26,7 @@ impl Leaving {
         &mut self,
         bus: Bus,
         sends: impl IntoIterator<Item = (u64, Send)>,
-        plugins: impl IntoIterator<Item = (PluginPlace, u64)>,
+        plugins: impl IntoIterator<Item = (PluginPlace, u64, u32)>,
     ) {
         // It may have come back and gone again since the last snapshot.
         self.buses.retain(|other| other.id != bus.id);
@@ -39,17 +39,18 @@ impl Leaving {
         self.sends.push((track_id, send));
     }
 
-    pub fn add_instrument(&mut self, track_id: u64, instance: u64) {
-        self.instruments.push((track_id, instance));
+    pub fn add_instrument(&mut self, track_id: u64, instance: u64, latency: u32) {
+        self.instruments.push((track_id, instance, latency));
     }
 
     /// An instrument has come back, so it does not fade out.
     pub fn keep_instrument(&mut self, instance: u64) {
-        self.instruments.retain(|(_, leaving)| *leaving != instance);
+        self.instruments
+            .retain(|(_, leaving, _)| *leaving != instance);
     }
 
-    /// The tracks and the instance numbers of instruments.
-    pub fn instruments(&self) -> impl Iterator<Item = (u64, u64)> {
+    /// The tracks, the instance numbers and the latencies of instruments.
+    pub fn instruments(&self) -> impl Iterator<Item = (u64, u64, u32)> {
         self.instruments.iter().copied()
     }
 
@@ -57,8 +58,8 @@ impl Leaving {
         self.buses.is_empty() && self.sends.is_empty() && self.instruments.is_empty()
     }
 
-    /// The places and the instance numbers of plugins on buses.
-    pub fn plugins(&self) -> impl Iterator<Item = (PluginPlace, u64)> {
+    /// The places, the instance numbers and the latencies of plugins on buses.
+    pub fn plugins(&self) -> impl Iterator<Item = (PluginPlace, u64, u32)> {
         self.plugins.iter().copied()
     }
 
