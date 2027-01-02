@@ -7,6 +7,7 @@
 use egui::{ComboBox, DragValue, Grid, Label, Response, RichText, Sense, Ui, WidgetInfo, vec2};
 use rustystudio_core::input::LatencyCompensation;
 use rustystudio_core::message::{AudioCommand, BackendKind, DeviceInfo};
+use rustystudio_core::mixer::MAX_COMPENSATION_MS;
 
 use crate::app::ViewState;
 use crate::theme::colors;
@@ -92,6 +93,10 @@ pub(crate) fn show(ui: &mut Ui, view: &mut ViewState, commands: &mut Vec<AudioCo
 
         let label = ui.label("Sample rate").id;
         show_sample_rate(ui, sample_rate, &info.sample_rates, commands).labelled_by(label);
+        ui.end_row();
+
+        ui.label("Total latency");
+        show_total_latency(ui, view);
         ui.end_row();
 
         match info.driver_inputs {
@@ -230,13 +235,43 @@ fn show_input_level(ui: &mut Ui, view: &ViewState) {
     });
 }
 
+/// How late everything is heard, and why.
+fn show_total_latency(ui: &mut Ui, view: &ViewState) {
+    let telemetry = &view.telemetry;
+    let (plugins, total) = telemetry.latencies_ms();
+    let device = telemetry.latency_ms;
+    ui.vertical(|ui| {
+        // As wide as the fields above.
+        ui.set_max_width(OUTPUT_WIDTH);
+        ui.label(format!(
+            "{device:.1} ms device + {plugins:.1} ms plugins = {total:.1} ms"
+        ))
+        .on_hover_text(
+            "Everything waits for the track or bus whose plugins take the longest, so that all of them are \
+             heard at the same time. What you hear of the audio input waits as well. Recordings are not \
+             affected, but if you play along to what you hear, you are that much later.",
+        );
+        if telemetry.exceeds_compensation() {
+            let rate = f64::from(telemetry.sample_rate.max(1));
+            let longest = f64::from(telemetry.longest_latency) * 1_000.0 / rate;
+            let text = format!(
+                "The plugins on one path take {longest:.0} ms. RustyStudio makes up for \
+                 {MAX_COMPENSATION_MS} ms at most, so they are heard too late."
+            );
+            ui.add(Label::new(RichText::new(text).color(colors().error_text)).wrap());
+        }
+    });
+}
+
 fn show_input_latency(ui: &mut Ui, view: &mut ViewState, label: egui::Id) {
     const HINT: &str = "What you play while listening arrives later than it was meant to. That much \
         is left out at the beginning of an audio recording, so that its clip is in time. A change \
         applies to the next recording.\n\n\
         Auto only estimates the latency of the buffers, often about 20 ms. USB headsets and the shared \
         mode of WASAPI can add 70 to 80 ms more. Use Manual when recordings land late, with about 98 ms \
-        for example.";
+        for example.\n\n\
+        The latency of plugins is not in it, see Total latency. If you play along while the mix waits for \
+        plugins, add that by hand.";
     let estimate = view.estimated_input_latency_ms();
     let setting = &mut view.settings.input_latency;
     ui.horizontal(|ui| {

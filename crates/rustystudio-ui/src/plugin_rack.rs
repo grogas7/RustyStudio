@@ -12,7 +12,7 @@ use egui::{
 };
 use rustystudio_core::automation::AutomationTarget;
 use rustystudio_core::message::{AudioCommand, Telemetry};
-use rustystudio_core::mixer::PluginPlace;
+use rustystudio_core::mixer::{MAX_COMPENSATION_MS, PluginPlace, StripId};
 use rustystudio_core::plugin::{EditorState, ParamInfo};
 
 use crate::action::Action;
@@ -58,7 +58,7 @@ impl PluginRack {
         let is_loaded = |place: &PluginPlace| view.loaded_plugins.contains_key(place);
         let places: Vec<PluginPlace> = places.filter(is_loaded).collect();
 
-        show_header(ui, places.len(), actions);
+        show_header(ui, places.len(), &view.telemetry, actions);
         let reveal = std::mem::take(&mut self.reveal);
         let margin = Margin::symmetric(6, 4);
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
@@ -71,13 +71,21 @@ impl PluginRack {
                     );
                 }
                 for place in places {
+                    let latency = view.strip_latency(place.strip);
                     // Taken out for a moment, because the sliders need the rest of the view too.
                     let Some(mut plugin) = view.loaded_plugins.remove(&place) else {
                         continue;
                     };
                     let is_open = selected == Some(place);
                     ui.push_id(place, |ui| {
-                        show_card(ui, view, place, &plugin, is_open, reveal, actions, commands);
+                        let card = Card {
+                            place,
+                            plugin: &plugin,
+                            strip_latency: latency,
+                            is_open,
+                            reveal,
+                        };
+                        show_card(ui, view, card, actions, commands);
                         if is_open {
                             show_params(ui, view, place, &mut plugin, actions, commands);
                         }
@@ -89,7 +97,7 @@ impl PluginRack {
     }
 }
 
-fn show_header(ui: &mut Ui, count: usize, actions: &mut Vec<Action>) {
+fn show_header(ui: &mut Ui, count: usize, telemetry: &Telemetry, actions: &mut Vec<Action>) {
     let size = vec2(ui.available_width(), HEADER_HEIGHT);
     ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
         ui.set_min_size(size);
@@ -100,6 +108,7 @@ fn show_header(ui: &mut Ui, count: usize, actions: &mut Vec<Action>) {
             count => format!("{count} loaded"),
         };
         ui.weak(RichText::new(count).size(11.0));
+        show_wait(ui, telemetry);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.add_space(4.0);
             let close = ui.add(Button::new(icon::CLOSE).frame(false));
@@ -114,19 +123,58 @@ fn show_header(ui: &mut Ui, count: usize, actions: &mut Vec<Action>) {
     });
 }
 
+/// For how long everything waits because of plugins, if it does.
+fn show_wait(ui: &mut Ui, telemetry: &Telemetry) {
+    let (plugins, _) = telemetry.latencies_ms();
+    if telemetry.plugin_latency == 0 {
+        return;
+    }
+    let text = RichText::new(format!("All wait {plugins:.1} ms")).size(11.0);
+    let text = match telemetry.exceeds_compensation() {
+        true => text.color(colors().warning),
+        false => text.color(colors().weak_text),
+    };
+    let mut hint = String::from(
+        "Every track and bus waits for the one whose plugins take the longest, so that all of them are \
+         heard at the same time. That includes what you hear of the audio input.",
+    );
+    if telemetry.exceeds_compensation() {
+        hint += &format!(
+            "\n\nSome take even longer than {MAX_COMPENSATION_MS} ms, which is the most that RustyStudio waits \
+             for. They are heard too late."
+        );
+    }
+    ui.label(text).on_hover_text(hint);
+}
+
+/// What a card is about.
+#[derive(Clone, Copy)]
+struct Card<'a> {
+    place: PluginPlace,
+    plugin: &'a LoadedPlugin,
+    /// By how many samples all plugins of the track or bus delay the sound.
+    strip_latency: u64,
+    is_open: bool,
+    /// Whether to scroll to it.
+    reveal: bool,
+}
+
 /// Whose plugin it is, buttons for its window and to unload it, and its delay. A click anywhere
 /// else selects the track or bus.
-#[expect(clippy::too_many_arguments)]
 fn show_card(
     ui: &mut Ui,
     view: &ViewState,
-    place: PluginPlace,
-    plugin: &LoadedPlugin,
-    is_open: bool,
-    reveal: bool,
+    card: Card,
     actions: &mut Vec<Action>,
     commands: &mut Vec<AudioCommand>,
 ) {
+    let Card {
+        place,
+        plugin,
+        is_open,
+        reveal,
+        ..
+    } = card;
     let owner = view.arrangement.strip_name(place.strip).unwrap_or_default();
     let is_bypassed = view.arrangement.effect(place).is_some_and(|e| e.bypass);
     let name = &plugin.descriptor.name;
@@ -186,7 +234,7 @@ fn show_card(
                 });
             });
         });
-        show_delay(ui, plugin.latency, &view.telemetry);
+        commands.extend(show_delay(ui, card, view.telemetry.sample_rate));
     });
     let response = response.response;
     if response.clicked() {
@@ -221,9 +269,9 @@ pub(crate) fn editor_button(
         .then_some(AudioCommand::OpenPluginEditor { place })
 }
 
-/// How much later the sound comes because of the plugin, and in total.
-fn show_delay(ui: &mut Ui, latency: Option<u32>, telemetry: &Telemetry) {
-    let (delay, total) = delay_texts(latency, telemetry.latency_ms, telemetry.sample_rate);
+/// How much later the sound comes because of the plugin, and because of all on the track or bus.
+fn show_delay(ui: &mut Ui, card: Card, sample_rate: u32) -> Option<AudioCommand> {
+    let (delay, total) = delay_texts(card, sample_rate);
     let frame = Frame::new()
         .corner_radius(5.0)
         .stroke(Stroke::new(1.0, colors().raised))
@@ -239,29 +287,52 @@ fn show_delay(ui: &mut Ui, latency: Option<u32>, telemetry: &Telemetry) {
                     ui.add(Label::new(RichText::new(text).size(11.0)).selectable(false));
                 }
             });
-        });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add(Button::new(icon::RELOAD).small())
+                    .accessible_name(format!("Refresh latency of {}", card.plugin.descriptor.name))
+                    .on_hover_text(
+                        "Refresh latency: restarts the plugin and asks it for its delay again. Most \
+                         plugins tell by themselves when it changes. The plugin is silent for a moment.",
+                    )
+                    .clicked()
+            })
+            .inner
+        })
+        .inner
     });
     // Without a sense of its own, so that clicks go to the card.
     response.response.on_hover_text(
-        "The total is the delay of the audio device and that of this plugin. RustyStudio does not \
-         make up for the delay of plugins, so this track or bus is heard later than others.",
+        "RustyStudio makes up for the delay of plugins: everything else waits for it. A plugin that is \
+         bypassed keeps its delay.",
     );
+    let place = card.place;
+    response
+        .inner
+        .then_some(AudioCommand::RefreshLatency { place })
 }
 
-/// `engine_ms` is the latency of the audio device in milliseconds.
-fn delay_texts(latency: Option<u32>, engine_ms: f32, sample_rate: u32) -> (String, String) {
-    let Some(samples) = latency else {
-        let total = format!("Audio device only: {engine_ms:.1} ms");
-        return ("Plugin delay: unknown".into(), total);
+/// The delay of the plugin, and that of its track or bus.
+fn delay_texts(card: Card, sample_rate: u32) -> (String, String) {
+    let text = |samples: u64| {
+        let unit = if samples == 1 { "sample" } else { "samples" };
+        let milliseconds = match sample_rate {
+            0 => 0.0,
+            rate => samples as f64 * 1_000.0 / f64::from(rate),
+        };
+        format!("{samples} {unit} ({milliseconds:.1} ms)")
     };
-    let unit = if samples == 1 { "sample" } else { "samples" };
-    let delay = format!("Plugin delay: {samples} {unit}");
-    let plugin_ms = match sample_rate {
-        0 => 0.0,
-        rate => f64::from(samples) * 1_000.0 / f64::from(rate),
+    let delay = match card.plugin.latency {
+        Some(samples) => format!("Plugin delay: {}", text(samples.into())),
+        None => "Plugin delay: unknown".into(),
     };
-    let total = f64::from(engine_ms) + plugin_ms;
-    (delay, format!("Total round trip: {total:.1} ms"))
+    let owner = match card.place.strip {
+        StripId::Track(_) | StripId::Instrument(_) => "track",
+        StripId::Bus(_) => "bus",
+    };
+    (
+        delay,
+        format!("Whole {owner}: {}", text(card.strip_latency)),
+    )
 }
 
 /// A slider for each parameter.
@@ -403,27 +474,54 @@ mod tests {
     use super::*;
 
     #[test]
-    fn delays_are_shown_in_samples_and_added_to_that_of_the_device() {
-        let texts = |latency| delay_texts(latency, 20.0, 48_000);
+    fn delays_are_shown_in_samples_and_milliseconds() {
+        let descriptor = rustystudio_core::plugin::PluginDescriptor {
+            format: rustystudio_core::plugin::PluginFormat::Clap,
+            id: "p".into(),
+            name: "P".into(),
+            vendor: String::new(),
+            version: String::new(),
+            path: "p.clap".into(),
+            is_instrument: false,
+        };
+        let texts = |latency, strip_latency, strip: StripId, sample_rate| {
+            let plugin = LoadedPlugin {
+                descriptor: descriptor.clone(),
+                params: Vec::new(),
+                editor: EditorState::Closed,
+                latency,
+            };
+            let card = Card {
+                place: strip.into(),
+                plugin: &plugin,
+                strip_latency,
+                is_open: false,
+                reveal: false,
+            };
+            delay_texts(card, sample_rate)
+        };
         let expect = |a: &str, b: &str| (a.to_owned(), b.to_owned());
         assert_eq!(
-            texts(Some(7)),
-            expect("Plugin delay: 7 samples", "Total round trip: 20.1 ms")
+            texts(Some(480), 720, StripId::Track(1), 48_000),
+            expect(
+                "Plugin delay: 480 samples (10.0 ms)",
+                "Whole track: 720 samples (15.0 ms)"
+            )
         );
         assert_eq!(
-            texts(Some(0)),
-            expect("Plugin delay: 0 samples", "Total round trip: 20.0 ms")
+            texts(Some(1), 1, StripId::Bus(1), 48_000),
+            expect(
+                "Plugin delay: 1 sample (0.0 ms)",
+                "Whole bus: 1 sample (0.0 ms)"
+            )
         );
         assert_eq!(
-            texts(Some(1)),
-            expect("Plugin delay: 1 sample", "Total round trip: 20.0 ms")
-        );
-        assert_eq!(
-            texts(None),
-            expect("Plugin delay: unknown", "Audio device only: 20.0 ms")
+            texts(None, 0, StripId::Instrument(1), 48_000),
+            expect("Plugin delay: unknown", "Whole track: 0 samples (0.0 ms)")
         );
         // Without a device, there is no sample rate.
-        assert_eq!(delay_texts(Some(48), 0.0, 0).1, "Total round trip: 0.0 ms");
+        let (delay, _) = texts(Some(48), 48, StripId::Track(1), 0);
+        assert_eq!(delay, "Plugin delay: 48 samples (0.0 ms)");
     }
 
     #[test]

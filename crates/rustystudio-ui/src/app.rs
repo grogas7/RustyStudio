@@ -1060,6 +1060,19 @@ impl ViewState {
         samples_to_beats(position, self.arrangement.bpm, sample_rate)
     }
 
+    /// By how many samples all plugins of a track or bus together delay its sound. The instrument of a track is
+    /// one of them.
+    pub fn strip_latency(&self, strip: StripId) -> u64 {
+        let owner = |strip| match strip {
+            StripId::Instrument(track_id) => StripId::Track(track_id),
+            strip => strip,
+        };
+        let plugins = self.loaded_plugins.iter();
+        let plugins = plugins.filter(|(place, _)| owner(place.strip) == owner(strip));
+        let latencies = plugins.filter_map(|(_, plugin)| plugin.latency);
+        latencies.map(u64::from).sum()
+    }
+
     /// The plugins that the last scan has found: either the instruments or the effects.
     pub fn plugins_of_kind(&self, is_instrument: bool) -> Vec<&PluginDescriptor> {
         let found = self.plugins.iter().flat_map(|found| &found.plugins);

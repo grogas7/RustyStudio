@@ -7,8 +7,8 @@
 use std::time::{Duration, Instant};
 
 use rustystudio_core::plugin::{
-    PluginFormat, PluginProcessor, PluginSlot, PluginStateData, find_plugin_files, scan_file,
-    shut_down,
+    PARAM_INTERVAL, PluginDescriptor, PluginFormat, PluginProcessor, PluginSlot, PluginStateData,
+    find_plugin_files, scan_file, shut_down,
 };
 
 const SAMPLE_RATE: u32 = 48_000;
@@ -16,6 +16,23 @@ const BLOCK: usize = 256;
 
 /// Enough to see that parameters work. Some plugins have thousands.
 const MAX_PARAMS: usize = 20;
+
+/// The installed plugins, or those with the wanted name.
+fn plugins() -> Vec<PluginDescriptor> {
+    let mut plugins = Vec::new();
+    for file in find_plugin_files() {
+        let report = scan_file(&file);
+        for skipped in &report.skipped {
+            println!("skipped {}: {}", skipped.name, skipped.reason);
+        }
+        plugins.extend(report.plugins);
+    }
+    if let Ok(wanted) = std::env::var("RUSTYSTUDIO_TEST_PLUGIN") {
+        plugins.retain(|plugin| plugin.name.contains(&wanted));
+    }
+    assert!(!plugins.is_empty(), "no usable plugins installed");
+    plugins
+}
 
 /// Handles window messages for a while, which plugins need to finish loading.
 fn idle(slot: &mut PluginSlot, time: Duration) {
@@ -38,6 +55,66 @@ fn idle(slot: &mut PluginSlot, time: Duration) {
         slot.update();
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+/// How many parameters of a plugin [`curves_within_a_block_are_smooth`] looks at.
+const MAX_CURVES: usize = 12;
+
+/// Moves parameters from one end to the other while a slow tone plays, once with a single value per block and
+/// once with one for every [`PARAM_INTERVAL`] samples. Whoever makes use of the latter has smaller steps in the
+/// sound. Nothing is wrong with a plugin that does not, so this only prints what it finds.
+#[test]
+#[ignore = "needs installed CLAP or VST3 plugins"]
+fn curves_within_a_block_are_smooth() {
+    const BLOCK: usize = 480;
+    const BLOCKS: usize = 20;
+    for descriptor in plugins().iter().filter(|plugin| !plugin.is_instrument) {
+        let (mut slot, mut processor) = PluginSlot::new(descriptor, SAMPLE_RATE, BLOCK).unwrap();
+        idle(&mut slot, Duration::from_secs(1));
+        println!("{} ({})", descriptor.name, descriptor.format.label());
+        println!("  latency: {:?} samples", slot.latency());
+        let params = slot.params();
+        for param in params.iter().filter(|p| !p.stepped).take(MAX_CURVES) {
+            let steps = [BLOCK, PARAM_INTERVAL].map(|interval| {
+                let mut output = [0.0; BLOCK * 2];
+                let (mut last, mut largest) = (0.0_f32, 0.0_f32);
+                // The first ones are for the plugin to settle at the beginning of the line.
+                for block in 0..3 * BLOCKS {
+                    let at = |frame: usize| block * BLOCK + frame;
+                    let value = |frame: usize| {
+                        let passed = at(frame).saturating_sub(BLOCKS * BLOCK) as f64;
+                        let part = (passed / (BLOCKS * BLOCK) as f64).min(1.0);
+                        param.max + (param.min - param.max) * part
+                    };
+                    for offset in (0..BLOCK).step_by(interval) {
+                        processor.automate(param.id, offset, Some(value(offset)));
+                    }
+                    let tone = |frame: usize| (at(frame) as f32 * 0.006).sin() * 0.25;
+                    let input: Vec<f32> = (0..BLOCK).map(tone).collect();
+                    processor.process(&input, &mut output);
+                    for sides in output.chunks(2) {
+                        if (BLOCKS..2 * BLOCKS + 1).contains(&block) {
+                            largest = largest.max((sides[0] - last).abs());
+                        }
+                        last = sides[0];
+                    }
+                }
+                // Back to what it was.
+                processor.process(&[0.0; BLOCK], &mut output);
+                largest
+            });
+            println!(
+                "  {}: the largest step is {:.5} with one value per block, and {:.5} with {}",
+                param.name,
+                steps[0],
+                steps[1],
+                BLOCK / PARAM_INTERVAL
+            );
+        }
+        processor.stop();
+        slot.close(processor);
+    }
+    shut_down();
 }
 
 /// Plays a note in the middle of a block, and lets go of it again.
@@ -70,20 +147,7 @@ fn play_a_note(processor: &mut PluginProcessor) {
 #[test]
 #[ignore = "needs installed CLAP or VST3 plugins"]
 fn installed_plugins_process_audio_and_change_parameters() {
-    let mut plugins = Vec::new();
-    for file in find_plugin_files() {
-        let report = scan_file(&file);
-        for skipped in &report.skipped {
-            println!("skipped {}: {}", skipped.name, skipped.reason);
-        }
-        plugins.extend(report.plugins);
-    }
-    if let Ok(wanted) = std::env::var("RUSTYSTUDIO_TEST_PLUGIN") {
-        plugins.retain(|plugin| plugin.name.contains(&wanted));
-    }
-    assert!(!plugins.is_empty(), "no usable plugins installed");
-
-    for descriptor in &plugins {
+    for descriptor in &plugins() {
         println!("{descriptor:?}");
         let (mut slot, mut processor) = PluginSlot::new(descriptor, SAMPLE_RATE, BLOCK).unwrap();
         idle(&mut slot, Duration::from_secs(1));

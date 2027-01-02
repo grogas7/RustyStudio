@@ -203,7 +203,7 @@ fn the_panel_shows_a_card_for_every_plugin() {
 }
 
 #[test]
-fn the_panel_shows_the_delay_without_adding_it_anywhere() {
+fn latencies_are_shown_for_plugins_tracks_and_everything() {
     let mut window = Window::with_plugin(EditorState::Closed);
     window.key(Modifiers::NONE, Key::V);
     let telemetry = Telemetry {
@@ -213,14 +213,74 @@ fn the_panel_shows_the_delay_without_adding_it_anywhere() {
     };
     window.telemetry.write(telemetry);
     window.loaded(EditorState::Closed, Some(480));
-    assert!(window.shows("Plugin delay: 480 samples"));
-    assert!(window.shows("Total round trip: 30.0 ms"));
-    // The latency at the top is still that of the device.
+    assert!(window.shows("Plugin delay: 480 samples (10.0 ms)"));
+    assert!(window.shows("Whole track: 480 samples (10.0 ms)"));
+    // The audio thread has not got to know about it yet.
     assert!(window.shows("WASAPI   48000 Hz   20.00 ms"));
-    window.telemetry.write(telemetry);
+    assert!(!window.shows_part("All wait"));
+
+    // A second one on the same track, and something slower elsewhere.
+    let second = PluginPlace::new(TRACK, 1);
+    let descriptor = window.scan().remove(0);
+    window
+        .arrangement
+        .add_effect(TRACK, descriptor.clone())
+        .unwrap();
+    window.report();
+    window
+        .events
+        .send(AudioEvent::PluginLoaded {
+            place: second,
+            descriptor,
+            params: Vec::new(),
+            editor: EditorState::Closed,
+            latency: Some(240),
+        })
+        .unwrap();
+    let late = Telemetry {
+        plugin_latency: 1_200,
+        longest_latency: 1_200,
+        ..telemetry
+    };
+    window.telemetry.write(late);
+    window.frame(Vec::new());
+    window.frame(Vec::new());
+    assert!(window.shows("Plugin delay: 240 samples (5.0 ms)"));
+    assert_eq!(window.places("Whole track: 720 samples (15.0 ms)").len(), 2);
+    assert!(window.shows("WASAPI   48000 Hz   45.00 ms") && window.shows("All wait 25.0 ms"));
+    window.click("WASAPI   48000 Hz   45.00 ms");
+    assert!(window.shows("20.0 ms device + 25.0 ms plugins = 45.0 ms"));
+    assert!(!window.shows_part("heard too late"));
+
+    // More than can be made up for.
+    window.telemetry.write(Telemetry {
+        plugin_latency: 12_000,
+        longest_latency: 24_000,
+        ..telemetry
+    });
+    window.frame(Vec::new());
+    window.frame(Vec::new());
+    assert!(window.shows("20.0 ms device + 250.0 ms plugins = 270.0 ms"));
+    assert!(window.shows_part("take 500 ms") && window.shows_part("heard too late"));
     window.loaded(EditorState::Closed, None);
     assert!(window.shows("Plugin delay: unknown"));
-    assert!(window.shows("Audio device only: 20.0 ms"));
+}
+
+#[test]
+fn the_latency_of_a_plugin_can_be_refreshed() {
+    let mut window = Window::with_plugin(EditorState::Closed);
+    window.key(Modifiers::NONE, Key::V);
+    window.loaded(EditorState::Closed, Some(480));
+    window.sent_commands();
+    window.click(crate::widgets::icon::RELOAD);
+    let place = TRACK.into();
+    assert_eq!(
+        window.sent_commands(),
+        [AudioCommand::RefreshLatency { place }]
+    );
+    // That is the answer.
+    window.loaded(EditorState::Closed, Some(96));
+    assert!(window.shows("Plugin delay: 96 samples (2.0 ms)"));
 }
 
 #[test]

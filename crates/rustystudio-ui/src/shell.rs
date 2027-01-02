@@ -290,19 +290,24 @@ pub(crate) fn show_tabs(ui: &mut Ui, shell: &Shell, view: &ViewState, actions: &
 
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let telemetry = &view.telemetry;
+            let (plugins, total) = telemetry.latencies_ms();
             let text = match &view.device {
                 Some((backend, _)) => format!(
                     "{}   {} Hz   {:.2} ms",
                     backend.label(),
                     telemetry.sample_rate,
-                    telemetry.latency_ms
+                    total
                 ),
                 None => "No audio device".into(),
             };
             let button = Button::new(RichText::new(text).size(11.5)).selected(shell.device);
+            let device = telemetry.latency_ms;
             if ui
                 .add(button)
-                .on_hover_text("Audio device settings")
+                .on_hover_text(format!(
+                    "Audio device settings\n\nLatency: {device:.1} ms for the device and {plugins:.1} ms for \
+                     plugins"
+                ))
                 .clicked()
             {
                 actions.push(Action::Toggle(Pane::Device));
