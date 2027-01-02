@@ -626,11 +626,13 @@ Not in scope: recording from the own windows of plugins, automation of mute, sol
 
 0.9 — Delay compensation and sample-accurate parameters (M13)
 
-Status: implemented as 0.9.0, not released yet. Windows only; macOS packaging still pending runner availability.
+Status: released on 2027-01-02 with the tag v0.9.0 (commit c5c5326), see https://github.com/grogas7/RustyStudio/releases/tag/v0.9.0. Windows only; macOS packaging still pending runner availability.
 
 Depends on: 0.8
 
 Goal: Any plugin can be used anywhere, without tracks that drift apart or curves that sound like stairs.
+
+It has two parts: plugin delay compensation (PDC) for tracks, sends and buses, and sample-accurate events for the parameters of plugins.
 
 Scope:
 
