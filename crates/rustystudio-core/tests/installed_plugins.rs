@@ -117,6 +117,48 @@ fn curves_within_a_block_are_smooth() {
     shut_down();
 }
 
+/// Sends a click through every effect, and prints when it
+/// comes back, next to the latency that the plugin reports. That is all the mixer has to go by.
+#[test]
+#[ignore = "needs installed CLAP or VST3 plugins"]
+fn plugins_say_the_truth_about_their_latency() {
+    const AT: usize = 1_000;
+    for descriptor in plugins().iter().filter(|plugin| !plugin.is_instrument) {
+        let (mut slot, mut processor) = PluginSlot::new(descriptor, SAMPLE_RATE, BLOCK).unwrap();
+        idle(&mut slot, Duration::from_secs(1));
+        let mut play = |sound: &[f32]| -> Vec<f32> {
+            let mut output = vec![0.0; sound.len() * 2];
+            for (input, output) in sound.chunks(BLOCK).zip(output.chunks_mut(BLOCK * 2)) {
+                processor.process(input, output);
+            }
+            output.chunks(2).map(|sides| sides[0]).collect()
+        };
+        // Long enough for what it does when it starts.
+        play(&vec![0.0; 2 * SAMPLE_RATE as usize]);
+        let mut click = vec![0.0; 40 * BLOCK];
+        click[AT] = 0.5;
+        let sound = play(&click);
+        let loudest = |sound: &[f32]| {
+            let sound = sound.iter().enumerate();
+            sound
+                .map(|(at, sample)| (at, sample.abs()))
+                .fold((0, 0.0), |a, b| if b.1 > a.1 { b } else { a })
+        };
+        let (peak, level) = loudest(&sound);
+        let first = sound.iter().position(|sample| sample.abs() > level / 10.0);
+        println!(
+            "{}: reports {:?} samples. The click begins {} and is loudest {} samples later, at {level:.4}",
+            descriptor.name,
+            slot.latency(),
+            first.unwrap_or(0) as i64 - AT as i64,
+            peak as i64 - AT as i64,
+        );
+        processor.stop();
+        slot.close(processor);
+    }
+    shut_down();
+}
+
 /// Plays a note in the middle of a block, and lets go of it again.
 fn play_a_note(processor: &mut PluginProcessor) {
     const START: usize = 100;
