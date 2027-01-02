@@ -37,6 +37,18 @@ use super::super::notes::{NoteChange, NoteEvent};
 pub(super) struct ParamChange {
     pub id: ParamID,
     pub value: ParamValue,
+    /// See [`PluginSlot::glide_param`](crate::plugin::PluginSlot::glide_param).
+    pub glides: bool,
+}
+
+impl ParamChange {
+    pub fn new(id: ParamID, value: ParamValue) -> Self {
+        Self {
+            id,
+            value,
+            glides: false,
+        }
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -154,7 +166,7 @@ impl IComponentHandlerTrait for Host {
         // Not `lock`: a plugin that wrongly calls this while processing must not be able to
         // make the audio thread wait.
         let sent = match self.changes.try_lock() {
-            Ok(mut changes) => changes.push(ParamChange { id, value }).is_ok(),
+            Ok(mut changes) => changes.push(ParamChange::new(id, value)).is_ok(),
             Err(_) => false,
         };
         self.edited.store(true, Ordering::Release);
@@ -487,8 +499,8 @@ pub(super) fn dimensions(size: &ViewRect) -> (u32, u32) {
 /// A queue, and itself in the form that the plugin gets.
 type QueueAndPointer = (ComWrapper<ParamQueue>, ComPtr<IParamValueQueue>);
 
-/// The parameter changes of one block, in either direction. Holds one value per parameter,
-/// for the start of the block.
+/// The parameter changes of one block, in either direction. Holds a queue for each parameter that changes,
+/// whose points have the frames of the block that they are for.
 ///
 /// Used on the audio thread, so everything is allocated in advance and nothing is locked.
 /// The plugin must not keep any of these objects after processing the block.
@@ -498,10 +510,11 @@ pub(super) struct ParamChanges {
 }
 
 impl ParamChanges {
-    pub fn with_capacity(capacity: usize) -> ComWrapper<Self> {
+    /// Has room for so many parameters, and so many `points` for each of them.
+    pub fn with_capacity(capacity: usize, points: usize) -> ComWrapper<Self> {
         let queues = (0..capacity)
             .filter_map(|_| {
-                let queue = ComWrapper::new(ParamQueue::default());
+                let queue = ComWrapper::new(ParamQueue::with_capacity(points));
                 let pointer = queue.to_com_ptr()?;
                 Some((queue, pointer))
             })
@@ -516,26 +529,21 @@ impl ParamChanges {
         self.used.set(0);
     }
 
-    pub fn len(&self) -> usize {
-        self.used.get()
-    }
-
-    /// Adds a change, replacing an earlier one of the same parameter.
-    pub fn set(&self, change: ParamChange) {
-        if let Some((_, (queue, _))) = self.queue(change.id) {
-            queue.value.set(Some(change.value));
+    /// Adds a change at a frame. It must not be before those that the parameter has already.
+    pub fn add(&self, id: ParamID, offset: usize, value: ParamValue) {
+        if let Some((_, (queue, _))) = self.queue(id) {
+            queue.add(offset as i32, value);
         }
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = ParamChange> {
+    /// The last value of each parameter.
+    pub fn last(&self) -> impl Iterator<Item = ParamChange> {
         self.queues
             .iter()
             .take(self.used.get())
             .filter_map(|(queue, _)| {
-                Some(ParamChange {
-                    id: queue.id.get(),
-                    value: queue.value.get()?,
-                })
+                let (_, value) = queue.last()?;
+                Some(ParamChange::new(queue.id.get(), value))
             })
     }
 
@@ -548,7 +556,7 @@ impl ParamChanges {
         }
         let queue = self.queues.get(used)?;
         queue.0.id.set(id);
-        queue.0.value.set(None);
+        queue.0.used.set(0);
         self.used.set(used + 1);
         Some((used, queue))
     }
@@ -588,11 +596,42 @@ impl IParameterChangesTrait for ParamChanges {
     }
 }
 
-/// A change in [`ParamChanges`].
-#[derive(Default)]
+/// The changes of a parameter in [`ParamChanges`].
 pub(super) struct ParamQueue {
     id: Cell<ParamID>,
-    value: Cell<Option<ParamValue>>,
+    /// The frames and the values, in the order of the frames.
+    points: Vec<Cell<(i32, ParamValue)>>,
+    used: Cell<usize>,
+}
+
+impl ParamQueue {
+    fn with_capacity(points: usize) -> Self {
+        Self {
+            id: Cell::default(),
+            points: vec![Cell::default(); points],
+            used: Cell::default(),
+        }
+    }
+
+    /// Without room, it takes the place of the last one, because that is what the parameter has in the end.
+    /// Returns its index.
+    fn add(&self, offset: i32, value: ParamValue) -> usize {
+        let index = self.used.get().min(self.points.len().saturating_sub(1));
+        if let Some(point) = self.points.get(index) {
+            point.set((offset, value));
+            self.used.set(index + 1);
+        }
+        index
+    }
+
+    fn point(&self, index: usize) -> Option<(i32, ParamValue)> {
+        let point = self.points.get(index).filter(|_| index < self.used.get())?;
+        Some(point.get())
+    }
+
+    fn last(&self) -> Option<(i32, ParamValue)> {
+        self.point(self.used.get().checked_sub(1)?)
+    }
 }
 
 impl Class for ParamQueue {
@@ -605,7 +644,7 @@ impl IParamValueQueueTrait for ParamQueue {
     }
 
     unsafe fn getPointCount(&self) -> int32 {
-        self.value.get().is_some().into()
+        self.used.get() as i32
     }
 
     unsafe fn getPoint(
@@ -614,25 +653,23 @@ impl IParamValueQueueTrait for ParamQueue {
         sample_offset: *mut int32,
         value: *mut ParamValue,
     ) -> tresult {
+        let point = usize::try_from(index).ok();
+        let point = point.and_then(|index| self.point(index));
         // SAFETY: Valid or null.
-        match (self.value.get(), index, unsafe {
-            (sample_offset.as_mut(), value.as_mut())
-        }) {
-            (Some(from), 0, (Some(sample_offset), Some(to))) => {
-                *sample_offset = 0;
-                *to = from;
+        match (point, unsafe { (sample_offset.as_mut(), value.as_mut()) }) {
+            (Some((from, new)), (Some(sample_offset), Some(value))) => {
+                (*sample_offset, *value) = (from, new);
                 kResultOk
             }
             _ => kInvalidArgument,
         }
     }
 
-    /// Plugins add several points for changes within a block. The last one counts.
-    unsafe fn addPoint(&self, _: int32, value: ParamValue, index: *mut int32) -> tresult {
-        self.value.set(Some(value));
+    unsafe fn addPoint(&self, offset: int32, value: ParamValue, index: *mut int32) -> tresult {
+        let place = self.add(offset, value);
         // SAFETY: Valid or null.
         if let Some(index) = unsafe { index.as_mut() } {
-            *index = 0;
+            *index = place as i32;
         }
         kResultOk
     }
@@ -644,43 +681,59 @@ mod tests {
 
     #[test]
     fn param_changes_keep_the_last_value_of_each_parameter() {
-        let changes = ParamChanges::with_capacity(2);
-        let set = |id, value| changes.set(ParamChange { id, value });
-        set(5, 0.1);
-        set(6, 0.2);
-        set(5, 0.3);
-        assert_eq!(changes.len(), 2);
+        let changes = ParamChanges::with_capacity(2, 3);
+        changes.add(5, 0, 0.1);
+        changes.add(6, 32, 0.2);
+        changes.add(5, 32, 0.3);
         // There is no room for this one.
-        set(7, 0.4);
-        let expected = [
-            ParamChange { id: 5, value: 0.3 },
-            ParamChange { id: 6, value: 0.2 },
-        ];
-        assert_eq!(changes.iter().collect::<Vec<_>>(), expected);
+        changes.add(7, 0, 0.4);
+        let expected = [ParamChange::new(5, 0.3), ParamChange::new(6, 0.2)];
+        assert_eq!(changes.last().collect::<Vec<_>>(), expected);
+        // All of them, with their frames.
+        let points = |index| unsafe {
+            let queue = ComRef::from_raw(changes.getParameterData(index)).unwrap();
+            let read = |point| {
+                let (mut offset, mut value) = (-1, -1.0);
+                assert_eq!(queue.getPoint(point, &mut offset, &mut value), kResultOk);
+                (offset, value)
+            };
+            let count = queue.getPointCount();
+            assert_ne!(queue.getPoint(count, &mut 0, &mut 0.0), kResultOk);
+            assert_ne!(queue.getPoint(-1, &mut 0, &mut 0.0), kResultOk);
+            (0..count).map(read).collect::<Vec<_>>()
+        };
+        assert_eq!(points(0), [(0, 0.1), (32, 0.3)]);
+        assert_eq!(points(1), [(32, 0.2)]);
+        // If there are too many, the last one is the one that counts.
+        changes.add(5, 64, 0.5);
+        changes.add(5, 96, 0.6);
+        assert_eq!(points(0), [(0, 0.1), (32, 0.3), (96, 0.6)]);
         assert_eq!(unsafe { changes.getParameterCount() }, 2);
         assert!(unsafe { changes.getParameterData(2) }.is_null());
         assert!(unsafe { changes.getParameterData(-1) }.is_null());
 
         changes.clear();
-        set(7, 0.4);
-        assert_eq!(changes.iter().count(), 1);
+        changes.add(7, 0, 0.4);
+        assert_eq!(changes.last().count(), 1);
+        assert_eq!(points(0), [(0, 0.4)]);
     }
 
     #[test]
     fn plugins_can_add_param_changes() {
-        let changes = ParamChanges::with_capacity(1);
+        let changes = ParamChanges::with_capacity(1, 1);
         let mut index = -1;
         unsafe {
             let queue = changes.addParameterData(&9, &mut index);
             let queue = ComRef::from_raw(queue).unwrap();
             assert_eq!((index, queue.getPointCount()), (0, 0));
-            assert_eq!(changes.iter().count(), 0);
+            assert_eq!(changes.last().count(), 0);
             queue.addPoint(3, 0.5, ptr::null_mut());
             queue.addPoint(7, 0.75, &mut index);
             assert!(changes.addParameterData(&10, &mut index).is_null());
         }
-        let expected = [ParamChange { id: 9, value: 0.75 }];
-        assert_eq!(changes.iter().collect::<Vec<_>>(), expected);
+        assert_eq!(index, 0);
+        let expected = [ParamChange::new(9, 0.75)];
+        assert_eq!(changes.last().collect::<Vec<_>>(), expected);
     }
 
     #[test]

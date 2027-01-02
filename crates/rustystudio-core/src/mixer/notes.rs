@@ -4,9 +4,9 @@ use crate::arrangement::Arrangement;
 use crate::automation::AutomationLane;
 use crate::instrument::InstrumentProcessor;
 use crate::midi::{MidiEvent, MidiEventKind};
-use crate::plugin::PluginProcessor;
+use crate::plugin::{PluginProcessor, event_interval};
 
-use super::{BlockTime, Exclusive, MAX_BLOCK_FRAMES, Segments};
+use super::{Clock, Exclusive, MAX_BLOCK_FRAMES, Segments};
 
 /// The beginning or the end of a note.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -151,8 +151,30 @@ impl InstrumentState {
     }
 
     /// Evaluates the automation for the next block. See the [module](super) above.
-    pub fn automate(&mut self, time: BlockTime, lanes: &[(u32, AutomationLane)]) {
-        let (Some(end), Some(processor)) = (time.end, self.processor.get_mut()) else {
+    pub fn automate(&mut self, clock: &Clock, frames: usize, lanes: &[(u32, AutomationLane)]) {
+        let Some(processor) = self
+            .processor
+            .get_mut()
+            .as_mut()
+            .filter(|_| !lanes.is_empty())
+        else {
+            return;
+        };
+        let interval = event_interval(lanes.len(), frames);
+        if processor.plugin().is_some() {
+            let mut offset = 0;
+            while offset < frames && clock.is_playing(0) {
+                let beat = clock.beat_at(offset, 0);
+                for (param_id, lane) in lanes {
+                    let value = beat.and_then(|beat| lane.value_at(beat));
+                    processor.automate_plugin(*param_id, offset, value);
+                }
+                offset += interval;
+            }
+            return;
+        }
+        let time = clock.block(0);
+        let Some(end) = time.end else {
             return;
         };
         for (param_id, lane) in lanes {
@@ -161,6 +183,19 @@ impl InstrumentState {
                 let start = start.and_then(|start| lane.value_at(start));
                 processor.automate(*param_id, value, start);
             }
+        }
+        // The way there.
+        let mut from = 0;
+        while from < frames {
+            let length = interval.min(frames - from);
+            if let Some(beat) = clock.beat_before(from + length, 0) {
+                for (param_id, lane) in lanes {
+                    if let Some(value) = lane.value_at(beat) {
+                        processor.bend(*param_id, from, length, value);
+                    }
+                }
+            }
+            from += length;
         }
     }
 

@@ -149,12 +149,22 @@ impl PluginSlot {
         }
     }
 
-    /// Queues a parameter change for the audio thread. Limits `value` to the parameter's
-    /// range.
+    /// Queues a parameter change for the audio thread, which applies it at the beginning of the next
+    /// block. Limits `value` to the parameter's range.
     pub fn set_param(&mut self, param_id: u32, value: f64) -> Result<(), PluginError> {
+        self.send_param(param_id, value, false)
+    }
+
+    /// The same for one of many values that follow each other while the user drags a control. The parameter
+    /// gets there on a straight line within the block, if it is one that can.
+    pub fn glide_param(&mut self, param_id: u32, value: f64) -> Result<(), PluginError> {
+        self.send_param(param_id, value, true)
+    }
+
+    fn send_param(&mut self, param_id: u32, value: f64, glides: bool) -> Result<(), PluginError> {
         match &mut self.format {
-            FormatSlot::Clap(slot) => slot.set_param(param_id, value),
-            FormatSlot::Vst3(slot) => slot.set_param(param_id, value),
+            FormatSlot::Clap(slot) => slot.set_param(param_id, value, glides),
+            FormatSlot::Vst3(slot) => slot.set_param(param_id, value, glides),
         }
     }
 
@@ -336,27 +346,26 @@ impl PluginProcessor {
         }
     }
 
-    /// Lets a parameter follow automation in the next block, whatever the user has set. The
-    /// value is limited to the parameter's range. To be called again before every block: in the
-    /// first block without it, the parameter returns to the value set by hand.
+    /// Lets a parameter follow automation in the next block, whatever the user has set. It gets the value at
+    /// the frame `offset` of the block. Or without a value, it returns there to the one set by hand.
+    ///
+    /// Values are limited to the parameter's range. To be called again before every block, as often as
+    /// [`MAX_PARAM_EVENTS`](super::MAX_PARAM_EVENTS) allows: in the first block without it, the parameter
+    /// returns to the value set by hand.
     ///
     /// For the audio thread, like [`process`](Self::process).
-    pub fn automate(&mut self, param_id: u32, value: f64) {
+    pub fn automate(&mut self, param_id: u32, offset: usize, value: Option<f64>) {
         match &mut self.format {
-            FormatProcessor::Clap(processor) => processor.automate(param_id, value),
-            FormatProcessor::Vst3(processor) => processor.automate(param_id, value),
+            FormatProcessor::Clap(processor) => processor.automate(param_id, offset, value),
+            FormatProcessor::Vst3(processor) => processor.automate(param_id, offset, value),
         }
     }
 
-    /// The same for a parameter of which only the place among the others is known. Does nothing if there
-    /// are not that many.
-    pub fn automate_at(&mut self, place: usize, value: f64) {
-        let param_id = match &self.format {
+    /// The ID of a parameter, given its place among the others.
+    pub fn param_at(&self, place: usize) -> Option<u32> {
+        match &self.format {
             FormatProcessor::Clap(processor) => processor.param_at(place),
             FormatProcessor::Vst3(processor) => processor.param_at(place),
-        };
-        if let Some(param_id) = param_id {
-            self.automate(param_id, value);
         }
     }
 
@@ -382,10 +391,7 @@ impl PluginProcessor {
 
     /// Lets an instrument play its notes, and writes interleaved stereo to `output`.
     pub fn play(&mut self, output: &mut [f32]) {
-        // The notes wait for a block that has any frames.
-        if !output.is_empty() {
-            self.run(PluginInput::Silence(output.len() / 2), output);
-        }
+        self.run(PluginInput::Silence(output.len() / 2), output);
     }
 
     /// Runs mono `input` through the plugin and writes interleaved stereo to `output`,
@@ -405,6 +411,10 @@ impl PluginProcessor {
     }
 
     fn run(&mut self, input: PluginInput, output: &mut [f32]) {
+        if output.is_empty() {
+            // The notes wait for a block that has any frames.
+            return self.postpone_params();
+        }
         // See the `suspension` module. From the block after the one that fades out until the one
         // that fades in, nothing here touches the plugin.
         match (self.is_suspended, self.suspension.is_wanted()) {
@@ -418,6 +428,7 @@ impl PluginProcessor {
             (true, true) => {
                 output.fill(0.0);
                 self.notes.postpone();
+                self.postpone_params();
                 self.suspension.count_block();
             }
             (true, false) => {
@@ -435,6 +446,13 @@ impl PluginProcessor {
             FormatProcessor::Vst3(processor) => processor.process(input, notes, output),
         }
         self.notes.clear();
+    }
+
+    fn postpone_params(&mut self) {
+        match &mut self.format {
+            FormatProcessor::Clap(processor) => processor.postpone_params(),
+            FormatProcessor::Vst3(processor) => processor.postpone_params(),
+        }
     }
 
     fn hand_over_manual_values(&self) {
@@ -627,11 +645,11 @@ mod tests {
     fn what_the_user_has_set_is_saved_in_place_of_automated_values() {
         for (mut slot, mut processor) in both_formats() {
             slot.set_param(GAIN_ID, 0.5).unwrap();
-            processor.automate(GAIN_ID, 0.125);
+            processor.automate(GAIN_ID, 0, Some(0.125));
             assert_eq!(run(&mut processor), [0.125; BLOCK]);
             slot.suspend();
             for _ in 0..3 {
-                processor.automate(GAIN_ID, 0.125);
+                processor.automate(GAIN_ID, 0, Some(0.125));
                 run(&mut processor);
             }
             assert!(slot.is_suspended());
@@ -758,13 +776,60 @@ mod tests {
         processor.note_on(60, 127);
         assert_eq!(played(&mut processor, 1), [0.5]);
         // The level is the second one, although its ID is the lowest.
-        processor.automate_at(1, 0.25);
-        processor.automate_at(0, 1.0);
-        processor.automate_at(2, 1.0);
+        let [tone, level] = [0, 1].map(|place| processor.param_at(place).unwrap());
+        assert_eq!(processor.param_at(2), None);
+        processor.automate(level, 0, Some(0.25));
+        processor.automate(tone, 0, Some(1.0));
         assert_eq!(played(&mut processor, 1), [0.25]);
         assert_eq!(processor.params().values(), [1.0, 0.25]);
         assert_eq!(played(&mut processor, 1), [0.5]);
         slot.close(processor);
+    }
+
+    /// Notes and new values are in the order of their frames, in a single block and in several.
+    #[test]
+    fn notes_and_parameters_come_in_their_order() {
+        for (slot, mut processor) in [
+            test_plugin::instrument_slot(48_000, BLOCK),
+            vst3_plugin::instrument_slot(48_000, BLOCK),
+        ] {
+            let id = match processor.param_at(1) {
+                Some(test_plugin::LEVEL_ID) => test_plugin::LEVEL_ID,
+                _ => GAIN_ID,
+            };
+            for (offset, value) in [(0, 0.5), (3, 0.25), (6, 1.0)] {
+                processor.automate(id, offset, Some(value));
+            }
+            processor.advance(2);
+            processor.note_on(60, 127);
+            processor.advance(4);
+            processor.note_on(62, 127);
+            processor.advance(1);
+            processor.note_off(60);
+            let expected = [0.0, 0.0, 0.5, 0.25, 0.25, 0.25, 2.0, 1.0];
+            assert_eq!(played(&mut processor, 8), expected);
+            slot.close(processor);
+        }
+    }
+
+    /// While a control is dragged, its values arrive in small steps. The beginning is where the last one ended.
+    #[test]
+    fn dragged_parameters_glide() {
+        let blocks = |loaded: Loaded| {
+            let (mut slot, mut processor) = loaded;
+            slot.set_param(GAIN_ID, 0.0).unwrap();
+            let mut out = vec![0.0; 256];
+            processor.process(&[1.0; 128], &mut out);
+            assert!(out.iter().all(|sample| *sample == 0.0));
+            slot.glide_param(GAIN_ID, 1.0).unwrap();
+            processor.process(&[1.0; 128], &mut out);
+            let steps: Vec<f32> = out.chunks(64).map(|part| part[0]).collect();
+            assert_eq!(steps, [0.25, 0.5, 0.75, 1.0]);
+            assert!(out.chunks(64).all(|part| part[62] == part[0]));
+            slot.close(processor);
+        };
+        blocks(crate::plugin::test_delay::slot(0, 48_000, 128));
+        blocks(vst3_plugin::slot(48_000, 128));
     }
 
     /// Effects do not get any notes, and have no room for them.

@@ -5,6 +5,11 @@
 //! plugin. Its [`PluginProcessor`] is lent to the audio callback and has to come back
 //! before the plugin can be shut down.
 //!
+//! # Parameters
+//!
+//! Plugins get new values together with the frames of the block from which on they apply, see [`params`]. CLAP
+//! plugins get an event for each of them, and VST3 plugins a point in the queue of the parameter.
+//!
 //! # Effects and instruments
 //!
 //! Both are plugins, and nearly everything is the same for them. What a plugin is depends on what it
@@ -39,6 +44,8 @@ use serde_derive::{Deserialize, Serialize};
 pub use cache::{CachedPlugins, load_plugin_cache, save_plugin_cache};
 pub use discovery::{ScanReport, find_plugin_files, plugin_folders, scan_file};
 pub use editor_window::arrange_editors;
+pub(crate) use params::event_interval;
+pub use params::{MAX_PARAM_EVENTS, PARAM_INTERVAL};
 pub use scanner::{PluginScan, SCAN_ARGUMENT, run_scanner};
 pub use slot::{PluginProcessor, PluginSlot, shut_down};
 #[cfg(feature = "test-plugin")]

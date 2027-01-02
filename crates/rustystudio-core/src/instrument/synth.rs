@@ -479,6 +479,17 @@ impl Synth {
         }
     }
 
+    /// Lets a parameter go to a value within some frames, starting now. The others go on as they do. Nothing
+    /// happens if it is one that does not change gradually.
+    pub fn bend(&mut self, param_id: u32, value: f64, frames: usize) {
+        if self.ramp(param_id).is_some() {
+            self.set_target(param_id, value);
+            if let Some(ramp) = self.ramp(param_id) {
+                ramp.begin(frames);
+            }
+        }
+    }
+
     /// The new waveform, if one is fading into another.
     fn waveform(&self) -> Waveform {
         let [_, new] = self.waveforms;

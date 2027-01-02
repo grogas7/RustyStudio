@@ -11,8 +11,8 @@ use crate::arrangement::samples_to_beats;
 
 use super::{Segments, Transport};
 
-/// Enough for a loop of 8 ms, if the delay is as long as it can be. If a loop is even shorter, automation behind
-/// plugins with a latency is not exact.
+/// Enough for the shortest loop in the fastest tempo, if the delay is as long as it can be. Otherwise, automation
+/// behind plugins with a latency would not be exact.
 const MAX_STRETCHES: usize = 32;
 
 /// A time in which the playhead did not jump.
@@ -139,6 +139,27 @@ impl Clock {
         }
     }
 
+    /// Whether anything was being played in the current block, where the sound is late by `delay` frames.
+    pub fn is_playing(&self, delay: usize) -> bool {
+        let BlockTime { start, end, .. } = self.block(delay);
+        start.is_some() || end.is_some()
+    }
+
+    /// The beat at a frame of the current block, where the sound is late by `delay` frames. `None` if nothing
+    /// was being played.
+    pub fn beat_at(&self, offset: usize, delay: usize) -> Option<f64> {
+        let time = (self.now + offset as u64).saturating_sub(delay as u64);
+        let position = self.stretch_at(time).position_at(time)?;
+        Some(self.beat(position))
+    }
+
+    /// The same for the end of what comes before this frame. That is another beat if the loop starts over.
+    pub fn beat_before(&self, offset: usize, delay: usize) -> Option<f64> {
+        let time = (self.now + offset as u64).saturating_sub(delay as u64 + 1);
+        let position = self.stretch_at(time).position_at(time)?;
+        Some(self.beat(position + 1))
+    }
+
     fn beat(&self, position: usize) -> f64 {
         samples_to_beats(position, self.bpm, self.sample_rate)
     }
@@ -201,6 +222,7 @@ mod tests {
         let mut clock = Clock::new(120.0, RATE);
         pause(&mut clock, 100, 10);
         assert_eq!(block(&clock, 0), (None, None, false));
+        assert!(!clock.is_playing(0) && clock.beat_at(3, 0).is_none());
         play(&mut clock, 100, 10, None);
         assert_eq!(block(&clock, 0), (Some(100.0), Some(110.0), true));
         // Further behind, nothing was played at first.
@@ -224,6 +246,12 @@ mod tests {
         play(&mut clock, 500, 10, None);
         assert_eq!(block(&clock, 0), (Some(500.0), Some(510.0), true));
         assert_eq!(block(&clock, 5), (Some(5.0), Some(505.0), false));
+        // At single frames, with the jump in the middle.
+        let beats = |offset| [clock.beat_before(offset, 5), clock.beat_at(offset, 5)];
+        let samples = |offset| beats(offset).map(|beat| (beat.unwrap() * 4.0).round());
+        assert_eq!(samples(4), [9.0, 9.0]);
+        assert_eq!(samples(5), [10.0, 500.0]);
+        assert_eq!(samples(6), [501.0, 501.0]);
         // The loop is no jump, neither within a block nor between two.
         let looped = Some((500, 520));
         play(&mut clock, 510, 10, looped);

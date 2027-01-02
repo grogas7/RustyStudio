@@ -21,7 +21,8 @@
 //!   afterwards.
 //!
 //! Both end up as the value to reach with the end of the next block. The instruments get there
-//! on a straight line, so there are no steps to hear.
+//! on a straight line, so there are no steps to hear. Automation has further values in between, so that
+//! its curve does not get lost in a long block, see [`InstrumentProcessor::bend`].
 //!
 //! Plugins have a queue and a table of their own for the same purpose, and the control thread changes
 //! their parameters like those of effects. What they get from here is the notes and the automation.
@@ -56,7 +57,7 @@ use serde_derive::{Deserialize, Serialize};
 
 use crate::midi::{MidiEvent, MidiEventKind};
 use crate::plugin::params::ParamTable;
-use crate::plugin::{ParamInfo, PluginProcessor};
+use crate::plugin::{MAX_PARAM_EVENTS, ParamInfo, PluginProcessor};
 
 use sampler::Sampler;
 pub use sampler::{Sample, SampleAudio, SamplerSettings};
@@ -267,6 +268,22 @@ pub struct InstrumentProcessor {
     sound: Sound,
     changes: rtrb::Consumer<ParamChange>,
     params: ParamTable<()>,
+    /// The curves of automation within the next block, in the order of their beginning. Never grows beyond its
+    /// capacity.
+    bends: Vec<Bend>,
+    /// The first of these that has not begun.
+    next_bend: usize,
+    /// How much of the block has been rendered.
+    done: usize,
+}
+
+/// A part of a curve, see [`InstrumentProcessor::bend`].
+#[derive(Debug, Clone, Copy)]
+struct Bend {
+    from: usize,
+    frames: usize,
+    param_id: u32,
+    value: f64,
 }
 
 /// What makes the sound of a processor.
@@ -301,6 +318,9 @@ impl InstrumentProcessor {
             },
             changes,
             params: ParamTable::new(infos),
+            bends: Vec::with_capacity(MAX_PARAM_EVENTS),
+            next_bend: 0,
+            done: 0,
         };
         let control = InstrumentControl {
             changes: sender,
@@ -318,6 +338,9 @@ impl InstrumentProcessor {
             // Plugins have their own.
             changes: rtrb::RingBuffer::new(0).1,
             params: ParamTable::new([]),
+            bends: Vec::new(),
+            next_bend: 0,
+            done: 0,
         })
     }
 
@@ -356,21 +379,40 @@ impl InstrumentProcessor {
     /// the user has set.
     ///
     /// Normally it goes on from where it is. If the block does not continue the previous one, it
-    /// begins at `start` instead. Plugins only get the value for the end, at the beginning of the block.
+    /// begins at `start` instead. For plugins, there is [`automate_plugin`](Self::automate_plugin).
     pub fn automate(&mut self, param_id: u32, value: f64, start: Option<f64>) {
-        if let Sound::Plugin(plugin) = &mut self.sound {
-            if let Some(place) = plugin_param_place(param_id) {
-                plugin.automate_at(place, value);
-            }
-            return;
-        }
-        self.params.automate(param_id, value);
+        self.params.automate(param_id, 0, value);
         if let Some(start) = start {
             match &mut self.sound {
                 Sound::Synth(synth) => synth.jump(param_id, start),
                 Sound::Sampler(sampler) => sampler.jump(param_id, start),
                 Sound::Plugin(_) => {}
             }
+        }
+    }
+
+    /// Lets a parameter that follows automation reach a value within the next block: it goes there on a straight
+    /// line from the frame `from` on, and arrives after `frames`. To be called in the order of these, after
+    /// [`automate`](Self::automate). Only for parameters that change gradually.
+    pub fn bend(&mut self, param_id: u32, from: usize, frames: usize, value: f64) {
+        if self.bends.len() < self.bends.capacity() {
+            self.bends.push(Bend {
+                from,
+                frames,
+                param_id,
+                value,
+            });
+        }
+    }
+
+    /// Gives a parameter of a plugin a value from the frame `offset` of the next block on, or lets it return to
+    /// what the user has set. See [`PluginProcessor::automate`].
+    pub fn automate_plugin(&mut self, param_id: u32, offset: usize, value: Option<f64>) {
+        if let Sound::Plugin(plugin) = &mut self.sound
+            && let Some(place) = plugin_param_place(param_id)
+            && let Some(param_id) = plugin.param_at(place)
+        {
+            plugin.automate(param_id, offset, value);
         }
     }
 
@@ -381,9 +423,11 @@ impl InstrumentProcessor {
             let Ok(ParamChange { param_id, value }) = self.changes.pop() else {
                 break;
             };
-            self.params.set_manual(param_id, value);
+            self.params.set_manual(param_id, (), value, None);
         }
-        self.params.finish_automation(|_, (), _| {});
+        self.params.finish();
+        self.params.clear();
+        (self.next_bend, self.done) = (0, 0);
         match &mut self.sound {
             Sound::Synth(synth) => {
                 for (param_id, value) in self.params.values() {
@@ -458,17 +502,52 @@ impl InstrumentProcessor {
     /// the block that [`begin_block`](Self::begin_block) was called for, which can be rendered in
     /// several parts. A plugin only takes note of how much time has passed, and plays all of it in
     /// [`finish_block`](Self::finish_block).
-    pub fn process(&mut self, block: &mut [[f32; 2]]) {
-        match &mut self.sound {
-            Sound::Synth(synth) => synth.process(block),
-            Sound::Sampler(sampler) => sampler.process(block),
-            Sound::Plugin(plugin) => plugin.advance(block.len()),
+    pub fn process(&mut self, mut block: &mut [[f32; 2]]) {
+        if let Sound::Plugin(plugin) = &mut self.sound {
+            return plugin.advance(block.len());
         }
+        while !block.is_empty() {
+            let frames = self.begin_bends().min(block.len());
+            // Always succeeds, as this is no more than what is left.
+            let Some((now, rest)) = std::mem::take(&mut block).split_at_mut_checked(frames) else {
+                return;
+            };
+            match &mut self.sound {
+                Sound::Synth(synth) => synth.process(now),
+                Sound::Sampler(sampler) => sampler.process(now),
+                Sound::Plugin(_) => {}
+            }
+            self.done += frames;
+            block = rest;
+        }
+    }
+
+    /// Begins with the parts of curves that are due, and returns the number of frames until the next one.
+    fn begin_bends(&mut self) -> usize {
+        while let Some(Bend {
+            from,
+            frames,
+            param_id,
+            value,
+        }) = self.bends.get(self.next_bend).copied()
+        {
+            if let Some(rest @ 1..) = from.checked_sub(self.done) {
+                return rest;
+            }
+            self.next_bend += 1;
+            match &mut self.sound {
+                Sound::Synth(synth) => synth.bend(param_id, value, frames),
+                Sound::Sampler(sampler) => sampler.bend(param_id, value, frames),
+                Sound::Plugin(_) => {}
+            }
+        }
+        usize::MAX
     }
 
     /// To be called after all parts, with the whole block in interleaved stereo. Plugins write their
     /// sound to it.
     pub fn finish_block(&mut self, block: &mut [f32]) {
+        self.bends.clear();
         if let Sound::Plugin(plugin) = &mut self.sound {
             plugin.play(block);
         }

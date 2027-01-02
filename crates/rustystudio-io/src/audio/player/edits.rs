@@ -9,7 +9,8 @@
 //!   also with what it does not save. Its window is closed in the meantime.
 //! - If there are more than [`MAX_PARKED`] of these, the states of the oldest ones are saved, and they are
 //!   shut down. Undoing loads them again, which takes as long as at first.
-//! - **The values of a plugin's parameters** are in the command and go to the plugin's queue.
+//! - **The values of a plugin's parameters** are in the command and go to the plugin's queue. While the user
+//!   drags a control, the plugin gets there gradually.
 //! - **Buses, sends and instruments** that are gone fade out first, see [`Leaving`](super::leaving).
 //! - **A recording** ends the notes of tracks that do not get MIDI any more.
 //!
@@ -93,7 +94,7 @@ impl Player {
             }
             Ok(())
         })?;
-        self.send_params(&command.plugin_params())
+        self.send_params(&command.plugin_params(), false)
     }
 
     /// The parameter that a command sets, if that is all it does.
@@ -179,7 +180,8 @@ impl Player {
         self.transition(is_only_about_params(command), |player| {
             Ok(command.apply(&mut player.arrangement)?)
         })?;
-        self.send_params(&command.plugin_params())?;
+        let is_held = self.touched_target() == Some(target);
+        self.send_params(&command.plugin_params(), is_held)?;
         let Some(inverse) = self.write_change(target, command, inverse) else {
             return Ok(());
         };
@@ -236,7 +238,7 @@ impl Player {
             Ok(())
         })?;
         self.changed_params.extend(&params);
-        self.send_params(&params)
+        self.send_params(&params, false)
     }
 
     /// Repeats the edit that was undone last, if there is one.
@@ -256,7 +258,7 @@ impl Player {
             Ok(())
         })?;
         self.changed_params.extend(&params);
-        self.send_params(&params)
+        self.send_params(&params, false)
     }
 
     /// Whether there is something to undo and to redo.
@@ -514,15 +516,23 @@ impl Player {
         }
     }
 
-    /// Sends new values to plugins. Those that are gone do not matter.
-    fn send_params(&mut self, params: &[(PluginPlace, u32, f64)]) -> Result<(), AudioError> {
+    /// Sends new values to plugins. Those that are gone do not matter. `glides` is whether the user holds the
+    /// control, so that the next value is not far away in time. Then there should be no step to hear.
+    fn send_params(
+        &mut self,
+        params: &[(PluginPlace, u32, f64)],
+        glides: bool,
+    ) -> Result<(), AudioError> {
         let mut result = Ok(());
         for (identity, param_id, value) in params {
             if let Some(place) = self.arrangement.place_of(*identity)
                 && let Some(plugin) = self.plugins.get_mut(&place)
             {
                 let before = plugin.slot.param_value(*param_id);
-                let sent = plugin.slot.set_param(*param_id, *value);
+                let sent = match glides {
+                    true => plugin.slot.glide_param(*param_id, *value),
+                    false => plugin.slot.set_param(*param_id, *value),
+                };
                 if sent.is_ok() {
                     plugin.sent.insert(*param_id, (before, *value));
                     if let Some(target) = self.param_target(place, *param_id)

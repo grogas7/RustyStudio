@@ -292,3 +292,34 @@ fn recordings_know_nothing_of_plugins() {
     assert_near(heard[1_500], samples[1_000]);
     assert_near(heard[1_900], samples[1_400]);
 }
+
+/// The values of a slider that is dragged arrive in small steps, and one that was typed at once.
+#[test]
+fn only_dragging_a_control_is_gradual() {
+    let mut fixture = player(&[RATE]);
+    let place = fixture.install_delay(OnTrack(1), 0);
+    let log = test_delay::last_log();
+    fixture.settle();
+    log.take();
+    let values = |fixture: &mut Fixture, value: f64| {
+        fixture
+            .player
+            .set_plugin_param(place, GAIN_ID, value)
+            .unwrap();
+        fixture.run();
+        let events = log.take().into_iter();
+        let events = events.map(|event| (event.block, event.offset, event.value));
+        events.collect::<Vec<_>>()
+    };
+    assert_eq!(values(&mut fixture, 0.0), [(0, 0, 0.0)]);
+    let target = AutomationTarget::param(place, GAIN_ID);
+    fixture.player.touch(target, false);
+    let expected = [(0, 0, 0.25), (0, 32, 0.5), (0, 64, 0.75), (0, 96, 1.0)];
+    assert_eq!(values(&mut fixture, 1.0), expected);
+    fixture.player.release();
+    assert_eq!(values(&mut fixture, 0.5), [(0, 0, 0.5)]);
+    // Undoing both of them is no movement either.
+    fixture.player.undo().unwrap();
+    fixture.run();
+    assert_eq!(log.take().len(), 1);
+}

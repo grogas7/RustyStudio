@@ -25,7 +25,7 @@ use clack_host::prelude::*;
 use super::discovery::descriptors;
 use super::editor_window::EditorWindow;
 use super::notes::{MAX_NOTE_EVENTS, NoteChange, NoteEvent};
-use super::params::ParamTable;
+use super::params::{MAX_BLOCK_EVENTS, MAX_CHANGES_PER_BLOCK, ParamTable};
 use super::{
     EditorState, ParamInfo, PluginDescriptor, PluginError, PluginInput, PluginStateData,
     is_instrument,
@@ -35,10 +35,6 @@ use crate::message::{ParamSnapshot, PluginName};
 
 /// Parameter changes that can wait for the audio thread.
 const PARAM_QUEUE_CAPACITY: usize = 1024;
-
-/// Parameter changes from the queue that are handed to the plugin per block. Any more wait
-/// for the next block. Those from automation come in addition.
-const MAX_EVENTS_PER_BLOCK: usize = 128;
 
 /// The callbacks we offer to plugins. They may arrive on any thread, so they only set
 /// flags for [`ClapSlot::update`] to act on.
@@ -152,6 +148,8 @@ const EMBEDDED: GuiConfiguration = GuiConfiguration {
 struct ParamChange {
     id: ClapId,
     value: f64,
+    /// See [`PluginSlot::glide_param`](super::PluginSlot::glide_param).
+    glides: bool,
 }
 
 /// The channel counts of a plugin's only input and output port, each 1 or 2. An instrument may have
@@ -179,7 +177,7 @@ enum Notes {
 /// [`close`](Self::close) at the end, or the plugin is leaked rather than shut down.
 ///
 /// Parameter changes reach the processor through a lock-free rtrb queue. It turns them
-/// into CLAP input events at the start of the next block. A queue suits this better than
+/// into CLAP input events of the next block. A queue suits this better than
 /// one atomic per parameter: the processor sees only what has changed, in order, without
 /// searching through what may be thousands of parameters in every block.
 pub struct ClapSlot {
@@ -298,9 +296,13 @@ impl ClapSlot {
             .access_shared_handler(|shared| shared.restart_requested.swap(false, Ordering::AcqRel))
     }
 
-    /// Queues a parameter change for the audio thread. Limits `value` to the parameter's
-    /// range.
-    pub fn set_param(&mut self, param_id: u32, value: f64) -> Result<(), PluginError> {
+    /// See [`PluginSlot::set_param`](super::PluginSlot::set_param).
+    pub fn set_param(
+        &mut self,
+        param_id: u32,
+        value: f64,
+        glides: bool,
+    ) -> Result<(), PluginError> {
         let param = self
             .params()
             .into_iter()
@@ -310,7 +312,7 @@ impl ClapSlot {
         // Unlike `clamp`, this cannot panic if a plugin reports an invalid range.
         let value = value.max(param.min).min(param.max);
         self.changes
-            .push(ParamChange { id, value })
+            .push(ParamChange { id, value, glides })
             .map_err(|_| PluginError::ParameterQueueFull)
     }
 
@@ -429,7 +431,11 @@ impl ClapSlot {
         // has set.
         let manual = processor.feedback.params.manual_values();
         let mut pending: Vec<ParamChange> = manual
-            .map(|(id, _, value)| ParamChange { id, value })
+            .map(|(id, _, value)| ParamChange {
+                id,
+                value,
+                glides: false,
+            })
             .collect();
         while let Ok(change) = processor.changes.pop() {
             pending.push(change);
@@ -539,9 +545,10 @@ impl ClapSlot {
             input: vec![0.0; self.max_block_size * self.ports.inputs],
             output: vec![0.0; self.max_block_size * self.ports.outputs],
             changes: change_receiver,
-            events: EventBuffer::with_capacity(
-                MAX_EVENTS_PER_BLOCK + MAX_AUTOMATION_LANES + MAX_NOTE_EVENTS,
-            ),
+            events: EventBuffer::with_capacity(match self.ports.notes {
+                Some(_) => MAX_BLOCK_EVENTS + MAX_NOTE_EVENTS,
+                None => MAX_BLOCK_EVENTS,
+            }),
             feedback: ParamFeedback {
                 params: ParamTable::new(params.into_iter().filter_map(|param| {
                     let id = ClapId::from_raw(param.id)?;
@@ -589,8 +596,16 @@ impl ClapProcessor {
     }
 
     /// See [`PluginProcessor::automate`](super::PluginProcessor::automate).
-    pub(super) fn automate(&mut self, param_id: u32, value: f64) {
-        self.feedback.params.automate(param_id, value);
+    pub(super) fn automate(&mut self, param_id: u32, offset: usize, value: Option<f64>) {
+        let params = &mut self.feedback.params;
+        match value {
+            Some(value) => params.automate(param_id, offset, value),
+            None => params.release(param_id, offset),
+        }
+    }
+
+    pub(super) fn postpone_params(&mut self) {
+        self.feedback.params.postpone();
     }
 
     pub(super) fn param_at(&self, place: usize) -> Option<u32> {
@@ -605,6 +620,14 @@ impl ClapProcessor {
 
     /// See [`PluginProcessor::process`](super::PluginProcessor::process).
     pub(super) fn process(&mut self, input: PluginInput, notes: &[NoteEvent], output: &mut [f32]) {
+        for _ in 0..MAX_CHANGES_PER_BLOCK {
+            let Ok(ParamChange { id, value, glides }) = self.changes.pop() else {
+                break;
+            };
+            let glide = glides.then_some(input.frames());
+            self.feedback.params.set_manual(id.get(), id, value, glide);
+        }
+        self.feedback.params.finish();
         let blocks = input.blocks(self.max_block_size);
         for ((start, input), output) in blocks.zip(output.chunks_mut(self.max_block_size * 2)) {
             if self.process_block(input, start, notes).is_none() {
@@ -620,9 +643,10 @@ impl ClapProcessor {
                 }
             }
         }
+        self.feedback.params.clear();
     }
 
-    /// Processes one block into `self.output`, which begins with the frame `start` as far as the
+    /// Processes one block into `self.output`, which begins with the frame `start` as far as parameters and
     /// `notes` are concerned. Returns `None` if the plugin fails.
     fn process_block(
         &mut self,
@@ -640,27 +664,20 @@ impl ClapProcessor {
 
         // Stays within the capacity of `events`, so pushing does not allocate.
         self.events.clear();
-        while self.events.len() < MAX_EVENTS_PER_BLOCK as u32 {
-            let Ok(ParamChange { id, value }) = self.changes.pop() else {
-                break;
-            };
-            if self.feedback.params.set_manual(id.get(), value) {
-                let event = ParamValueEvent::new(0, id, Pckn::match_all(), value);
-                self.events.push(&event);
-            }
-        }
-        self.feedback.params.finish_automation(|_, id, value| {
-            let event = ParamValueEvent::new(0, id, Pckn::match_all(), value);
+        for event in self.feedback.params.events_in(start, frames) {
+            let (time, id) = (event.offset as u32, event.format);
+            let event = ParamValueEvent::new(time, id, Pckn::match_all(), event.value);
             self.events.push(&event);
-        });
-        // After the parameters, which are all at the beginning. There never are more notes than
-        // there is room for, see `NoteQueue`.
+        }
+        // There never are more notes than there is room for, see `NoteQueue`.
         if let Some(dialect) = self.notes {
             for note in notes.iter().take(MAX_NOTE_EVENTS) {
                 if (start..start + frames).contains(&note.offset) {
                     push_note(&mut self.events, dialect, note, note.offset - start);
                 }
             }
+            // By time, which plugins rely on. A new value comes before a note at the same frame.
+            self.events.sort();
         }
 
         let has_input = count > 0;
@@ -999,7 +1016,7 @@ mod tests {
         slot.set_param(GAIN_ID, 0.5).unwrap();
         let run = |processor: &mut PluginProcessor, automated: Option<f64>| {
             if let Some(value) = automated {
-                processor.automate(GAIN_ID, value);
+                processor.automate(GAIN_ID, 0, Some(value));
             }
             let mut out = [0.0; 2];
             processor.process(&[1.0], &mut out);
@@ -1026,8 +1043,8 @@ mod tests {
     #[test]
     fn many_changes_are_spread_over_blocks() {
         let (mut slot, mut processor) = test_plugin::slot::<2>(48_000, BLOCK);
-        for i in 0..=MAX_EVENTS_PER_BLOCK {
-            slot.set_param(GAIN_ID, if i == MAX_EVENTS_PER_BLOCK { 2.0 } else { 0.5 })
+        for i in 0..=MAX_CHANGES_PER_BLOCK {
+            slot.set_param(GAIN_ID, if i == MAX_CHANGES_PER_BLOCK { 2.0 } else { 0.5 })
                 .unwrap();
         }
         processor.process(&[1.0], &mut [0.0; 2]);

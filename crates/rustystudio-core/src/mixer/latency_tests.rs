@@ -5,9 +5,9 @@ use super::*;
 use crate::automation::AutomationMode;
 use crate::automation::AutomationTarget;
 use crate::edit::EditCommand;
-use crate::plugin::PluginSlot;
 use crate::plugin::test_delay;
 use crate::plugin::vst3_test_plugin;
+use crate::plugin::{PARAM_INTERVAL, PluginSlot};
 
 const RATE: u32 = 48_000;
 const BLOCK: usize = 480;
@@ -484,4 +484,249 @@ fn automation_follows_the_sound() {
         assert!((after - (3.0 - gone)).abs() < 1e-2, "{target:?}: {after}");
         rig.close();
     }
+}
+
+/// A line from 0 to 1 within so many blocks, and its value at a sample.
+fn ramp(rig: &mut Rig, target: AutomationTarget, blocks: usize) -> impl Fn(usize) -> f64 + use<> {
+    let end = blocks * BLOCK;
+    automate(rig, target, &[(0, 0.0), (end, 1.0)]);
+    move |at| (at as f64 / end as f64).min(1.0)
+}
+
+#[track_caller]
+fn assert_near(a: f64, b: f64) {
+    assert!((a - b).abs() < 1e-6, "{a} is not {b}");
+}
+
+/// CLAP and VST3 plugins get the values of a curve together with the frames that they belong to.
+#[test]
+fn plugins_get_curves_with_sample_offsets() {
+    for is_vst3 in [false, true] {
+        let mut rig = Rig::new(1, vec![1.0; 20_000]);
+        vst3_test_plugin::set_latency(0);
+        let (slot, processor) = match is_vst3 {
+            false => test_delay::slot(0, RATE, MAX_BLOCK_FRAMES),
+            true => vst3_test_plugin::slot(RATE, MAX_BLOCK_FRAMES),
+        };
+        let log = test_delay::last_log();
+        let descriptor = slot.descriptor().clone();
+        let place = rig.arrangement.add_effect(ONE, descriptor).unwrap();
+        rig.add_plugin(place, 0, slot, processor);
+        let target = AutomationTarget::param(place, test_delay::GAIN_ID);
+        let value_at = ramp(&mut rig, target, 10);
+        rig.start();
+        log.take();
+        let sound = rig.play(12);
+
+        let events = log.take();
+        // One for every 32 frames, in each of the 10 blocks with 480, and the end of the line.
+        assert_eq!(events.len(), 10 * 15 + 1, "{is_vst3}");
+        for (index, event) in events.iter().enumerate() {
+            let (block, offset) = (index / 15, index % 15 * PARAM_INTERVAL);
+            assert_eq!((event.block, event.offset), (block, offset));
+            assert_near(event.value, value_at(block * BLOCK + offset));
+        }
+        // That is what it sounds like: steps that are 15 times as small as with one per block.
+        for (at, sample) in sound.iter().enumerate() {
+            let step = at / BLOCK * BLOCK + at % BLOCK / PARAM_INTERVAL * PARAM_INTERVAL;
+            assert_near(f64::from(*sample), value_at(step));
+        }
+        assert!(largest_step(&sound) < 1.01 / 150.0);
+        rig.close();
+    }
+}
+
+/// A curve that does not change costs nothing, and neither does the part of one.
+#[test]
+fn plugins_only_get_what_is_new() {
+    let mut rig = Rig::new(1, vec![1.0; 20_000]);
+    let place = rig.add_effect(ONE, 0);
+    let log = test_delay::last_log();
+    let target = AutomationTarget::param(place, test_delay::GAIN_ID);
+    let points = [
+        (0, 0.5),
+        (BLOCK + 64, 0.5),
+        (BLOCK + 128, 1.5),
+        (9_000, 1.5),
+    ];
+    automate(&mut rig, target, &points);
+    rig.start();
+    rig.play(4);
+    let events: Vec<_> = log
+        .take()
+        .iter()
+        .map(|e| (e.block, e.offset, e.value))
+        .collect();
+    assert_eq!(events.len(), 3, "{events:?}");
+    assert_eq!(events[0], (0, 0, 0.5));
+    assert_eq!(
+        (events[1].0, events[1].1, events[2].0, events[2].1),
+        (1, 96, 1, 128)
+    );
+    assert_near(events[1].2, 1.0);
+    assert_near(events[2].2, 1.5);
+
+    // The user's value returns in the block after the end, and a block without a change has no events.
+    rig.playing = false;
+    rig.play(2);
+    let events: Vec<_> = log
+        .take()
+        .iter()
+        .map(|e| (e.block, e.offset, e.value))
+        .collect();
+    assert_eq!(events, [(0, 0, 1.0)]);
+    rig.close();
+}
+
+/// So many curves that there is not enough room for all steps: all of them get fewer.
+#[test]
+fn the_number_of_events_is_limited() {
+    let mut rig = Rig::new(1, vec![1.0; 20_000]);
+    let mut places = Vec::new();
+    for _ in 0..2 {
+        places.push((rig.add_effect(ONE, 0), test_delay::last_log()));
+    }
+    for (place, _) in &places {
+        let target = AutomationTarget::param(*place, test_delay::GAIN_ID);
+        automate(&mut rig, target, &[(0, 0.0), (4 * BLOCK, 1.0)]);
+    }
+    rig.start();
+    // As if the plugin had eight times as many parameters, all of them on the move.
+    for lane in 0..7 {
+        let mut strip_lanes = rig.mixer.tracks[0].strip.param_automation.clone();
+        strip_lanes.truncate(1);
+        strip_lanes[0].1 = 1_000 + lane;
+        let lanes = &mut rig.mixer.tracks[0].strip.param_automation;
+        lanes.extend(strip_lanes);
+        lanes.sort_by_key(|(slot, ..)| *slot);
+    }
+    assert_eq!(event_interval(8, BLOCK), PARAM_INTERVAL);
+    rig.play(1);
+    assert_eq!(places[0].1.take().len(), 15);
+    let lane = rig.mixer.tracks[0].strip.param_automation[0].2.clone();
+    let lanes = &mut rig.mixer.tracks[0].strip.param_automation;
+    lanes.extend((0..20).map(|id| (places[0].0.slot, 2_000 + id, lane.clone())));
+    let interval = event_interval(28, BLOCK);
+    assert_eq!(interval, 128);
+    rig.play(1);
+    let events = places[0].1.take();
+    let offsets: Vec<usize> = events.iter().map(|event| event.offset).collect();
+    assert_eq!(offsets, [0, 128, 256, 384]);
+    // That of the other plugin is on its own.
+    assert_eq!(places[1].1.take().len(), 2 * 15);
+    rig.close();
+}
+
+/// The second effect gets the sound later, and so its curve as well.
+#[test]
+fn curves_follow_the_sound_through_plugins() {
+    let mut rig = Rig::new(1, vec![1.0; 20_000]);
+    rig.add_effect(ONE, 100);
+    let place = rig.add_effect(ONE, 0);
+    let target = AutomationTarget::param(place, test_delay::GAIN_ID);
+    let value_at = ramp(&mut rig, target, 4);
+    rig.start();
+    let sound = rig.play(6);
+    // Nothing has arrived before that, and then the line begins with the sound.
+    assert!(sound[..100].iter().all(|sample| *sample == 0.0));
+    for (at, sample) in sound.iter().enumerate().skip(128).take(4 * BLOCK) {
+        let value = value_at(at - 100);
+        let error = (f64::from(*sample) - value).abs();
+        assert!(error < 33.0 / (4 * BLOCK) as f64, "{at}: {sample} {value}");
+    }
+    rig.close();
+}
+
+/// A loop that starts over in the middle of a block.
+#[test]
+fn curves_jump_with_the_loop() {
+    let mut rig = Rig::new(1, vec![1.0; 20_000]);
+    let place = rig.add_effect(ONE, 0);
+    let target = AutomationTarget::param(place, test_delay::GAIN_ID);
+    let value_at = ramp(&mut rig, target, 8);
+    let beat = |samples| samples_to_beats(samples, 120.0, RATE);
+    let (start, end) = (480, 480 + 1_504);
+    let range = crate::arrangement::TimeSelection {
+        start: beat(start),
+        end: beat(end),
+    };
+    rig.arrangement.set_loop_range(Some(range));
+    rig.start();
+    let transport = Transport {
+        position: end - 256,
+        playing: true,
+        looping: true,
+    };
+    let log = test_delay::last_log();
+    let mut master = vec![0.0; 2 * 960];
+    assert_eq!(rig.mixer.render(transport, &mut master), start + 704);
+    let events = log.take();
+    assert_eq!(events.len(), 30);
+    for event in &events {
+        let at = match event.offset {
+            offset @ ..256 => end - 256 + offset,
+            offset => start + offset - 256,
+        };
+        assert_near(event.value, value_at(at));
+    }
+    rig.close();
+}
+
+/// The synthesizer goes from one value to the next on straight lines, so that a peak within a block is not lost.
+#[test]
+fn instruments_follow_curves_within_a_block() {
+    use crate::instrument::synth::GAIN;
+    use crate::instrument::{InstrumentKind, SynthParams, Waveform};
+    use crate::midi::{MidiClip, MidiNote};
+
+    let mut rig = Rig::new(1, vec![0.0; 20_000]);
+    rig.arrangement
+        .set_instrument(1, Some(InstrumentKind::Synth));
+    rig.arrangement.tracks[0].instrument_params = SynthParams {
+        waveform: Waveform::Square,
+        attack: 0.001,
+        sustain: 1.0,
+        gain: 0.0,
+        ..SynthParams::default()
+    };
+    let clips = vec![MidiClip {
+        id: rig.arrangement.new_clip_id(),
+        track_id: 1,
+        start_beat: 0.0,
+        length_beats: 4.0,
+        name: String::new(),
+        notes: vec![MidiNote {
+            // So low that the wave stays up all the time.
+            pitch: 0,
+            velocity: 127,
+            start_beat: 0.0,
+            length_beats: 4.0,
+            channel: 0,
+        }],
+    }];
+    EditCommand::AddMidiClips { clips }
+        .apply(&mut rig.arrangement)
+        .unwrap();
+    let target = AutomationTarget::InstrumentParam {
+        track_id: 1,
+        param_id: GAIN,
+    };
+    // Up and down again between the beginning and the end of the second block.
+    let points = [(BLOCK, 0.0), (BLOCK + 256, 1.0), (2 * BLOCK, 0.0)];
+    automate(&mut rig, target, &points);
+    rig.start();
+    let settings = rig.arrangement.tracks[0].instrument_settings().unwrap();
+    let (_control, synth) = InstrumentProcessor::new(&settings, RATE);
+    rig.mixer.set_instrument(1, 99, Some(synth), false);
+    let sound: Vec<f32> = rig.play(2).iter().map(|sample| sample.abs()).collect();
+    let block = &sound[BLOCK..];
+    let loudest = block.iter().fold(0.0_f32, |a, b| a.max(*b));
+    assert!(loudest > 0.2);
+    assert!((block[255] - loudest).abs() < 0.01 * loudest);
+    for (at, expected) in [(127, 0.5), (367, 0.5), (479, 0.0)] {
+        let level = block[at] / loudest;
+        assert!((level - expected).abs() < 0.02, "{at}: {level}");
+    }
+    assert!(largest_step(block) < loudest / 200.0);
+    rig.close();
 }

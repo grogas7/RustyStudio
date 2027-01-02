@@ -60,7 +60,9 @@ use vst3::{ComPtr, ComWrapper, Interface};
 
 use super::editor_window::EditorWindow;
 use super::notes::{MAX_NOTE_EVENTS, NoteEvent};
-use super::params::ParamTable;
+use super::params::{
+    MAX_BLOCK_EVENTS, MAX_CHANGES_PER_BLOCK, MAX_PARAM_EVENTS, PARAM_INTERVAL, ParamTable,
+};
 use super::{
     EditorState, ParamInfo, PluginDescriptor, PluginError, PluginInput, PluginStateData,
     is_instrument,
@@ -74,10 +76,6 @@ pub(super) use module::exit_modules;
 /// Parameter changes that can wait for the audio thread, at least. A plugin with many
 /// parameters gets more room, because loading a preset in its editor may change them all.
 const MIN_PARAM_QUEUE_CAPACITY: usize = 1024;
-
-/// Parameters that can change per block, in either direction. Any more wait for the next
-/// block. Those from automation come in addition.
-const MAX_CHANGES_PER_BLOCK: usize = 128;
 
 /// Values for the controller that can wait for the control thread. Any more are lost, which
 /// is fine for the levels and the like that this is about.
@@ -196,7 +194,12 @@ impl Vst3Slot {
     }
 
     /// See [`PluginSlot::set_param`](super::PluginSlot::set_param).
-    pub fn set_param(&mut self, param_id: u32, value: f64) -> Result<(), PluginError> {
+    pub fn set_param(
+        &mut self,
+        param_id: u32,
+        value: f64,
+        glides: bool,
+    ) -> Result<(), PluginError> {
         let param = self
             .params
             .iter()
@@ -208,6 +211,7 @@ impl Vst3Slot {
         let change = ParamChange {
             id: param_id,
             value,
+            glides,
         };
         if !self.host.send(change) {
             return Err(PluginError::ParameterQueueFull);
@@ -221,7 +225,7 @@ impl Vst3Slot {
     pub fn update(&mut self) -> bool {
         // No more than there can be at once, in case the audio thread keeps adding some.
         for _ in 0..OUTPUT_QUEUE_CAPACITY {
-            let Ok(ParamChange { id, value }) = self.outputs.pop() else {
+            let Ok(ParamChange { id, value, .. }) = self.outputs.pop() else {
                 break;
             };
             unsafe { self.instance.controller.setParamNormalized(id, value) };
@@ -285,7 +289,7 @@ impl Vst3Slot {
         if let PluginStateData::Params(values) = state {
             for (param_id, value) in values {
                 // There is room for all of them. A plugin may not have some of them any more.
-                result = result.and(self.set_param(*param_id, *value));
+                result = result.and(self.set_param(*param_id, *value, false));
             }
         }
         // What it has just been told is nothing new.
@@ -384,10 +388,7 @@ impl Vst3Slot {
         // has set.
         let manual = processor.params.manual_values();
         let mut pending: Vec<ParamChange> = manual
-            .map(|(steps, id, value)| ParamChange {
-                id,
-                value: steps.to_normalized(value),
-            })
+            .map(|(steps, id, value)| ParamChange::new(id, steps.to_normalized(value)))
             .collect();
         while let Ok(change) = processor.changes.pop() {
             pending.push(change);
@@ -460,8 +461,13 @@ impl Vst3Slot {
             input: BusBuffers::new(&self.buses.inputs, self.max_block_size),
             output: BusBuffers::new(&self.buses.outputs, self.max_block_size),
             changes: change_receiver,
-            changes_in: ParamChanges::with_capacity(MAX_CHANGES_PER_BLOCK + MAX_AUTOMATION_LANES),
-            changes_out: ParamChanges::with_capacity(MAX_CHANGES_PER_BLOCK),
+            changes_in: ParamChanges::with_capacity(
+                MAX_BLOCK_EVENTS - MAX_PARAM_EVENTS,
+                // One more, because a block may be a part of a longer one that begins between two.
+                self.max_block_size.div_ceil(PARAM_INTERVAL) + 1,
+            ),
+            // Only the last values matter.
+            changes_out: ParamChanges::with_capacity(MAX_CHANGES_PER_BLOCK, 1),
             events: (self.descriptor.is_instrument).then(|| Events::with_capacity(MAX_NOTE_EVENTS)),
             outputs: output_sender,
             params,
@@ -987,8 +993,15 @@ impl Vst3Processor {
     }
 
     /// See [`PluginProcessor::automate`](super::PluginProcessor::automate).
-    pub(super) fn automate(&mut self, param_id: u32, value: f64) {
-        self.params.automate(param_id, value);
+    pub(super) fn automate(&mut self, param_id: u32, offset: usize, value: Option<f64>) {
+        match value {
+            Some(value) => self.params.automate(param_id, offset, value),
+            None => self.params.release(param_id, offset),
+        }
+    }
+
+    pub(super) fn postpone_params(&mut self) {
+        self.params.postpone();
     }
 
     pub(super) fn param_at(&self, place: usize) -> Option<u32> {
@@ -1003,6 +1016,7 @@ impl Vst3Processor {
 
     /// See [`PluginProcessor::process`](super::PluginProcessor::process).
     pub(super) fn process(&mut self, input: PluginInput, notes: &[NoteEvent], output: &mut [f32]) {
+        self.collect_changes(input.frames());
         let blocks = input.blocks(self.max_block_size);
         for ((start, input), output) in blocks.zip(output.chunks_mut(self.max_block_size * 2)) {
             if self.process_block(input, start, notes).is_none() {
@@ -1016,9 +1030,32 @@ impl Vst3Processor {
                 }
             }
         }
+        self.params.clear();
     }
 
-    /// Processes one block into `self.output`, which begins with the frame `start` as far as the
+    /// Gathers all changes of parameters for the next `frames`.
+    fn collect_changes(&mut self, frames: usize) {
+        for _ in 0..MAX_CHANGES_PER_BLOCK {
+            let Ok(ParamChange { id, value, glides }) = self.changes.pop() else {
+                break;
+            };
+            // Others are none that the user can change, and go as they are.
+            let steps = self.params.format(id).unwrap_or(Steps(None));
+            let glide = glides.then_some(frames);
+            self.params
+                .set_manual(id, steps, steps.to_plain(value), glide);
+        }
+        self.params.finish();
+        for event in self.params.events() {
+            // Lets the plugin's editor follow, like values that the plugin outputs.
+            if event.automated && !self.params.changes_after(event.offset, event.id) {
+                let value = event.format.to_normalized(event.value);
+                let _ = self.outputs.push(ParamChange::new(event.id, value));
+            }
+        }
+    }
+
+    /// Processes one block into `self.output`, which begins with the frame `start` as far as parameters and
     /// `notes` are concerned. Returns `None` if the plugin fails.
     fn process_block(
         &mut self,
@@ -1034,25 +1071,10 @@ impl Vst3Processor {
 
         self.changes_in.clear();
         self.changes_out.clear();
-        while self.changes_in.len() < MAX_CHANGES_PER_BLOCK {
-            let Ok(change) = self.changes.pop() else {
-                break;
-            };
-            let value = match self.params.format(change.id) {
-                Some(steps) => steps.to_plain(change.value),
-                None => change.value,
-            };
-            if self.params.set_manual(change.id, value) {
-                self.changes_in.set(change);
-            }
+        for event in self.params.events_in(start, input.frames()) {
+            let value = event.format.to_normalized(event.value);
+            self.changes_in.add(event.id, event.offset, value);
         }
-        let (changes_in, outputs) = (&self.changes_in, &mut self.outputs);
-        self.params.finish_automation(|id, steps, value| {
-            let value = steps.to_normalized(value);
-            changes_in.set(ParamChange { id, value });
-            // Lets the plugin's editor follow, like values that the plugin outputs.
-            let _ = outputs.push(ParamChange { id, value });
-        });
 
         // SAFETY: Made of integers and floats only, for which zeros are valid.
         let mut context: ProcessContext = unsafe { std::mem::zeroed() };
@@ -1088,7 +1110,7 @@ impl Vst3Processor {
         let result = unsafe { self.processor.process(&mut data) };
         self.steady_time += input.frames() as i64;
 
-        for change in self.changes_out.iter() {
+        for change in self.changes_out.last() {
             if let Some(steps) = self.params.format(change.id) {
                 let value = steps.to_plain(change.value);
                 self.params.set_by_plugin(change.id, value);
@@ -1202,7 +1224,7 @@ mod tests {
     fn parameter_changes_reach_the_audio_processor() {
         let (mut slot, mut processor) = loaded();
         assert_eq!(run(&mut processor), [1.0, 0.5]);
-        slot.set_param(GAIN_ID, 0.5).unwrap();
+        slot.set_param(GAIN_ID, 0.5, false).unwrap();
         // The controller knows at once, the component with the next block.
         assert_eq!(slot.params()[0].current, 0.5);
         assert_eq!(run(&mut processor), [0.5, 0.25]);
@@ -1309,10 +1331,10 @@ mod tests {
         // Neither the read-only parameter nor the MIDI placeholder.
         assert_eq!(slot.params(), [gain, mode]);
         for id in [METER_ID, MIDI_ID] {
-            let result = slot.set_param(id, 1.0);
+            let result = slot.set_param(id, 1.0, false);
             assert_eq!(result, Err(PluginError::UnknownParameter(id)));
         }
-        slot.set_param(MODE_ID, 2.0).unwrap();
+        slot.set_param(MODE_ID, 2.0, false).unwrap();
         assert_eq!(slot.params()[1].current, 2.0);
         slot.close(processor);
     }
@@ -1345,7 +1367,7 @@ mod tests {
     #[test]
     fn output_values_reach_the_controller() {
         let (mut slot, mut processor) = loaded();
-        slot.set_param(GAIN_ID, 0.5).unwrap();
+        slot.set_param(GAIN_ID, 0.5, false).unwrap();
         run(&mut processor);
         slot.update();
         let meter = unsafe { slot.instance.controller.getParamNormalized(METER_ID) };
@@ -1356,28 +1378,28 @@ mod tests {
     #[test]
     fn automation_replaces_the_manual_value_for_a_while() {
         let (mut slot, mut processor) = loaded();
-        slot.set_param(GAIN_ID, 0.5).unwrap();
+        slot.set_param(GAIN_ID, 0.5, false).unwrap();
         assert_eq!(run(&mut processor), [0.5, 0.25]);
-        processor.automate(GAIN_ID, 0.75);
+        processor.automate(GAIN_ID, 0, Some(0.75));
         assert_eq!(run(&mut processor), [0.75, 0.375]);
         // The controller follows, so that the plugin's editor shows it.
         slot.update();
         assert_eq!(slot.params()[0].current, 0.75);
         // What the user does now only counts later.
-        slot.set_param(GAIN_ID, 0.25).unwrap();
-        processor.automate(GAIN_ID, 1.0);
+        slot.set_param(GAIN_ID, 0.25, false).unwrap();
+        processor.automate(GAIN_ID, 0, Some(1.0));
         assert_eq!(run(&mut processor), [1.0, 0.5]);
         assert_eq!(run(&mut processor), [0.25, 0.125]);
         slot.update();
         assert_eq!(slot.params()[0].current, 0.25);
 
         // Only whole numbers, up to 3.
-        processor.automate(MODE_ID, 1.7);
+        processor.automate(MODE_ID, 0, Some(1.7));
         run(&mut processor);
         assert_eq!(processor.params().values()[1], 2.0);
 
         // It is not forgotten when the plugin restarts in the meantime.
-        processor.automate(GAIN_ID, 1.0);
+        processor.automate(GAIN_ID, 0, Some(1.0));
         run(&mut processor);
         let mut processor = slot.set_sample_rate(processor, 44_100).unwrap();
         assert_eq!(run(&mut processor), [0.25, 0.125]);
@@ -1388,10 +1410,10 @@ mod tests {
     #[test]
     fn keeps_parameters_when_the_sample_rate_changes() {
         let (mut slot, mut processor) = loaded();
-        slot.set_param(GAIN_ID, 0.5).unwrap();
+        slot.set_param(GAIN_ID, 0.5, false).unwrap();
         run(&mut processor);
         // Still in the queue when the plugin restarts.
-        slot.set_param(GAIN_ID, 0.25).unwrap();
+        slot.set_param(GAIN_ID, 0.25, false).unwrap();
         let mut processor = slot.set_sample_rate(processor, 44_100).unwrap();
         assert_eq!(run(&mut processor), [0.25, 0.125]);
         assert_eq!(slot.sample_rate(), 44_100);

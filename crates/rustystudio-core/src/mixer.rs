@@ -36,10 +36,11 @@
 //! - Only when playback starts, or the playhead has been moved, the block begins with the
 //!   value at its beginning. A fade would let something of the old value through, such as the
 //!   first moment of a sound that is to be faded in.
-//! - A parameter of a plugin gets the value at the beginning of the block, once per block and
-//!   only if it has changed. Smoothing the steps is up to the plugin.
-//! - A parameter of an [instrument](crate::instrument) reaches the value at the end of the block
-//!   on a straight line, like a gain.
+//! - A parameter of a plugin gets the values that the curve has within the block, one for every
+//!   [`PARAM_INTERVAL`](crate::plugin::PARAM_INTERVAL) frames, together with the frame that each of them is
+//!   for. Those that change nothing are left out. What the plugin makes of it is up to the plugin.
+//! - A parameter of an [instrument](crate::instrument) of the program goes from one of these values to the next
+//!   on a straight line.
 //!
 //! While not playing, the values that the user has set apply. The change from one to the other
 //! is a fade as well.
@@ -138,9 +139,9 @@ use crate::automation::{AutomationLane, AutomationTarget};
 use crate::instrument::InstrumentProcessor;
 use crate::master::{Master, MasterChain};
 use crate::midi::MidiEvent;
-use crate::plugin::PluginProcessor;
+use crate::plugin::{PluginProcessor, event_interval};
 
-use clock::{BlockTime, Clock};
+use clock::Clock;
 use compensation::{DelayLine, FADE_SECONDS, Paths, Tap, Timing};
 pub use compensation::{MAX_COMPENSATION_MS, max_compensation};
 pub use model::{
@@ -1006,7 +1007,7 @@ impl StripState {
     }
 
     /// Evaluates the automation for the next block. See the [module](self).
-    fn automate(&mut self, clock: &Clock) {
+    fn automate(&mut self, clock: &Clock, frames: usize) {
         if self.gain_automation.is_some() || self.pan_automation.is_some() {
             let latency = self.latency_before.saturating_add(self.effects_latency());
             let time = clock.block(latency);
@@ -1017,17 +1018,27 @@ impl StripState {
         }
         let mut latency = self.latency_before;
         for effect in &mut self.effects {
-            let time = clock.block(latency);
+            let delay = latency;
             latency = latency.saturating_add(effect.latency);
             let slot = effect.slot;
-            let (Some(processor), Some(beat)) = (effect.processor_mut(), time.start) else {
+            let lanes = self.param_automation.iter();
+            let lanes = lanes.filter(|(of, ..)| *of == slot);
+            let count = lanes.clone().count();
+            let Some(processor) = effect.processor_mut().filter(|_| count > 0) else {
                 continue;
             };
-            let lanes = self.param_automation.iter();
-            for (_, param_id, lane) in lanes.filter(|(of, ..)| *of == slot) {
-                if let Some(value) = lane.value_at(beat) {
-                    processor.automate(*param_id, value);
+            if !clock.is_playing(delay) {
+                continue;
+            }
+            let interval = event_interval(count, frames);
+            let mut offset = 0;
+            while offset < frames {
+                let beat = clock.beat_at(offset, delay);
+                for (_, param_id, lane) in lanes.clone() {
+                    let value = beat.and_then(|beat| lane.value_at(beat));
+                    processor.automate(*param_id, offset, value);
                 }
+                offset += interval;
             }
         }
     }
@@ -1228,8 +1239,8 @@ impl TrackState {
         buses: &mut [BusState],
         master: &mut [f32],
     ) {
-        self.strip.automate(clock);
         let frames = master.len() / 2;
+        self.strip.automate(clock, frames);
         let Some(input) = self.input.get_mut(..frames) else {
             return;
         };
@@ -1251,7 +1262,7 @@ impl TrackState {
             self.monitor_gain = target;
         }
         let sound = self.instrument.as_mut().and_then(|instrument| {
-            instrument.automate(clock.block(0), &self.instrument_automation);
+            instrument.automate(clock, frames, &self.instrument_automation);
             instrument.render(input, segments, &self.notes)
         });
         // An instrument has both sides, unlike clips.
@@ -1365,7 +1376,7 @@ impl BusState {
         dry: &mut [f32],
         master: &mut [f32],
     ) {
-        self.strip.automate(clock);
+        self.strip.automate(clock, master.len() / 2);
         let Some(input) = self.input.get(..master.len()) else {
             return;
         };

@@ -353,6 +353,15 @@ impl Sampler {
         }
     }
 
+    /// Lets the gain go to a value within some frames, starting now. Nothing happens with other parameters, which
+    /// do not change gradually.
+    pub fn bend(&mut self, param_id: u32, value: f64, frames: usize) {
+        if param_id == GAIN {
+            self.set_target(param_id, value);
+            self.gain.begin(frames);
+        }
+    }
+
     /// Begins to move the gain to its target, which it reaches after `frames`.
     pub fn begin_ramps(&mut self, frames: usize) {
         self.gain.begin(frames);
